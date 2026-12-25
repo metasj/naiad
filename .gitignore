@@ -7,3 +7,4 @@ naiad-bench
 ed/entry.js
 static/editor.js
 static/editor.css
+ed/node_modules

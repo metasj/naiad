@@ -201,3 +201,38 @@ func TestTableLinks(t *testing.T) {
 		t.Errorf("%q", l)
 	}
 }
+
+// A page made with a fuller Naiad is readable here, and a save changes only what was edited.
+const fuller = "---\nid: 7\ntags: [farm, Old_tools]\nsource: EB1\n---\n# Plough\n\n:::infobox\n# Swing plough\n![[up.jpg]]\nMade of: [[Ash|ash wood]]\nOrigin: Rotherham[^a]\n:::\n\nWords.[^a]\n\n![[up.jpg|440|right]]\n*A plough.*\n\n| A | B |\n| --- | --- |\n| [[Horse\\|T2]] | x |\n\n![[nav:Tools]]\n\n<b>raw</b> and $x^2$ \n\n[^a]: Adam, *Ploughs*, 1808.\n"
+
+func TestFullerPages(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", false)
+	do("PUT", "/w/Horse", ann, "# Horse\n")
+	do("PUT", "/w/Plough", ann, fuller)
+	w, b := do("GET", "/w/Plough?raw", "", "")
+	if b != fuller {
+		t.Errorf("not the same text back: %q", b)
+	}
+	do("PUT", "/w/Plough", ann, strings.Replace(fuller, "Words.", "More words.", 1), "If-Match", w.Header.Get("ETag"))
+	if _, b = do("GET", "/w/Plough?raw", "", ""); b != strings.Replace(fuller, "Words.", "More words.", 1) {
+		t.Errorf("more than the edit changed: %q", b)
+	}
+	if _, b = do("GET", "/list/tag/old_tools", "", ""); !strings.Contains(b, "Plough") {
+		t.Error("tag not found by its folded name")
+	}
+	for _, m := range modules {
+		if m.Name == "images" || m.Name == "boxes" {
+			return // these show the page in their own way
+		}
+	}
+	_, b = do("GET", "/w/Plough", "", "")
+	for _, x := range []string{`width="440"`, `ash wood</a><br`, `<a href="/w/Horse">T2</a>`, "Adam, <em>Ploughs</em>", "/w/nav:Tools"} {
+		if !strings.Contains(b, x) {
+			t.Errorf("page lacks %s", x)
+		}
+	}
+	if strings.Contains(b, ":::") {
+		t.Error("box marks are shown")
+	}
+}
