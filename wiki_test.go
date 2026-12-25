@@ -86,7 +86,11 @@ func TestEditing(t *testing.T) {
 	}
 	for path, text := range map[string]string{"/w/Wheat": ">Plough<", "/list/tag/farm": ">Plough<", "/search?q=THREE": ">Plough<",
 		"/suggest?q=plo": `"Plough"`, "/w/Plough?history": "ad</td>", "/recent": "Wheat"} {
-		if _, b = do("GET", path, "", ""); !strings.Contains(b, text) {
+		w, b := do("GET", path, "", "")
+		if w.StatusCode == 301 { // a module may have a better place for it
+			_, b = do("GET", w.Header.Get("Location"), "", "")
+		}
+		if !strings.Contains(b, text) {
 			t.Errorf("%s lacks %q", path, text)
 		}
 	}
