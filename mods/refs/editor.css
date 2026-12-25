@@ -1,0 +1,4 @@
+.ref{color:var(--link);cursor:pointer;font:600 .72em/1 system-ui,sans-serif;padding:0 2px}
+.ref.missing,.reflabel.missing{color:var(--red)}
+.reflabel{color:var(--dim)}
+#cm .cm-line.refline{font-size:.88em}
