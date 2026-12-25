@@ -12,4 +12,4 @@ export const hooks={
   upload:null, // async file => name of the image page
   words:{save:"Save",saving:"Saving"},
 }
-// ed, the editor itself: view, form, key, status, dirty, text(), set(text), put(base,text), clean(), now(), leave().
+// ed, the editor itself: view, form, key, status, dirty, text(), set(text), put(base,text), clean(), touch(), now(), leave().

@@ -30,6 +30,7 @@ const changed=()=>{dirty=true;clearTimeout(changed.t);changed.t=setTimeout(()=>{
 
 const ed={form,key,status,text,now:()=>now(),leave,get dirty(){return dirty},
   clean(){dirty=false;clearTimeout(changed.t);localStorage.removeItem(key)},
+  touch(){dirty=true}, // there is something to save, though nobody typed
   // Another text, made from the page's version base.
   put(base,t){leave();const [h,b]=cut(t);form.elements.base.value=base;setHead(h);view.dispatch({changes:{from:0,to:view.state.doc.length,insert:b}})}}
 const [h,body]=cut(area.value); setHead(h)
