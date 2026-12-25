@@ -12,7 +12,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -34,6 +33,10 @@ func init() {
 				}
 			}
 			return keepWords(tx, p.ID)(p.Rev, credit(p.Text, p.Rev, before, earlierOf(tx, p.ID, p.Rev)))
+		},
+		Under: func(tx *sql.Tx, page int64) error { // the page has a new past, so this must be worked out again
+			_, err := tx.Exec(`delete from words where page=?`, page)
+			return err
 		},
 		View: func(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev int64) bool {
 			if !r.URL.Query().Has("who") {
@@ -270,7 +273,7 @@ func earlierOf(q querier, page, rev int64) func(int) *credited {
 	return func(k int) *credited {
 		if ids == nil {
 			ids = []int64{}
-			rows, err := q.Query(`select r.id from words w join revisions r on r.id=w.rev where w.page=? and r.id<>? order by r.id desc limit ?`, page, rev, lookBack)
+			rows, err := q.Query(`select r.id from words w join revisions r on r.id=w.rev where w.page=? and r.id<>? order by `+newest+` limit ?`, page, rev, lookBack)
 			if err != nil {
 				return nil
 			}
@@ -317,7 +320,7 @@ func credits(q querier, page, rev int64, keep func(int64, *credited) error) (*cr
 	if c, err := stored(q, rev); err != sql.ErrNoRows {
 		return c, err
 	}
-	rows, err := q.Query(`select r.id from revisions r where page=? order by r.id`, page)
+	rows, err := q.Query(`select r.id from revisions r where page=? order by `+newest, page)
 	if err != nil {
 		return nil, err
 	}
@@ -330,6 +333,7 @@ func credits(q querier, page, rev int64, keep func(int64, *credited) error) (*cr
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
+	slices.Reverse(ids) // the oldest first
 	var c *credited
 	var past []*credited
 	for _, id := range ids {
@@ -416,16 +420,6 @@ type wrote struct {
 
 const writerColors = 8
 
-type version struct {
-	author, comment string
-	time            int64
-}
-
-func (s *Store) version(rev int64) (v version) {
-	s.r.QueryRow(`select author, comment, time from revisions where id=?`, rev).Scan(&v.author, &v.comment, &v.time)
-	return
-}
-
 func (s *Server) who(w http.ResponseWriter, r *http.Request, p *Page, rev int64) {
 	c, err := credits(s.r, p.ID, rev, nil)
 	if err != nil {
@@ -434,15 +428,11 @@ func (s *Server) who(w http.ResponseWriter, r *http.Request, p *Page, rev int64)
 	}
 	_, body := split(p.Text)
 	o := wrote{c.spans(len(p.Text) - len(body)), map[int64]string{}}
-	words, name, seen := map[string]*Writer{}, map[int64]string{}, map[int64]version{}
+	words, name, seen := map[string]*Writer{}, map[int64]string{}, map[int64]string{}
 	for _, by := range c.by {
 		n, ok := name[by]
 		if !ok {
-			v := s.version(by)
-			seen[by] = v
-			if n = v.author; n == "import" {
-				n = "Imported"
-			}
+			n, seen[by] = signed(s.Store, by)
 			name[by] = n
 		}
 		if words[n] == nil {
@@ -461,10 +451,13 @@ func (s *Server) who(w http.ResponseWriter, r *http.Request, p *Page, rev int64)
 	for i, k := range key {
 		k.Class = fmt.Sprintf("w%d", min(i, writerColors))
 	}
-	for by, v := range seen {
-		tip := name[by] + ", " + time.Unix(v.time, 0).UTC().Format("2 January 2006")
-		if v.comment != "" {
-			tip += ": " + v.comment
+	for by, day := range seen {
+		tip, comment := name[by], ""
+		if day != "" {
+			tip += ", " + day
+		}
+		if s.r.QueryRow(`select comment from revisions where id=?`, by).Scan(&comment); comment != "" {
+			tip += ": " + comment
 		}
 		o.about[by] = fmt.Sprintf(` class="by %s" data-rev="%d" title="%s"`, words[name[by]].Class, by, template.HTMLEscapeString(tip))
 	}
@@ -535,57 +528,4 @@ func (o *wrote) text(w util.BufWriter, src []byte, node ast.Node, enter bool) (a
 		w.WriteByte('\n')
 	}
 	return ast.WalkContinue, nil
-}
-
-// edits pairs up the equal parts of two lists. Lists too large to compare count as wholly changed.
-func edits(a, b []string, emit func(op byte, s []string)) {
-	x := 0
-	for x < len(a) && x < len(b) && a[x] == b[x] {
-		x++
-	}
-	y := 0
-	for y < len(a)-x && y < len(b)-x && a[len(a)-1-y] == b[len(b)-1-y] {
-		y++
-	}
-	put := func(op byte, s []string) {
-		if len(s) > 0 {
-			emit(op, s)
-		}
-	}
-	put('=', a[:x])
-	m, n := a[x:len(a)-y], b[x:len(b)-y]
-	if len(m)*len(n) > 9_000_000 {
-		put('-', m)
-		put('+', n)
-	} else {
-		w := len(n) + 1
-		l := make([]int32, (len(m)+1)*w)
-		for i := len(m) - 1; i >= 0; i-- {
-			for j := len(n) - 1; j >= 0; j-- {
-				if m[i] == n[j] {
-					l[i*w+j] = l[(i+1)*w+j+1] + 1
-				} else {
-					l[i*w+j] = max(l[(i+1)*w+j], l[i*w+j+1])
-				}
-			}
-		}
-		i, j := 0, 0
-		for i < len(m) || j < len(n) {
-			i0, j0 := i, j
-			for i < len(m) && j < len(n) && m[i] == n[j] {
-				i, j = i+1, j+1
-			}
-			put('=', m[i0:i])
-			i0, j0 = i, j
-			for i < len(m) && (j == len(n) || m[i] != n[j] && l[(i+1)*w+j] >= l[i*w+j+1]) {
-				i++
-			}
-			put('-', m[i0:i])
-			for j < len(n) && (i == len(m) || m[i] != n[j] && l[(i+1)*w+j] < l[i*w+j+1]) {
-				j++
-			}
-			put('+', n[j0:j])
-		}
-	}
-	put('=', a[len(a)-y:])
 }

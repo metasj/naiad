@@ -29,7 +29,7 @@ func TestWho(t *testing.T) {
 		}
 		var out []string
 		for _, x := range c.spans(0) {
-			out = append(out, fmt.Sprintf("%s(%s)", s.version(x.rev).author, strings.Join(strings.Fields(c.text[x.from:x.to]), " ")))
+			out = append(out, fmt.Sprintf("%s(%s)", first(signed(s.Store, x.rev)), strings.Join(strings.Fields(c.text[x.from:x.to]), " ")))
 		}
 		return strings.Join(out, " ")
 	}
@@ -112,3 +112,5 @@ func TestWhoLarge(t *testing.T) {
 		t.Error("the old words lost their writer", c.by[:5], err)
 	}
 }
+
+func first(a, _ string) string { return a }
