@@ -1,0 +1,4 @@
+.clash{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px;border:1px solid var(--line);border-radius:7px;padding:10px;margin:8px 0;font:14px/1.45 system-ui,sans-serif}
+.clash .words{white-space:pre-wrap;max-height:14em;overflow:auto;margin-top:3px}
+.clash .bar{grid-column:1/-1;margin:4px 0 0}
+.clash [aria-pressed=true]{background:var(--link);color:var(--bg)}
