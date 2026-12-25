@@ -99,7 +99,7 @@ func TestDatedHistory(t *testing.T) {
 	if _, _, _, err := s.importHistory(strings.NewReader(`{"title":"X","to":"1784","text":"x"}`)); err == nil {
 		t.Error("a bad date was accepted")
 	}
-	h := (&Server{s, "t", ""}).handler()
+	h := (&Server{Store: s, name: "t"}).handler()
 	get := func(u string) (int, string) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, u, nil))
@@ -129,7 +129,7 @@ func TestDatedHistory(t *testing.T) {
 	for url, want := range map[string]string{
 		"/w/Usury?at=1790":                           "Combined text. It was put together on",
 		"/w/Usury?rev=raaaaaaaaaa":                   "gain",
-		"/w/Usury?history":                           `Combines <a href="?rev=raaaaaaaaaa">raaaaaaaaaa</a> &lt;b&gt;`,
+		"/w/Usury?history":                           `Combines <a href="/v/raaaaaaaaaa">raaaaaaaaaa</a> &lt;b&gt;`,
 		"/w/Usury?diff=raaaaaaaaaa&with=rcccccccccc": "the combined text, 1784",
 	} {
 		if c, b := get(url); c != 200 || !strings.Contains(b, want) {

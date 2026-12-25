@@ -44,6 +44,17 @@ func init() {
 			_, err := tx.Exec(`update revisions set (asof_from,asof,source,combines,fixes)=(select asof_from,asof,source,combines,id from revisions where id=? and asof is not null) where id=?`, was, p.Rev)
 			return err
 		},
+		Routes: func(s *Server, m *http.ServeMux) {
+			// A version's id leads to it wherever its page has gone.
+			m.HandleFunc("GET /v/{key}", func(w http.ResponseWriter, r *http.Request) {
+				var title string
+				if s.r.QueryRow(`select p.title from revisions r join pages p on p.id=r.page where r.key=?`, r.PathValue("key")).Scan(&title) != nil {
+					http.NotFound(w, r)
+					return
+				}
+				http.Redirect(w, r, pageURL(title)+"?rev="+url.QueryEscape(r.PathValue("key")), http.StatusFound)
+			})
+		},
 		Usage: `  import-history FILE  add dated versions from a .jsonl file; modern edits stay on top
   export-history FILE  write every version of every page to a .jsonl file
 `,
@@ -151,7 +162,7 @@ var keyRe = regexp.MustCompile(`\br[0-9a-f]{10}\b`)
 
 // linkKeys turns the version ids in an edit summary into links.
 func linkKeys(comment string) template.HTML {
-	return template.HTML(keyRe.ReplaceAllString(html.EscapeString(comment), `<a href="?rev=$0">$0</a>`))
+	return template.HTML(keyRe.ReplaceAllString(html.EscapeString(comment), `<a href="/v/$0">$0</a>`))
 }
 
 // revID reads a version's lasting id, or its number in this file.
