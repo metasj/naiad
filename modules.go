@@ -25,6 +25,7 @@ type Module struct {
 	Under    func(tx *sql.Tx, page int64) error                                               // a version has gone into the history below others
 	Markdown func(s *Server, exist map[string]bool) []goldmark.Option                         // more syntax
 	Saved    func(tx *sql.Tx, p *Page, was int64) error                                       // a new version of p is in, on top of version was; an error undoes the save
+	Renamed  func(tx *sql.Tx, p *Page, old string) error                                      // p has a new title; old is the one before
 	Wrote    func(s *Server, r *http.Request, u *User, p *Page) error                         // someone saved p from the editor or a tool
 	View     func(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev int64) bool // answers /w/TITLE?something itself
 	Data     func(s *Server, r *http.Request, u *User, page string, d map[string]any) error   // adds to what a template gets

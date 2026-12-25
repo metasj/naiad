@@ -29,7 +29,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:3000", "address to serve on")
 	files := flag.String("files", "", "folder with images")
 	name := flag.String("name", "Naiad", "name of the wiki")
-	cache := flag.Int("cache", 64, "database cache in MB")
+	cache := flag.Int("cache", 32, "database cache in MB, for all readers together")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage+moreUsage()); flag.PrintDefaults() }
 	flag.Parse()
 	st, err := open(*db, *cache)
