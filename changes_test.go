@@ -34,7 +34,7 @@ func TestChanges(t *testing.T) {
 	if seen != 245 {
 		t.Error("edits: ", seen)
 	}
-	var l []Edit
+	var l []LoggedEdit
 	_, b := do("GET", "/changes?json&after=200", "", "")
 	if err := json.Unmarshal([]byte(b), &l); err != nil || len(l) < 40 || l[0].ID <= 200 || l[1].ID <= l[0].ID {
 		t.Error(err, b)

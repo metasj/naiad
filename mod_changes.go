@@ -13,7 +13,7 @@ func init() {
 	register(Module{Name: "changes", Routes: func(s *Server, m *http.ServeMux) { m.HandleFunc("GET /changes", s.changes) }})
 }
 
-type Edit struct {
+type LoggedEdit struct {
 	ID      int64  `json:"id"`
 	Title   string `json:"title"`
 	Author  string `json:"author"`
@@ -25,15 +25,15 @@ type Edit struct {
 
 const editQuery = `select r.id, p.title, r.author, r.comment, r.time, r.size from revisions r join pages p on p.id=r.page where p.deleted=0 and r.hidden=0 and r.author<>'import' and `
 
-func (s *Store) edits(where string, at int64, limit int) ([]Edit, error) {
+func (s *Store) editLog(where string, at int64, limit int) ([]LoggedEdit, error) {
 	rows, err := s.r.Query(editQuery+where+` limit ?`, at, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []Edit{}
+	out := []LoggedEdit{}
 	for rows.Next() {
-		var x Edit
+		var x LoggedEdit
 		if err = rows.Scan(&x.ID, &x.Title, &x.Author, &x.Comment, &x.Unix, &x.Size); err != nil {
 			return nil, err
 		}
@@ -49,7 +49,7 @@ func (s *Server) changes(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if q.Has("json") {
 		after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
-		l, err := s.edits(`r.id>? order by r.id`, after, 1000)
+		l, err := s.editLog(`r.id>? order by r.id`, after, 1000)
 		if err != nil {
 			fail(w, err)
 			return
@@ -63,7 +63,7 @@ func (s *Server) changes(w http.ResponseWriter, r *http.Request) {
 		before = 1<<63 - 1
 	}
 	const n = 100
-	l, err := s.edits(`r.id<? order by r.id desc`, before, n+1)
+	l, err := s.editLog(`r.id<? order by r.id desc`, before, n+1)
 	if err != nil {
 		fail(w, err)
 		return
