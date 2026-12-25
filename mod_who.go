@@ -461,7 +461,7 @@ func (s *Server) who(w http.ResponseWriter, r *http.Request, p *Page, rev int64)
 		}
 		o.about[by] = fmt.Sprintf(` class="by %s" data-rev="%d" title="%s"`, words[name[by]].Class, by, template.HTMLEscapeString(tip))
 	}
-	html, err := s.render(p.Text, func(body, src string) goldmark.Option {
+	html, err := s.on(p.Title).render(p.Text, func(body, src string) goldmark.Option {
 		o.after(body, src)
 		return goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(&o, 100)))
 	})
