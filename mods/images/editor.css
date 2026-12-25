@@ -1,0 +1,12 @@
+#cm .cm-line.caption{font-size:.86em;color:var(--dim)}
+#cm .cm-line.caption em,#cm .cm-line.caption .cm-atomic-em{font-style:normal}
+.pic{position:relative}
+.pic.right img{margin-left:auto}
+.addcap{border:0;background:none;color:var(--link);font:13px/1.5 system-ui,sans-serif;padding:2px 0;cursor:pointer}
+.pic.right{text-align:right}
+.popup .shown{max-height:140px;max-width:100%;display:block;margin:6px 0}
+.popup .shown[hidden]{display:none}
+.popup .imgs{display:flex;flex-wrap:wrap;gap:6px}
+.popup .imgs button{padding:0;border:1px solid var(--line);background:none}
+.popup .imgs img{height:70px;display:block}
+.popup select{font:inherit;min-height:28px;max-width:15em}

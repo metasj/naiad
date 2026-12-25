@@ -9,4 +9,5 @@ require (
 	github.com/yuin/goldmark v1.8.8
 	go.abhg.dev/goldmark/wikilink v0.6.0
 	golang.org/x/crypto v0.62.0
+	golang.org/x/image v0.49.0
 )
