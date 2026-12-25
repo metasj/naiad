@@ -71,7 +71,6 @@ func TestTagsOfOlderWiki(t *testing.T) {
 	}
 }
 
-
 // What the basic program saves is put right when the module comes back.
 func TestTagsAfterAbsence(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "t.db")
