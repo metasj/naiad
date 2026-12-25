@@ -4,3 +4,5 @@ naiad-bench
 *.db
 *.db-shm
 *.db-wal
+ed/node_modules
+ed/entry.js
