@@ -13,7 +13,10 @@ type Bulk struct {
 	n  int
 }
 
-func (s *Store) bulk() *Bulk { return &Bulk{s: s} }
+func (s *Store) bulk() *Bulk {
+	s.w.Exec(`pragma cache_size=-32768`) // nobody reads meanwhile, and the indexes grow much faster
+	return &Bulk{s: s}
+}
 
 func (b *Bulk) add(title, text string) error {
 	title = cleanTitle(title)
