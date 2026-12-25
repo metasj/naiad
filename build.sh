@@ -8,6 +8,7 @@ want=${*:-$all}
 [ "$want" = none ] && want=
 for m in $want; do [ -d "mods/$m" ] || { echo "There is no module $m."; exit 1; }; done
 for m in $want; do [ ! -f "mods/$m/needs" ] || want="$want $(cat "mods/$m/needs")"; done
+want=$(echo $want | tr " " "\n" | sort -u)
 tags=sqlite_fts5
 : > ed/entry.js
 for m in $all; do
