@@ -211,3 +211,37 @@ func TestFullerPages(t *testing.T) {
 		t.Error("tag not found by its folded name")
 	}
 }
+
+func TestPlainPictures(t *testing.T) {
+	s, _ := setup(t)
+	for text, want := range map[string]string{
+		"![a square](sub/my%20pic.png)":   `<img src="/f/my%20pic.png" alt="a square">`,
+		"![x](https://example.org/a.png)": `<img src="https://example.org/a.png" alt="x">`,
+		"![x](//example.org/a.png)":       `<img src="//example.org/a.png" alt="x">`,
+		"[x](a.png)":                      `<a href="a.png">x</a>`,
+	} {
+		if b, _ := s.render(text); !strings.Contains(string(b), want) {
+			t.Errorf("%s gives %s", text, b)
+		}
+	}
+}
+
+func TestWrongPasswords(t *testing.T) {
+	_, do := setup(t)
+	form := []string{"Content-Type", "application/x-www-form-urlencoded", "X-Forwarded-For"}
+	try := func(from string) int {
+		w, _ := do("POST", "/login", "", "name=ann&password=no", append(form, from)...)
+		return w.StatusCode
+	}
+	for i := 0; i < mayTry; i++ {
+		if c := try("made.up, 192.0.2.7"); c != 403 {
+			t.Fatal(i, c)
+		}
+	}
+	if c := try("198.51.100.1, 192.0.2.7"); c != 429 {
+		t.Error("no limit: ", c)
+	}
+	if c := try("192.0.2.8"); c != 403 {
+		t.Error("another address is stopped too: ", c)
+	}
+}

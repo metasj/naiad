@@ -19,7 +19,7 @@ const getHead=()=>meta.value==shown?head:meta.value.trim()?"---\n"+meta.value.tr
 const text=()=>getHead()+view.state.doc.toString()
 
 const lang=()=>markdown({base:markdownLanguage,addKeymap:false})
-const look=[atomicEditorTheme,atomicMarkdownSyntax,EditorView.lineWrapping,EditorView.contentAttributes.of({spellcheck:"true"})]
+const look=[atomicEditorTheme,atomicMarkdownSyntax,EditorView.lineWrapping,EditorView.perLineTextDirection.of(true),EditorView.contentAttributes.of({spellcheck:"true"})]
 setInner(()=>[keymap.of([...marks(),...defaultKeymap.filter(k=>k.key!="Enter")]),lang(),look,inlinePreview(),links()])
 const visual=()=>[look,inlinePreview(),blocks()], source=()=>[look,EditorView.editorAttributes.of({class:"source"})]
 const mode=new Compartment()

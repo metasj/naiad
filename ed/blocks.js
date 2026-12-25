@@ -6,6 +6,9 @@ import {exists, pageOf} from "./links.js"
 
 const DELIM=/^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/, FENCE=/^ {0,3}(```|~~~)/, BLOCK=/^ {0,3}(#{1,6}\s|>|```|~~~|[-*+]\s)/
 export const IMAGE=/^!\[\[([^\]|\n]+\.(?:jpe?g|png|gif|webp))(?:\|(\d+)?[^\]\n]*)?\]\]\s*$/i
+// The ordinary Markdown form of a picture of this wiki: ![words](name.jpg)
+const PLAIN=/^!\[[^\]\n]*\]\((?!\w+:|\/)(?:[^()\s]*\/)?([^()\s\/]+\.(?:jpe?g|png|gif|webp))\)\s*$/i
+const named=f=>{try{return decodeURIComponent(f)}catch{return f}}
 
 // Cells of one row. A | inside [[Page|words]] or after \ does not end a cell, as on the server.
 export function cells(line){
@@ -33,6 +36,8 @@ export function find(doc){
     if(f){if(!fence)fence=f[1];else if(f[1]==fence)fence="";continue}
     if(fence) continue
     const m=t.startsWith("![[")&&t.match(IMAGE)
+    const p=!m&&t.startsWith("![")&&t.match(PLAIN)
+    if(p){out.push({kind:"image",from:l.from,to:l.to,file:named(p[1]),px:0});continue}
     if(m){out.push({kind:"image",from:l.from,to:l.to,file:m[1],px:+m[2]||0});continue}
     if(!t.includes("|")||n==doc.lines||/^( {4}|\t)/.test(t)) continue
     const d=doc.line(n+1); if(!d.text.includes("|")||!DELIM.test(d.text)) continue
