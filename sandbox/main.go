@@ -71,7 +71,7 @@ func newVersion(name, about, addr string) *version {
 	for _, a := range []string{` href="`, ` src="`, ` action="`} {
 		h = append(h, a+`//`, a+`//`, a+`/w/`, a+v.base, a+`/"`, a+v.base+`"`, a+`/`, a+v.base+`-/`)
 	}
-	h = append(h, ` srcset="/f/`, ` srcset="`+v.base+`-/f/`, `480w, /f/`, `480w, `+v.base+`-/f/`)
+	h = append(h, ` srcset="/f/`, ` srcset="`+v.base+`-/f/`, `480w, /f/`, `480w, `+v.base+`-/f/`, `960w, /f/`, `960w, `+v.base+`-/f/`)
 	for _, q := range []string{`"`, "'", "`"} {
 		j = append(j, q+"/w/", q+v.base)
 		for _, p := range asked {
