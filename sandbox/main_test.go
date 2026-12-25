@@ -1,0 +1,60 @@
+package main
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestAddresses(t *testing.T) {
+	var path, cookie string
+	in := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.EscapedPath()
+		cookie = r.Header.Get("Cookie")
+		if path == "/login" {
+			http.SetCookie(w, &http.Cookie{Name: "naiad", Value: "new", Path: "/"})
+			http.Redirect(w, r, "/w/A_b?edit", 303)
+			return
+		}
+		if r.URL.Query().Has("raw") {
+			w.Header().Set("Content-Type", "text/plain")
+		} else {
+			w.Header().Set("Content-Type", "text/html")
+		}
+		io.WriteString(w, `<a href="/">h</a><a href="/w/C">c</a><a href="/recent">r</a><a href="//x.org/">x</a><p>href=&#34;/w/&#34;</p>`)
+	}))
+	defer in.Close()
+	h := handler([]*version{newVersion("v1", "", strings.TrimPrefix(in.URL, "http://"))})
+	get := func(u string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", u, nil)
+		r.AddCookie(&http.Cookie{Name: "naiad", Value: "live"})
+		r.AddCookie(&http.Cookie{Name: "naiad-v1", Value: "mine"})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	for u, want := range map[string]string{"/sandbox/v1/": "/w/index", "/sandbox/v1/a%2F%2Fb": "/w/a%2F%2Fb", "/sandbox/v1/fr/A_b": "/w/fr/A_b", "/sandbox/v1/-/recent": "/recent"} {
+		if get(u); path != want {
+			t.Errorf("%s asks for %s, want %s", u, path, want)
+		}
+	}
+	if cookie != "naiad=mine" {
+		t.Error("cookies passed on: ", cookie)
+	}
+	want := `<a href="/sandbox/v1/">h</a><a href="/sandbox/v1/C">c</a><a href="/sandbox/v1/-/recent">r</a><a href="//x.org/">x</a><p>href=&#34;/w/&#34;</p>`
+	if b := get("/sandbox/v1/A").Body.String(); b != want {
+		t.Error(b)
+	}
+	if b := get("/sandbox/v1/A?raw").Body.String(); !strings.Contains(b, `href="/w/C"`) {
+		t.Error("the text of a page was changed: ", b)
+	}
+	w := get("/sandbox/v1/-/login")
+	if l, c := w.Header().Get("Location"), w.Header().Get("Set-Cookie"); l != "/sandbox/v1/A_b?edit" || !strings.HasPrefix(c, "naiad-v1=new; Path=/sandbox/v1/") {
+		t.Error(l, c)
+	}
+	if c := get("/sandbox/v9/").Code; c != 404 {
+		t.Error("unknown version: ", c)
+	}
+}
