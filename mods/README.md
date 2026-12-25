@@ -1,6 +1,6 @@
 # Modules
 
-Naiad's basic version reads and edits Markdown pages. Everything else is a module: the file `mod_NAME.go` and this folder's `NAME/`. A module can be left out, and none may need another (`batch`, which works on suggestions, needs `notes`).
+Naiad's basic version reads and edits Markdown pages. Everything else is a module: the file `mod_NAME.go` and this folder's `NAME/`. A module can be left out, and none may need another. The one exception is `batch`, which drafts edits from the suggestions in `notes`; its file `needs` tells `build.sh` so.
 
     sh build.sh                 # with every module that is here
     sh build.sh refs images     # only these
