@@ -40,7 +40,16 @@ var static embed.FS
 type Server struct {
 	*Store
 	name, files string
+	page        string // the page whose text is shown, for links that depend on it
 }
+
+// on gives a server that shows the text of one page.
+func (s *Server) on(title string) *Server { c := *s; c.page = title; return &c }
+
+// Refused is an error that tells an editor why they may not do something.
+type Refused string
+
+func (e Refused) Error() string { return string(e) }
 
 func copyAll(w io.Writer, r io.Reader) error { _, err := io.Copy(w, r); return err }
 
@@ -80,6 +89,7 @@ func (pictures) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
 type linkRenderer struct {
 	s     *Server
 	exist map[string]bool
+	to    map[string]string
 }
 
 func (l linkRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
@@ -110,6 +120,9 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 	href, class := "", ""
 	if target != "" {
 		href = pageURL(cleanTitle(target))
+		if t, ok := l.to[fold(target)]; ok {
+			href = pageURL(t)
+		}
 		if !l.exist[fold(target)] {
 			class = ` class="new"`
 		}
@@ -187,13 +200,18 @@ var boxMark = regexp.MustCompile(`^:::\s*[a-z]`)
 // render turns Markdown into HTML. More options can be given, made from the text and what goldmark gets to read.
 func (s *Server) render(text string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
 	_, body := split(text)
-	exist, err := s.exist(linksOf(body))
+	names := linksOf(body)
+	exist, err := s.exist(names)
+	if err != nil {
+		return "", err
+	}
+	to, err := leads(s, names, exist)
 	if err != nil {
 		return "", err
 	}
 	opts := []goldmark.Option{goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.Footnote, extension.TaskList),
 		goldmark.WithParserOptions(parser.WithAutoHeadingID(), parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199)), parser.WithASTTransformers(util.Prioritized(pictures{}, 100))),
-		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{s, exist}, 199)))}
+		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{s, exist, to}, 199)))}
 	for _, m := range modules {
 		if m.Markdown != nil {
 			opts = append(opts, m.Markdown(s, exist)...)
@@ -384,6 +402,11 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 	}
 	if missing {
 		p = &Page{Title: cleanTitle(title)}
+		for _, m := range modules {
+			if m.Missing != nil && err != nil && m.Missing(s, w, r, p.Title) {
+				return
+			}
+		}
 	} else if clean := pageURL(p.Title); clean != pageURL(strings.TrimPrefix(r.URL.Path, "/w/")) && !q.Has("raw") {
 		if r.URL.RawQuery != "" {
 			clean += "?" + r.URL.RawQuery
@@ -460,6 +483,9 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 					_, b := split(p.Text)
 					if m := redirectRe.FindStringSubmatch(b); m != nil && fold(m[1]) != fold(p.Title) {
 						to := pageURL(cleanTitle(m[1])) + "?redirect"
+						if l, _ := leads(s.on(p.Title), []string{fold(m[1])}, map[string]bool{}); l[fold(m[1])] != "" {
+							to = pageURL(l[fold(m[1])]) + "?redirect"
+						}
 						if m[2] != "" {
 							to += "#" + slug(m[2])
 						}
@@ -469,7 +495,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		body, err := s.render(p.Text)
+		body, err := s.on(p.Title).render(p.Text)
 		if err != nil {
 			fail(w, err)
 			return
@@ -633,6 +659,8 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusConflict)
 	case err == ErrTitle || err == ErrDeleted:
 		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.As(err, new(Refused)):
+		http.Error(w, err.Error(), http.StatusForbidden)
 	case err != nil:
 		fail(w, err)
 	default:
