@@ -36,8 +36,8 @@ func TestRename(t *testing.T) {
 	if n != 2 {
 		t.Error("versions: ", n)
 	}
-	if _, b := do("GET", "/w/Plough", "", ""); !strings.Contains(b, "Turns earth") {
-		t.Error("the old title does not lead to the page: ", b)
+	if w, _ := do("GET", "/w/Plough", "", ""); w.Header.Get("Location") != "/w/Plow?redirect" {
+		t.Error("the old title leads to ", w.Header.Get("Location"))
 	}
 	if _, b := do("GET", "/search?all&q=plow", "", ""); !strings.Contains(b, "Plow") {
 		t.Error("not found under its new title")
