@@ -32,6 +32,7 @@ const prefix = "/sandbox/"
 type version struct {
 	Name, About string // "v1"
 	base        string // "/sandbox/v1/"
+	home        string // the page shown there: "/w/Welcome_Visitors"
 	html, js    *strings.Replacer
 	proxy       *httputil.ReverseProxy
 }
@@ -39,7 +40,7 @@ type version struct {
 // out turns an address inside a program into the one that browsers see.
 func (v *version) out(p string) string {
 	switch {
-	case p == "/" || p == "/w/index":
+	case p == "/" || p == v.home:
 		return v.base
 	case strings.HasPrefix(p, "/w/"):
 		return v.base + p[3:]
@@ -53,7 +54,7 @@ func (v *version) out(p string) string {
 func (v *version) in(p string) string {
 	p = "/" + strings.TrimPrefix(p, v.base)
 	if p == "/" {
-		return "/w/index"
+		return v.home
 	}
 	if rest, ok := strings.CutPrefix(p, "/-/"); ok {
 		return "/" + rest
@@ -64,8 +65,8 @@ func (v *version) in(p string) string {
 // Paths that the scripts of Naiad's versions ask for.
 var asked = strings.Fields("suggest exists preview draft f upload files note")
 
-func newVersion(name, about, addr string) *version {
-	v := &version{Name: name, About: about, base: prefix + name + "/"}
+func newVersion(name, about, home, addr string) *version {
+	v := &version{Name: name, About: about, base: prefix + name + "/", home: "/w/" + home}
 	// Quotes in the text of a page are escaped, so these stand only in the program's own markup.
 	var h, j []string
 	for _, a := range []string{` href="`, ` src="`, ` action="`} {
@@ -159,7 +160,7 @@ func freeAddr() string {
 
 var index = template.Must(template.New("").Parse(`<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Naiad versions</title>
 <style>:root{color-scheme:light dark}body{max-width:44rem;margin:0 auto;padding:16px;font:17px/1.55 Georgia,serif}</style>
-<h1>Naiad versions</h1><p>Each has its own copy of the wiki. Edits made here do not reach the live wiki.</p><ul>{{range .}}<li><a href="{{.Name}}/">{{.Name}}</a> {{.About}}</li>{{end}}</ul>`))
+<h1>Naiad versions</h1><p>Each has its own copy of the pages. Edits made here do not reach the live wiki.</p><ul>{{range .}}<li><a href="{{.Name}}/">{{.Name}}</a> {{.About}}</li>{{end}}</ul>`))
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
 
@@ -202,8 +203,12 @@ func main() {
 			continue
 		}
 		about, _ := os.ReadFile(filepath.Join(d, "about.txt"))
+		home, _ := os.ReadFile(filepath.Join(d, "home.txt"))
+		if len(bytes.TrimSpace(home)) == 0 {
+			home = []byte("index")
+		}
 		a := freeAddr()
-		l = append(l, newVersion(name, strings.TrimSpace(string(about)), a))
+		l = append(l, newVersion(name, strings.TrimSpace(string(about)), strings.TrimSpace(string(home)), a))
 		go run(d, a, "Naiad "+name)
 	}
 	fmt.Println(len(l), "versions")

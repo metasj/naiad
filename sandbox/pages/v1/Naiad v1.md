@@ -1,0 +1,87 @@
+---
+tags: [naiad]
+---
+# Naiad v1
+
+The basic Naiad: the smallest program that reads and writes a Naiad wiki. It is kept up to date, and fuller versions build on it. This page describes release basic-2 of 25 December 2026.
+
+## What it does
+
+- Shows a page's text, links, tables and pictures in place while you edit, with a button for the Markdown itself
+- Completes titles after `[[` and marks links to pages that don't exist yet
+- Keeps every version of a page, and joins edits that two people make at the same time
+- Searches all pages, lists recent changes, and shows what links to a page
+- Shows references, tables, task lists and pictures with captions
+- Has accounts, and tokens for tools and agents
+- Deletes softly: an admin can bring a page back
+- Imports and exports a folder of Markdown files
+
+## What it leaves to fuller versions
+
+Tags as categories, comments and suggestions, dated history, infoboxes and navigation boxes, picture upload, drafts, colors that show who wrote what. No version has math, comparing two versions side by side, or links between wikis yet.
+
+Version 1 keeps what those versions write. It shows an infobox as plain lines and changes nothing you didn't edit. In a test on 25 December 2026, 200 encyclopedia pages opened in the editor gave back exactly the same text.
+
+## Compared with other Naiads
+
+All four ran on this wiki's 161,181 pages, on one machine, one request at a time. Times are what the server needs, without the network.
+
+| | v1 (basic-2) | First basic (basic-1) | Live wiki (99c70db5) | All ten modules |
+| --- | ---: | ---: | ---: | ---: |
+| Open a page | 1.0 ms | 1.0 ms | 1.1 ms | 1.2 ms |
+| Open [[Scotland]], 1.3 MB | 24 ms | 27 ms | 25 ms | 34 ms |
+| Search | 11 ms | 10 ms | 14 ms | 10 ms |
+| Save a page | 0.8 ms | 0.9 ms | 0.9 ms | 1.0 ms |
+| Memory in use | 45 MB | 42 MB | 43 MB | 46 MB |
+| Program | 13.4 MB | 13.6 MB | 13.7 MB | 14.7 MB |
+| Lines of code | 1,600 | 1,600 | 3,300 | 5,600 |
+
+*Middle value of 200 pages, 9 searches and 100 saves. Differences of a few tenths of a millisecond, or a few MB, mean nothing.*
+
+So the versions are about equally fast. What a fuller one costs is code to look after.
+
+## Compared with MediaWiki
+
+An earlier build of Naiad and MediaWiki 1.47.1 with MariaDB, each with about 1.08 million pages on the same machine with four processors. MediaWiki had its default settings and no extra caching server.
+
+| | Naiad | MediaWiki |
+| --- | ---: | ---: |
+| Open a page the first time | 0.9 ms | 39 ms |
+| Open it again | 0.5 ms | 26 ms |
+| Search | 10 to 17 ms | 79 to 119 ms |
+| Search for very common words | 25 to 42 ms | 2,600 to 2,900 ms |
+| Save a page | 1.8 ms | 51 ms |
+
+## Which tool for what
+
+| Tool | Best at | Where v1 differs |
+| --- | --- | --- |
+| MediaWiki | large communities, templates, extensions | v1 has none of these, and is much smaller and faster |
+| SilverBullet | personal notes with queries and scripts | v1 has no scripts. SilverBullet copies all notes to each browser, which took 202 seconds with 17,895 pages; v1 sends one page |
+| [[Federated Wiki]] | many authors, each with their own copy | v1 is one shared wiki |
+| Obsidian | notes on your own computer | v1 runs on a server and is edited in the browser. Both use Markdown files and `[[links]]` |
+
+SilverBullet was measured for this comparison. Federated Wiki and Obsidian were not.
+
+## Small devices
+
+A page like [[Agriculture]] is about 5 KB to download, compressed, with its styles. Reading needs no script. The editor is 136 KB more and loads only when you edit. This server gives all sandboxes together 300 MB of memory; one version starts with about 15 MB. Exported pages open in anything that shows Markdown.
+
+A wider Naiad benchmark, with more tools, tasks and devices, is planned.
+
+## Changes
+
+**basic-2, 25 December 2026**
+
+- Keeps references, infoboxes and picture settings made by fuller versions
+- Editor a third smaller: 136 KB instead of 201 KB
+- Links inside tables work when they have their own words
+- Tags are found whatever their capitals
+
+**basic-1, 25 December 2026**
+
+- First version: reading, visual editing, history, search, accounts
+
+## More
+
+[[Naiad v1 readme]]: how to run it

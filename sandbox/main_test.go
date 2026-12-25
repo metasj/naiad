@@ -26,7 +26,7 @@ func TestAddresses(t *testing.T) {
 		io.WriteString(w, `<a href="/">h</a><a href="/w/C">c</a><a href="/recent">r</a><a href="//x.org/">x</a><p>href=&#34;/w/&#34;</p>`)
 	}))
 	defer in.Close()
-	h := handler([]*version{newVersion("v1", "", strings.TrimPrefix(in.URL, "http://"))})
+	h := handler([]*version{newVersion("v1", "", "Welcome_Visitors", strings.TrimPrefix(in.URL, "http://"))})
 	get := func(u string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", u, nil)
 		r.AddCookie(&http.Cookie{Name: "naiad", Value: "live"})
@@ -35,7 +35,7 @@ func TestAddresses(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w
 	}
-	for u, want := range map[string]string{"/sandbox/v1/": "/w/index", "/sandbox/v1/a%2F%2Fb": "/w/a%2F%2Fb", "/sandbox/v1/fr/A_b": "/w/fr/A_b", "/sandbox/v1/-/recent": "/recent"} {
+	for u, want := range map[string]string{"/sandbox/v1/": "/w/Welcome_Visitors", "/sandbox/v1/index": "/w/index", "/sandbox/v1/a%2F%2Fb": "/w/a%2F%2Fb", "/sandbox/v1/fr/A_b": "/w/fr/A_b", "/sandbox/v1/-/recent": "/recent"} {
 		if get(u); path != want {
 			t.Errorf("%s asks for %s, want %s", u, path, want)
 		}
