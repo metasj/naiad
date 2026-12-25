@@ -15,7 +15,7 @@ func setup(t *testing.T) (*Server, func(method, path, token, body string, h ...s
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{st, "Test", ""}
+	s := &Server{Store: st, name: "Test"}
 	srv := httptest.NewServer(s.handler())
 	t.Cleanup(srv.Close)
 	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
