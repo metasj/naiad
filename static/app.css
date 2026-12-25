@@ -11,4 +11,6 @@ footer{border-top:1px solid var(--line);margin-top:2em;padding-top:8px}.dim{colo
 textarea{width:100%;box-sizing:border-box;height:62vh;border:1px solid var(--line);font-size:15px}.bar{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0;align-items:center}
 .bar input[name=comment]{flex:1;min-width:10em}ins{background:light-dark(#d6f2dc,#1d4527)}del{background:light-dark(#fbdcd8,#5a2722)}pre{white-space:pre-wrap}
 
+/* Each paragraph, heading and cell starts on the side its first letters do. */
+p,h1,h2,h3,h4,h5,h6,li,td,th{unicode-bidi:plaintext}
 article>*{content-visibility:auto;contain-intrinsic-size:auto 6em}
