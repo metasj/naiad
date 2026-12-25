@@ -19,3 +19,4 @@
 #cm .cm-atomic-link:has(.cm-atomic-wiki-link-hidden-syntax,.cm-atomic-wiki-link-active)::after,#cm .cm-atomic-wiki-link-active .cm-atomic-link::after{content:none;display:none}
 #cm .tbl .cm-content{padding:0}#cm .tbl td,#cm .tbl th,#cm .tbl .cm-line{overflow-wrap:break-word;word-break:normal}#cm .tbl table{overflow:visible;width:max-content;max-width:none}#cm .tbl td,#cm .tbl th{max-width:24em}
 .cm-tooltip.cm-tooltip-autocomplete>ul{font:14px/1.5 system-ui,sans-serif}
+#cm .cm-line,#cm .tbl td,#cm .tbl th{unicode-bidi:plaintext}
