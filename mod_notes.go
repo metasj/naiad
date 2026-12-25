@@ -422,7 +422,7 @@ func (s *Server) pageNotes(page int64, u *User) (open, closed []*Note, err error
 	}
 	byID := map[int64]*Note{}
 	for _, n := range l {
-		if n.Body, err = s.render(n.Text); err != nil {
+		if n.Body, err = s.on(n.Title).render(n.Text); err != nil {
 			return
 		}
 		if n.Parent != 0 {
