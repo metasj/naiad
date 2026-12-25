@@ -359,12 +359,13 @@ func basicMerge(rev int64, old, now, mine string) (string, error) {
 	return b.String(), err
 }
 
-// basicSigned gives the name to show for a version.
-func basicSigned(s *Store, rev int64) (name string) {
-	if s.r.QueryRow(`select author from revisions where id=?`, rev).Scan(&name); name == "import" {
-		name = "Imported text"
+// basicSigned gives the name to show for a version, and its day unless the name says when.
+func basicSigned(s *Store, rev int64) (name, day string) {
+	var t int64
+	if s.r.QueryRow(`select author, time from revisions where id=?`, rev).Scan(&name, &t); name == "import" {
+		name = "Imported"
 	}
-	return
+	return name, time.Unix(t, 0).UTC().Format("2 January 2006")
 }
 
 // setDeleted hides a page from everyone but admins, or brings it back.
