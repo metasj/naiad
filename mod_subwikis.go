@@ -530,7 +530,7 @@ func sortPage(tx *sql.Tx, names map[string]*Subwiki, title string, l []sorted) (
 	}
 	err = nil
 	at := map[string]int64{} // subwiki: page
-	touched := map[int64]string{}
+	touched, changed := map[int64]string{}, false
 	place := func(sub string) (id int64, err error) {
 		if id = at[sub]; id != 0 {
 			return
@@ -546,7 +546,7 @@ func sortPage(tx *sql.Tx, names map[string]*Subwiki, title string, l []sorted) (
 				return
 			}
 			if old != 0 && len(at) == 0 {
-				id, touched[old] = old, to
+				id, changed = old, true
 				_, err = tx.Exec(`update pages set title=?, name=? where id=?`, to, name, id)
 				if err == nil {
 					for _, m := range modules {
@@ -589,10 +589,11 @@ func sortPage(tx *sql.Tx, names map[string]*Subwiki, title string, l []sorted) (
 			if _, err = tx.Exec(`update revisions set page=? where id=?`, to, rev); err != nil {
 				return
 			}
+			changed = true
+			moved++
 		}
-		moved++
 	}
-	if id := old; id != 0 && touched[id] != "" { // what nobody named goes back to the old title
+	if id := old; changed && touched[id] != "" { // what nobody named goes back to the old title
 		keys := make([]any, 0, len(l)+1)
 		keys = append(keys, id)
 		for _, d := range l {
@@ -620,6 +621,9 @@ func sortPage(tx *sql.Tx, names map[string]*Subwiki, title string, l []sorted) (
 		}
 	}
 	for id, t := range touched {
+		if !changed {
+			break
+		}
 		if err = refresh(tx, id, t); err != nil {
 			return
 		}
