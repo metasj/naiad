@@ -142,14 +142,8 @@ func (s *Store) dated() error {
 			}
 		}
 	}
-	var n int
-	if err := s.w.QueryRow(`select count(*) from sqlite_master where name='revision_key'`).Scan(&n); err != nil {
-		return err
-	}
-	if _, err := s.w.Exec(keyTrigger); err != nil || n > 0 {
-		return err
-	}
-	_, err := s.w.Exec(`update revisions set key='r'||lower(hex(randomblob(5))) where key is null; create unique index revision_key on revisions(key)`)
+	_, err := s.w.Exec(`create unique index if not exists revision_key on revisions(key);
+		update revisions set key='r'||lower(hex(randomblob(5))) where key is null;` + keyTrigger)
 	return err
 }
 
