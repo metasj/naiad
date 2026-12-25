@@ -2,7 +2,7 @@
 
 Basic Naiad is the smallest program for a Naiad wiki. Fuller ones add tags as categories, infoboxes, drafts, comments and more. These rules let any of them open what another wrote.
 
-**Pages** are Markdown. Lines between `---` at the top hold tags and other details. Links are `[[Page|words]]`, images `![[name.jpg|440|right]]` with an italic caption below, references `[^name]`.
+**Pages** are Markdown. Lines between `---` at the top hold tags and other details. Links are `[[Page|words]]`, images `![[name.jpg|440|right]]` (or `![words](name.jpg)`) with an italic caption below, references `[^name]`.
 
 **Leave alone what you don't know.** A program shows unknown syntax as readable text: a `:::infobox` block as its lines, `![[nav:Tools]]` as a link, extra parts after an image's width not at all. A save changes only what the editor changed. Two things are always tidied: line ends become `\n`, and a page ends with one.
 
