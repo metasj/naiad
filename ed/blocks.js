@@ -6,7 +6,7 @@ import {exists, pageOf} from "./links.js"
 import {hooks} from "./hooks.js"
 
 const DELIM=/^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/, FENCE=/^ {0,3}(```|~~~)/, BLOCK=/^ {0,3}(#{1,6}\s|>|```|~~~|[-*+]\s)/
-export const IMAGE=/^!\[\[([^\]|\n]+\.(?:jpe?g|png|gif|webp))(?:\|(\d+))?\]\]\s*$/i
+export const IMAGE=/^!\[\[([^\]|\n]+\.(?:jpe?g|png|gif|webp))(?:\|(\d+)?[^\]\n]*)?\]\]\s*$/i
 
 // Cells of one row. A | inside [[Page|words]] or after \ does not end a cell, as on the server.
 export function cells(line){
@@ -50,7 +50,7 @@ export function find(doc){
 
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
 export const src=f=>"/f/"+encodeURIComponent(f)
-const INLINE=/\\([!-/:-@[-`{-~])|!\[\[([^\]|]+\.(?:jpe?g|png|gif|webp))(?:\\?\|(\d+))?\]\]|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/.source
+const INLINE=/\\([!-/:-@[-`{-~])|!\[\[([^\]|]+\.(?:jpe?g|png|gif|webp))(?:\\?\|(\d+)?[^\]]*)?\]\]|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/.source
 export function inline(raw,into){
   const re=new RegExp([INLINE,...hooks.inline.map(h=>h.re)].join("|"),"gi")
   let at=0

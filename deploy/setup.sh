@@ -25,7 +25,8 @@ ReadWritePaths=/srv/naiad
 [Install]
 WantedBy=multi-user.target
 U
-printf '%s {\n\tencode zstd gzip\n\treverse_proxy 127.0.0.1:3000\n}\n' "$ADDRESS" > /etc/caddy/Caddyfile
+grep -q "^$ADDRESS " /etc/caddy/Caddyfile 2>/dev/null || # other routes added there stay
+    printf '%s {\n\tencode zstd gzip\n\treverse_proxy 127.0.0.1:3000\n}\n' "$ADDRESS" > /etc/caddy/Caddyfile
 systemctl daemon-reload
 systemctl enable naiad
 systemctl restart naiad
