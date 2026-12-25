@@ -22,6 +22,26 @@ Tags as categories, comments and suggestions, dated history, infoboxes and navig
 
 Version 1 keeps what those versions write. It shows an infobox as plain lines and changes nothing you didn't edit. In a test on 25 December 2026, 200 encyclopedia pages opened in the editor gave back exactly the same text.
 
+## What it needs
+
+The releases of the basic Naiad, on this wiki's 161,184 pages. One machine, two processors for the server, middle values, without the network.
+
+| | basic-1 | basic-2 | basic-3 | **basic-4** |
+| --- | ---: | ---: | ---: | ---: |
+| Lines of code, server | 1,280 | 1,309 | 1,373 | **1,380** |
+| Program, one file | 13.6 MB | 13.4 MB | 13.4 MB | **13.4 MB** |
+| Editor to download, compressed | 204 KB | 139 KB | 140 KB | **140 KB** |
+| Memory, just started | 18 MB | 18 MB | 18 MB | **18 MB** |
+| Memory, one reader | 50 MB | 50 MB | 50 MB | **37 MB** |
+| Memory, eight readers at once | up to 169 MB | up to 150 MB | up to 135 MB | **up to 54 MB** |
+| Open a page | 0.9 ms | 0.8 ms | 0.9 ms | **1.0 ms** |
+| Open [[Scotland]], 1.3 MB | 26 ms | 25 ms | 24 ms | **25 ms** |
+| Search | 6.7 ms | 6.9 ms | 6.6 ms | **8.0 ms** |
+| Save a page | 0.8 ms | 0.8 ms | 0.8 ms | **0.8 ms** |
+| Pages a second, eight readers | 1,480 | 1,550 | 1,480 | **1,470** |
+
+*Measured twice on 25 December 2026. Differences of a few tenths of a millisecond mean nothing.*
+
 ## Compared with other Naiads
 
 All four ran on this wiki's 161,181 pages, on one machine, one request at a time. Times are what the server needs, without the network.
