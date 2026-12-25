@@ -30,6 +30,13 @@ func init() {
 			}
 			return s.dropMine(u.Name, p.Title)
 		},
+		Renamed: func(tx *sql.Tx, p *Page, old string) error {
+			if _, err := tx.Exec(`delete from mine where gone=1 and name=? and user in (select user from mine where title=?)`, fold(p.Title), old); err != nil {
+				return err
+			}
+			_, err := tx.Exec(`update or ignore mine set name=?, title=? where title=?`, fold(p.Title), p.Title, old)
+			return err
+		},
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /draft/{title...}", s.showDraft)
 			m.HandleFunc("PUT /draft/{title...}", s.draft)
