@@ -1,0 +1,1 @@
+{{template "head" .}}<h1>{{.Title}}</h1><p class="dim">{{if .More}}More than {{end}}{{.N}} pages, {{.Ms}} ms{{if .Valid}} · <a href="{{url .Q}}?edit">Write a page with this title</a>{{end}}</p>{{range .Hits}}<p><a href="{{url .Title}}">{{.Title}}</a><br><span class="dim">{{.Text}}</span></p>{{end}}{{template "foot" .}}

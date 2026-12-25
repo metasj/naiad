@@ -1,0 +1,6 @@
+node_modules/
+/naiad
+naiad-bench
+*.db
+*.db-shm
+*.db-wal

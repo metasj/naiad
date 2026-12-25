@@ -1,0 +1,1 @@
+{{template "head" .}}<h1>Recent changes</h1><table class="list">{{range .Rows}}<tr><td>{{date .Time}}</td><td><a href="{{url .Title}}">{{.Title}}</a></td><td>{{.Author}}</td><td>{{.Comment}}</td></tr>{{end}}</table>{{template "foot" .}}

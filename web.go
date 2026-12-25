@@ -1,0 +1,622 @@
+package main
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/renderer"
+	"github.com/yuin/goldmark/util"
+	"go.abhg.dev/goldmark/wikilink"
+	"golang.org/x/crypto/bcrypt"
+)
+
+//go:embed static
+var static embed.FS
+
+type Server struct {
+	*Store
+	name, files string
+}
+
+func copyAll(w io.Writer, r io.Reader) error { _, err := io.Copy(w, r); return err }
+
+func pageURL(title string) string {
+	parts := strings.Split(strings.ReplaceAll(url.PathEscape(title), "%20", "_"), "%2F")
+	out := "/w/"
+	for i, p := range parts {
+		if i > 0 { // an empty or dotted part would be tidied away by browsers and servers
+			if q := parts[i-1]; p == "" || p == "." || p == ".." || q == "" || q == "." || q == ".." {
+				out += "%2F"
+			} else {
+				out += "/"
+			}
+		}
+		out += p
+	}
+	return out
+}
+
+// ---- Markdown
+
+type linkRenderer struct{ exist map[string]bool }
+
+func (l linkRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
+	r.Register(wikilink.Kind, l.render)
+}
+
+var imageRe = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|webp)$`)
+
+func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter bool) (ast.WalkStatus, error) {
+	n := node.(*wikilink.Node)
+	target := string(n.Target)
+	if n.Embed && imageRe.MatchString(target) {
+		if enter {
+			size := ""
+			if c := string(n.Text(src)); c != target {
+				if px, err := strconv.Atoi(c); err == nil && px > 0 {
+					size = fmt.Sprintf(` width="%d"`, px)
+				}
+			}
+			fmt.Fprintf(w, `<a href="%s"><img loading="lazy" alt="%s" src="/f/%s"%s></a>`, template.HTMLEscapeString(pageURL(target)),
+				template.HTMLEscapeString(target), template.HTMLEscapeString(url.PathEscape(target)), size)
+		}
+		return ast.WalkSkipChildren, nil
+	}
+	if !enter {
+		w.WriteString("</a>")
+		return ast.WalkContinue, nil
+	}
+	href, class := "", ""
+	if target != "" {
+		href = pageURL(cleanTitle(target))
+		if !l.exist[fold(target)] {
+			class = ` class="new"`
+		}
+	}
+	if len(n.Fragment) > 0 {
+		href += "#" + slug(string(n.Fragment))
+	}
+	fmt.Fprintf(w, `<a href="%s"%s>`, template.HTMLEscapeString(href), class)
+	return ast.WalkContinue, nil
+}
+
+func slug(s string) string { return url.PathEscape(strings.ReplaceAll(cleanTitle(s), " ", "_")) }
+
+type headingIDs struct{ seen map[string]int }
+
+func (h *headingIDs) Generate(v []byte, _ ast.NodeKind) []byte {
+	s := strings.ReplaceAll(cleanTitle(markup.ReplaceAllString(string(v), " ")), " ", "_")
+	h.seen[s]++
+	if n := h.seen[s]; n > 1 {
+		s += "_" + strconv.Itoa(n)
+	}
+	return []byte(s)
+}
+func (h *headingIDs) Put([]byte) {}
+
+// In a table row the | inside [[Page|words]] must not end the cell.
+var rowLink = regexp.MustCompile(`(\[\[[^\]|\n]*[^\\\]|\n])\|([^\]\n]*\]\])`)
+
+func tables(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "|") && strings.Contains(l, "[[") {
+			lines[i] = rowLink.ReplaceAllString(l, `$1\|$2`)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (s *Server) render(text string) (template.HTML, error) {
+	_, body := split(text)
+	exist, err := s.exist(linksOf(body))
+	if err != nil {
+		return "", err
+	}
+	md := goldmark.New(goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.Footnote, extension.TaskList),
+		goldmark.WithParserOptions(parser.WithAutoHeadingID(), parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199))),
+		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{exist}, 199))))
+	var b bytes.Buffer
+	err = md.Convert([]byte(tables(body)), &b, parser.WithContext(parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))))
+	return template.HTML(b.String()), err // raw HTML in a page is dropped by goldmark
+}
+
+// ---- Accounts
+
+type User struct {
+	Name  string
+	Admin bool
+}
+
+func hash(t string) string { h := sha256.Sum256([]byte(t)); return hex.EncodeToString(h[:]) }
+func secret() string       { b := make([]byte, 18); rand.Read(b); return hex.EncodeToString(b) }
+
+func (s *Server) user(r *http.Request) *User {
+	t := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if t == "" {
+		if c, err := r.Cookie("naiad"); err == nil {
+			t = c.Value
+		}
+	}
+	if t == "" {
+		return nil
+	}
+	u := &User{}
+	if s.r.QueryRow(`select name, admin from sessions join users on name=user where token=? and expires>?`, hash(t), time.Now().Unix()).Scan(&u.Name, &u.Admin) != nil {
+		return nil
+	}
+	return u
+}
+
+func (s *Server) newSession(user string, d time.Duration) (string, error) {
+	t := secret()
+	_, err := s.w.Exec(`insert into sessions values(?,?,?)`, hash(t), user, time.Now().Add(d).Unix())
+	return t, err
+}
+
+var noHash, _ = bcrypt.GenerateFromPassword([]byte("x"), 10)
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	next := r.FormValue("next")
+	if !strings.HasPrefix(next, "/w/") {
+		next = "/"
+	}
+	if r.Method == "POST" {
+		var h, name string
+		if s.r.QueryRow(`select hash, name from users where name=?`, r.PostFormValue("name")).Scan(&h, &name) != nil {
+			h = string(noHash)
+		}
+		if bcrypt.CompareHashAndPassword([]byte(h), []byte(r.PostFormValue("password"))) == nil && name != "" {
+			t, err := s.newSession(name, 60*24*time.Hour)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "naiad", Value: t, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+				Secure: r.Header.Get("X-Forwarded-Proto") == "https", MaxAge: 60 * 24 * 3600})
+			http.Redirect(w, r, next, http.StatusSeeOther)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}
+	s.html(w, r, "login", "Sign in", map[string]any{"Next": next, "Bad": r.Method == "POST"})
+}
+
+// ---- Pages
+
+var tpl = template.Must(template.New("").Funcs(template.FuncMap{
+	"url": pageURL, "esc": url.QueryEscape,
+	"date": func(t int64) string { return time.Unix(t, 0).UTC().Format("2006-01-02 15:04") },
+}).ParseFS(static, "static/*.html"))
+
+func (s *Server) html(w http.ResponseWriter, r *http.Request, name, title string, data map[string]any) {
+	data["Wiki"], data["Title"], data["User"], data["Path"] = s.name, title, s.user(r), r.URL.Path
+	var b bytes.Buffer
+	if err := tpl.ExecuteTemplate(&b, name+".html", data); err != nil {
+		fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(b.Bytes())
+}
+
+func fail(w http.ResponseWriter, err error) {
+	log.Print(err)
+	http.Error(w, "Something went wrong on the server.", http.StatusInternalServerError)
+}
+
+func snippet(text, q string) string {
+	t := strings.Join(strings.Fields(plain(text)), " ")
+	low := strings.ToLower(t)
+	at := 0
+	if len(low) == len(t) {
+		for _, w := range strings.Fields(strings.ToLower(strings.NewReplacer(`"`, "", "*", "").Replace(q))) {
+			if i := strings.Index(low, w); i > 80 {
+				at = i - 80 + strings.IndexByte(low[i-80:i+1]+" ", ' ')
+				break
+			}
+		}
+	}
+	x := []rune(strings.ToValidUTF8(t[at:min(len(t), at+900)], ""))
+	return string(x[:min(len(x), 240)])
+}
+
+func (s *Server) view(w http.ResponseWriter, r *http.Request) {
+	title, q := r.PathValue("title"), r.URL.Query()
+	u := s.user(r)
+	p, err := s.find(title)
+	missing := err != nil || p.Deleted
+	if err == nil && p.Deleted && u != nil && u.Admin && !q.Has("edit") {
+		missing = false
+	}
+	if err != nil && !strings.Contains(err.Error(), "no rows") {
+		fail(w, err)
+		return
+	}
+	if missing {
+		p = &Page{Title: cleanTitle(title)}
+	} else if clean := pageURL(p.Title); clean != pageURL(strings.TrimPrefix(r.URL.Path, "/w/")) && !q.Has("raw") {
+		if r.URL.RawQuery != "" {
+			clean += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, clean, http.StatusFound)
+		return
+	}
+	rev := p.Rev
+	if n, err := strconv.ParseInt(q.Get("rev"), 10, 64); err == nil && !missing {
+		if s.r.QueryRow(`select id from revisions where id=? and page=?`, n, p.ID).Scan(&rev) != nil {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	if !missing {
+		var hidden bool
+		if p.Text, hidden, err = s.text(rev); err != nil {
+			fail(w, err)
+			return
+		}
+		if hidden && (u == nil || !u.Admin) {
+			http.Error(w, "An admin has hidden this version.", http.StatusForbidden)
+			return
+		}
+	}
+	switch {
+	case q.Has("raw"):
+		if missing {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("ETag", fmt.Sprintf(`"%d"`, rev))
+		io.WriteString(w, p.Text)
+	case q.Has("edit"):
+		if u == nil {
+			http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.Path+"?edit"), http.StatusSeeOther)
+			return
+		}
+		if missing {
+			p.Text = "# " + p.Title + "\n\n"
+		}
+		s.html(w, r, "edit", p.Title, map[string]any{"P": p})
+	case q.Has("history"):
+		type row struct {
+			ID, Time, Size  int64
+			Author, Comment string
+			Hidden          bool
+		}
+		var l []row
+		rows, err := s.r.Query(`select id,time,size,author,comment,hidden from revisions where page=? order by id desc limit 500`, p.ID)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		for rows.Next() {
+			var x row
+			rows.Scan(&x.ID, &x.Time, &x.Size, &x.Author, &x.Comment, &x.Hidden)
+			l = append(l, x)
+		}
+		rows.Close()
+		s.html(w, r, "history", p.Title, map[string]any{"P": p, "Rows": l})
+	default:
+		if strings.Contains(p.Text, "redirect") && !q.Has("redirect") && rev == p.Rev {
+			for _, t := range tagsOf(p.Text) {
+				if t == "redirect" {
+					_, b := split(p.Text)
+					if m := redirectRe.FindStringSubmatch(b); m != nil && fold(m[1]) != fold(p.Title) {
+						to := pageURL(cleanTitle(m[1])) + "?redirect"
+						if m[2] != "" {
+							to += "#" + slug(m[2])
+						}
+						http.Redirect(w, r, to, http.StatusFound)
+						return
+					}
+				}
+			}
+		}
+		body, err := s.render(p.Text)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		back, _, err := s.linked(p, title, 0, 12)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if missing {
+			w.Header().Set("X-Missing", "1")
+		}
+		if missing {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusNotFound)
+		}
+		s.html(w, r, "view", p.Title, map[string]any{"P": p, "Body": body, "Tags": tagsOf(p.Text), "Back": back, "Missing": missing, "Old": rev != p.Rev,
+			"Rev": rev, "Heading": !strings.Contains("\n"+p.Text, "\n# ")})
+	}
+}
+
+var redirectRe = regexp.MustCompile(`\[\[([^\]|#\n]+)#?([^\]|\n]*)`)
+
+// linked lists pages that link to p, in order of page number, a screen at a time.
+func (s *Server) linked(p *Page, title string, after int64, limit int) (out []string, last int64, err error) {
+	rows, err := s.r.Query(`select p.id, p.title from links l join pages p on p.id=l.page
+		where l.name=(select id from names where name=?) and l.page>? order by l.page limit ?`, fold(p.Title), after, limit)
+	return scanTitles(rows, err)
+}
+
+type titleRows interface {
+	Next() bool
+	Scan(...any) error
+	Err() error
+	Close() error
+}
+
+func scanTitles(rows titleRows, err error) (out []string, last int64, e error) {
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t string
+		rows.Scan(&last, &t)
+		out = append(out, t)
+	}
+	return out, last, rows.Err()
+}
+
+func (s *Server) list(w http.ResponseWriter, r *http.Request) {
+	kind, key := r.PathValue("kind"), r.PathValue("key")
+	after, _ := strconv.ParseInt(r.FormValue("after"), 10, 64)
+	const n = 200
+	var l []string
+	var last int64
+	var err error
+	head := ""
+	switch kind {
+	case "links":
+		key = cleanTitle(key)
+		head = "Pages that link to " + key
+		l, last, err = s.linked(&Page{Title: key}, key, after, n)
+	case "tag":
+		head = "Pages tagged " + key
+		rows, e := s.r.Query(`select p.id, p.title from tags t join pages p on p.id=t.page where tag=? and t.page>? order by t.page limit ?`, key, after, n)
+		l, last, err = scanTitles(rows, e)
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if len(l) < n {
+		last = 0
+	}
+	s.html(w, r, "list", head, map[string]any{"L": l, "Next": last})
+}
+
+func (s *Server) recent(w http.ResponseWriter, r *http.Request) {
+	type row struct {
+		Title, Author, Comment string
+		ID, Time               int64
+	}
+	rows, err := s.r.Query(`select p.title, r.author, r.comment, r.id, r.time from revisions r join pages p on p.id=r.page where p.deleted=0 and r.hidden=0 order by r.id desc limit 100`)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	var l []row
+	for rows.Next() {
+		var x row
+		rows.Scan(&x.Title, &x.Author, &x.Comment, &x.ID, &x.Time)
+		l = append(l, x)
+	}
+	rows.Close()
+	s.html(w, r, "recent", "Recent changes", map[string]any{"Rows": l})
+}
+
+func (s *Server) find_(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.FormValue("q"))
+	if q != "" && !r.Form.Has("all") {
+		if p, err := s.find(q); err == nil && !p.Deleted {
+			http.Redirect(w, r, pageURL(p.Title), http.StatusFound)
+			return
+		}
+	}
+	start := time.Now()
+	hits, n, err := s.search(q, 20)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	for i := range hits {
+		hits[i].Text = snippet(hits[i].Text, q)
+	}
+	s.html(w, r, "search", "Search: "+q, map[string]any{"Q": q, "Hits": hits, "N": n, "More": n >= rankCap, "Ms": time.Since(start).Milliseconds(), "Valid": validTitle(cleanTitle(q))})
+}
+
+// write takes a page from the editor (a form) or from a tool (PUT with the text as body).
+func (s *Server) write(w http.ResponseWriter, r *http.Request) {
+	u := s.user(r)
+	if u == nil {
+		http.Error(w, "Not saved: sign in first, in another tab. Your text is still here.", http.StatusUnauthorized)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
+	var text, base, comment string
+	if r.Method == "PUT" {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "The page is larger than 8 MB.", http.StatusRequestEntityTooLarge)
+			return
+		}
+		text, base, comment = string(b), strings.Trim(r.Header.Get("If-Match"), `"`), r.URL.Query().Get("comment")
+	} else {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "The page is larger than 8 MB.", http.StatusRequestEntityTooLarge)
+			return
+		}
+		text, base, comment = r.PostFormValue("text"), r.PostFormValue("base"), r.PostFormValue("comment")
+	}
+	b, _ := strconv.ParseInt(base, 10, 64)
+	p, _, err := s.save(r.PathValue("title"), strings.ToValidUTF8(text, "\uFFFD"), u.Name, comment, b)
+	switch {
+	case err == ErrConflict:
+		http.Error(w, err.Error(), http.StatusConflict)
+	case err == ErrTitle || err == ErrDeleted:
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	case err != nil:
+		fail(w, err)
+	default:
+		w.Header().Set("ETag", fmt.Sprintf(`"%d"`, p.Rev))
+		w.Header().Set("X-Page", pageURL(p.Title))
+		if r.Method == "PUT" || r.Header.Get("X-Editor") != "" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.Redirect(w, r, pageURL(p.Title), http.StatusSeeOther)
+	}
+}
+
+func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
+	u := s.user(r)
+	if u == nil || !u.Admin {
+		http.Error(w, "Only admins can do this.", http.StatusForbidden)
+		return
+	}
+	if r.Method == "GET" {
+		rows, err := s.r.Query(`select id, title from pages where deleted=1 order by id limit 1000`)
+		l, _, err := scanTitles(rows, err)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		s.html(w, r, "list", "Deleted pages", map[string]any{"L": l, "Next": 0})
+		return
+	}
+	p, err := s.find(r.PostFormValue("title"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	switch do := r.PostFormValue("do"); do {
+	case "delete", "restore":
+		err = s.setDeleted(p, do == "delete")
+	case "hide", "show":
+		_, err = s.w.Exec(`update revisions set hidden=? where id=? and page=? and id<>?`, do == "hide", r.PostFormValue("rev"), p.ID, p.Rev)
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	http.Redirect(w, r, pageURL(p.Title), http.StatusSeeOther)
+}
+
+func (s *Server) handler() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/w/index", http.StatusFound) })
+	m.HandleFunc("GET /w/{title...}", s.view)
+	m.HandleFunc("POST /w/{title...}", s.write)
+	m.HandleFunc("PUT /w/{title...}", s.write)
+	m.HandleFunc("GET /list/{kind}/{key...}", s.list)
+	m.HandleFunc("GET /search", s.find_)
+	m.HandleFunc("GET /recent", s.recent)
+	m.HandleFunc("/admin", s.admin)
+	m.HandleFunc("/login", s.login)
+	m.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
+		if c, err := r.Cookie("naiad"); err == nil {
+			s.w.Exec(`delete from sessions where token=?`, hash(c.Value))
+		}
+		http.SetCookie(w, &http.Cookie{Name: "naiad", Path: "/", MaxAge: -1})
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+	})
+	m.HandleFunc("GET /suggest", func(w http.ResponseWriter, r *http.Request) {
+		l, err := s.suggest(r.FormValue("q"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(l)
+	})
+	// Which of the titles t have no page? The editor marks links to them.
+	m.HandleFunc("POST /exists", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "Too long.", http.StatusBadRequest)
+			return
+		}
+		var names []string
+		for _, t := range r.PostForm["t"] {
+			names = append(names, fold(t))
+		}
+		have, err := s.exist(names)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		missing := []string{}
+		for i, t := range r.PostForm["t"] {
+			if !have[names[i]] {
+				missing = append(missing, t)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(missing)
+	})
+	m.HandleFunc("POST /preview", func(w http.ResponseWriter, r *http.Request) {
+		if s.user(r) == nil {
+			http.Error(w, "Sign in first.", http.StatusUnauthorized)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
+		h, err := s.render(r.PostFormValue("text"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		io.WriteString(w, string(h))
+	})
+	m.HandleFunc("GET /f/{file}", func(w http.ResponseWriter, r *http.Request) {
+		f := r.PathValue("file")
+		if s.files == "" || !imageRe.MatchString(f) || strings.ContainsAny(f, `/\`) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "max-age=86400")
+		http.ServeFile(w, r, filepath.Join(s.files, f))
+	})
+	m.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	fs := http.FileServerFS(static)
+	m.HandleFunc("GET /static/{file}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "max-age=3600")
+		fs.ServeHTTP(w, r)
+	})
+	cross := http.NewCrossOriginProtection()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "same-origin")
+		cross.Handler(m).ServeHTTP(w, r)
+	})
+}

@@ -1,0 +1,183 @@
+package main
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func setup(t *testing.T) (*Server, func(method, path, token, body string, h ...string) (*http.Response, string)) {
+	st, err := open(filepath.Join(t.TempDir(), "t.db"), 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{st, "Test", ""}
+	srv := httptest.NewServer(s.handler())
+	t.Cleanup(srv.Close)
+	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return s, func(method, path, token, body string, h ...string) (*http.Response, string) {
+		r, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		for i := 0; i+1 < len(h); i += 2 {
+			r.Header.Set(h[i], h[i+1])
+		}
+		w, err := c.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(w.Body)
+		w.Body.Close()
+		return w, string(b)
+	}
+}
+
+func account(t *testing.T, s *Server, name string, admin bool) string {
+	if _, err := s.w.Exec(`insert into users values(?,?,?)`, name, "x", admin); err != nil {
+		t.Fatal(err)
+	}
+	k, err := s.newSession(name, 1e12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func TestEditing(t *testing.T) {
+	s, do := setup(t)
+	ed, ad := account(t, s, "ed", false), account(t, s, "ad", true)
+	want := func(w *http.Response, code int, what string) {
+		t.Helper()
+		if w.StatusCode != code {
+			t.Errorf("%s: got %d, want %d", what, w.StatusCode, code)
+		}
+	}
+	w, _ := do("PUT", "/w/Plough", "", "x")
+	want(w, 401, "save without an account")
+	w, _ = do("PUT", "/w/Plough", ed, "---\ntags: [farm, tools]\n---\n# Plough\none\n\ntwo\n\nthree [[wheat]]\n")
+	want(w, 204, "new page")
+	base := w.Header.Get("ETag")
+	w, _ = do("PUT", "/w/Plough", ad, "---\ntags: [farm, tools]\n---\n# Plough\nONE\n\ntwo\n\nthree [[wheat]]\n", "If-Match", base)
+	want(w, 204, "second edit")
+	w, _ = do("PUT", "/w/Plough", ed, "---\ntags: [farm, tools]\n---\n# Plough\none\n\ntwo\n\nTHREE [[wheat]]\n", "If-Match", base)
+	want(w, 204, "edit from the older version")
+	_, b := do("GET", "/w/Plough?raw", "", "")
+	if !strings.Contains(b, "ONE\n\ntwo\n\nTHREE") {
+		t.Errorf("edits not merged: %q", b)
+	}
+	w, _ = do("PUT", "/w/Plough", ed, "# Plough\nuno\n", "If-Match", base)
+	want(w, 409, "clashing edit")
+	w, _ = do("PUT", "/w/Plough", ed, "gone\n")
+	want(w, 409, "blind overwrite")
+
+	_, b = do("GET", "/w/Plough", "", "")
+	if !strings.Contains(b, `href="/w/wheat" class="new"`) {
+		t.Error("link to a missing page is not marked")
+	}
+	do("PUT", "/w/Wheat", ed, "# Wheat\ngrain\n")
+	_, b = do("GET", "/w/Plough", "", "")
+	if strings.Contains(b, `class="new"`) {
+		t.Error("link still marked after the page was written")
+	}
+	for path, text := range map[string]string{"/w/Wheat": ">Plough<", "/list/tag/farm": ">Plough<", "/search?q=THREE": ">Plough<",
+		"/suggest?q=plo": `"Plough"`, "/w/Plough?history": "ad</td>", "/recent": "Wheat"} {
+		if _, b = do("GET", path, "", ""); !strings.Contains(b, text) {
+			t.Errorf("%s lacks %q", path, text)
+		}
+	}
+	do("PUT", "/w/Aratrum", ed, "---\ntags: redirect\n---\nSee [[Plough#Of use|x]].\n")
+	w, _ = do("GET", "/w/Aratrum", "", "")
+	if l := w.Header.Get("Location"); l != "/w/Plough?redirect#Of_use" {
+		t.Errorf("redirect goes to %q", l)
+	}
+
+	form := func(kv ...string) string {
+		v := url.Values{}
+		for i := 0; i < len(kv); i += 2 {
+			v.Set(kv[i], kv[i+1])
+		}
+		return v.Encode()
+	}
+	ct := []string{"Content-Type", "application/x-www-form-urlencoded"}
+	w, _ = do("POST", "/admin", ed, form("title", "Plough", "do", "delete"), ct...)
+	want(w, 403, "delete by an editor")
+	w, _ = do("POST", "/admin", ad, form("title", "Plough", "do", "delete"), append(ct, "Sec-Fetch-Site", "cross-site")...)
+	want(w, 403, "delete asked for by another site")
+	w, _ = do("POST", "/admin", ad, form("title", "Plough", "do", "delete"), ct...)
+	want(w, 303, "delete by an admin")
+	for _, path := range []string{"/w/Plough", "/w/Plough?raw", "/w/Plough?history", "/w/Plough?rev=1", "/search?q=three&all", "/suggest?q=plo", "/list/tag/farm", "/list/links/Wheat", "/recent"} {
+		if _, b = do("GET", path, ed, ""); strings.Contains(strings.ToLower(b), "three") && !strings.Contains(path, "search") || strings.Contains(b, ">Plough</a>") && !strings.Contains(path, "history") || strings.Contains(b, "ad</td>") && strings.Contains(path, "Plough") {
+			t.Errorf("%s shows a deleted page", path)
+		}
+	}
+	w, _ = do("PUT", "/w/Plough", ed, "again\n")
+	want(w, 400, "writing over a deleted page")
+	do("POST", "/admin", ad, form("title", "Plough", "do", "restore"), ct...)
+	if _, b = do("GET", "/search?q=three&all", "", ""); !strings.Contains(b, "Plough") {
+		t.Error("restored page not found by search")
+	}
+	w, _ = do("POST", "/admin", ad, form("title", "Plough", "do", "hide", "rev", "1"), ct...)
+	w, _ = do("GET", "/w/Plough?rev=1", ed, "")
+	want(w, 403, "reading a hidden version")
+	w, _ = do("GET", "/w/Plough?rev=1&raw", "", "")
+	want(w, 403, "reading a hidden version as text")
+}
+
+func TestUnsafeText(t *testing.T) {
+	s, do := setup(t)
+	k := account(t, s, "ed", false)
+	do("PUT", "/w/X", k, "<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n[a](javascript:alert(1)) [[javascript:alert(1)|b]] [[\"onmouseover=\"alert(1)|c]] ![[\"onerror=\"a.png]]\n\n# <svg onload=alert(1)>\n")
+	w, b := do("GET", "/w/X", "", "")
+	for _, bad := range []string{"<script>alert", "onerror=alert", `href="javascript`, `"onmouseover`, "<svg", `"onerror`} {
+		if strings.Contains(b, bad) {
+			t.Errorf("page contains %s", bad)
+		}
+	}
+	if !strings.Contains(w.Header.Get("Content-Security-Policy"), "script-src 'self'") {
+		t.Error("no script policy")
+	}
+	for _, q := range []string{`"`, `a OR`, `*`, `title:x`, `NEAR(a b)`, `a"b`, "-x", "^x", "''"} {
+		if w, _ = do("GET", "/search?all&q="+url.QueryEscape(q), "", ""); w.StatusCode != 200 {
+			t.Errorf("search %q gives %d", q, w.StatusCode)
+		}
+	}
+	if w, _ = do("GET", "/login?next=//evil.example", "", ""); w.StatusCode != 200 {
+		t.Error("login page")
+	}
+	if _, b = do("GET", "/login?next=//evil.example", "", ""); strings.Contains(b, "evil") {
+		t.Error("login sends people to another site")
+	}
+}
+
+func TestAwkwardTitles(t *testing.T) {
+	s, do := setup(t)
+	k := account(t, s, "ed", false)
+	for _, title := range []string{"a//b", "/dev/zero", "x/", "//", "C++", "What?", "50% off", "A & B", "vol.pdf/54", "\u00c9tat", "a \"b\""} {
+		w, b := do("PUT", pageURL(title), k, "# T\nbody\n")
+		if w.StatusCode != 204 {
+			t.Errorf("save %q: %d %s", title, w.StatusCode, b)
+			continue
+		}
+		if w, b = do("GET", w.Header.Get("X-Page"), "", ""); w.StatusCode != 200 || !strings.Contains(b, "body") {
+			t.Errorf("read %q: %d", title, w.StatusCode)
+		}
+		if p, err := s.find(title); err != nil || p.Title != title {
+			t.Errorf("stored %q as %q", title, p.Title)
+		}
+	}
+}
+
+func TestExists(t *testing.T) {
+	s, do := setup(t)
+	ed := account(t, s, "ed", false)
+	do("PUT", "/w/Plough", ed, "x")
+	_, b := do("POST", "/exists", "", "t=plough&t=Plow&t=Scots_plough", "Content-Type", "application/x-www-form-urlencoded")
+	if strings.TrimSpace(b) != `["Plow","Scots_plough"]` {
+		t.Errorf("missing pages: got %s", b)
+	}
+}

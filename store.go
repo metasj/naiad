@@ -1,0 +1,437 @@
+package main
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/epiclabs-io/diff3"
+	"github.com/klauspost/compress/zstd"
+	_ "github.com/mattn/go-sqlite3"
+)
+
+// A title is matched exactly first, then without regard to capitals ("name").
+// Every name that is linked or used gets a row in names, so a link to a page
+// that does not exist yet costs the same as any other link.
+const schema = `
+create table if not exists names(id integer primary key, name text not null unique);
+create table if not exists pages(id integer primary key, title text not null unique, name integer not null,
+  rev integer not null, deleted integer not null default 0);
+create index if not exists pages_name on pages(name);
+create table if not exists revisions(id integer primary key, page integer not null, time integer not null,
+  author text not null, comment text not null, size integer not null, text blob not null, hidden integer not null default 0);
+create index if not exists revisions_page on revisions(page, id);
+create table if not exists links(name integer not null, page integer not null, primary key(name, page)) without rowid;
+create index if not exists links_page on links(page);
+create table if not exists tags(tag text not null, page integer not null, primary key(tag, page)) without rowid;
+create index if not exists tags_page on tags(page);
+create virtual table if not exists search using fts5(title, body, content='', contentless_delete=1, tokenize="unicode61 remove_diacritics 2");
+create table if not exists users(name text primary key, hash text not null, admin integer not null default 0);
+create table if not exists sessions(token text primary key, user text not null, expires integer not null);
+`
+
+type Store struct{ r, w *sql.DB }
+
+type Page struct {
+	ID, Name, Rev int64
+	Title, Text   string
+	Deleted       bool
+}
+
+var (
+	zw, _       = zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault))
+	zr, _       = zstd.NewReader(nil)
+	ErrConflict = errors.New("Someone else changed the same lines. Your text is still here: copy it, reload, and add your change again.")
+	ErrTitle    = errors.New("A title needs 1 to 250 bytes and cannot contain [ ] | # < > or line breaks.")
+	ErrDeleted  = errors.New("This page was deleted. An admin can restore it.")
+)
+
+func pack(s string) []byte { return zw.EncodeAll([]byte(s), nil) }
+func unpack(b []byte) (string, error) {
+	o, err := zr.DecodeAll(b, nil)
+	return string(o), err
+}
+
+func open(path string, cacheMB int) (*Store, error) {
+	dsn := func(extra string, cache int) string {
+		return fmt.Sprintf("file:%s?_journal_mode=WAL&_synchronous=NORMAL&_busy_timeout=10000&_cache_size=-%d%s", path, cache*1024, extra)
+	}
+	w, err := sql.Open("sqlite3", dsn("&_txlock=immediate", cacheMB))
+	if err != nil {
+		return nil, err
+	}
+	w.SetMaxOpenConns(1)
+	if _, err = w.Exec(schema); err != nil {
+		return nil, err
+	}
+	r, err := sql.Open("sqlite3", dsn("&_query_only=true", max(1, cacheMB/4)))
+	if err != nil {
+		return nil, err
+	}
+	r.SetMaxOpenConns(8)
+	r.SetMaxIdleConns(8)
+	return &Store{r, w}, nil
+}
+
+func fold(t string) string { return strings.ToLower(cleanTitle(t)) }
+func cleanTitle(t string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(t, "_", " ")), " ")
+}
+func validTitle(t string) bool {
+	return t != "" && len(t) <= 250 && !strings.ContainsAny(t, "[]|#<>") && strings.IndexFunc(t, unicode.IsControl) < 0
+}
+
+const pageCols = `p.id, p.name, p.rev, p.title, p.deleted`
+
+func (s *Store) find(title string) (*Page, error) {
+	p := &Page{}
+	t := cleanTitle(title)
+	err := s.r.QueryRow(`select `+pageCols+` from pages p where title=?`, t).Scan(&p.ID, &p.Name, &p.Rev, &p.Title, &p.Deleted)
+	if err == sql.ErrNoRows {
+		err = s.r.QueryRow(`select `+pageCols+` from pages p where name=(select id from names where name=?) order by deleted, id limit 1`, fold(t)).
+			Scan(&p.ID, &p.Name, &p.Rev, &p.Title, &p.Deleted)
+	}
+	return p, err
+}
+
+func (s *Store) text(rev int64) (string, bool, error) {
+	var b []byte
+	var hidden bool
+	if err := s.r.QueryRow(`select text, hidden from revisions where id=?`, rev).Scan(&b, &hidden); err != nil {
+		return "", false, err
+	}
+	t, err := unpack(b)
+	return t, hidden, err
+}
+
+func (s *Store) load(title string) (*Page, error) {
+	p, err := s.find(title)
+	if err != nil {
+		return p, err
+	}
+	p.Text, _, err = s.text(p.Rev)
+	return p, err
+}
+
+// exist says which of the linked names have a page, with one query.
+func (s *Store) exist(names []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	for len(names) > 0 {
+		n := min(len(names), 500)
+		args := make([]any, n)
+		for i, x := range names[:n] {
+			args[i] = x
+		}
+		names = names[n:]
+		rows, err := s.r.Query(`select n.name from names n where n.name in (?`+strings.Repeat(",?", n-1)+`)
+			and exists(select 1 from pages p where p.name=n.id and p.deleted=0)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var x string
+			rows.Scan(&x)
+			out[x] = true
+		}
+		rows.Close()
+	}
+	return out, nil
+}
+
+var (
+	linkRe  = regexp.MustCompile(`\[\[([^\]|#\n]+)`)
+	tagLine = regexp.MustCompile(`(?m)^tags:[ \t]*(.*(?:\n[ \t]*- .*)*)`)
+	markup  = regexp.MustCompile(`\[\[[^\]|\n]*\||[\[\]*_#|]+`)
+)
+
+func split(text string) (head, body string) {
+	if strings.HasPrefix(text, "---\n") {
+		if i := strings.Index(text[3:], "\n---\n"); i >= 0 {
+			return text[4 : 4+i], text[3+i+5:]
+		}
+	}
+	return "", text
+}
+func tagsOf(text string) (out []string) {
+	head, _ := split(text)
+	m := tagLine.FindStringSubmatch(head)
+	if m == nil {
+		return
+	}
+	seen := map[string]bool{}
+	for _, t := range strings.FieldsFunc(strings.ReplaceAll(m[1], "- ", ","), func(r rune) bool { return strings.ContainsRune("[],\n\"'", r) }) {
+		if t = strings.TrimSpace(t); t != "" && !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	return
+}
+func linksOf(text string) (out []string) {
+	seen := map[string]bool{}
+	for _, m := range linkRe.FindAllStringSubmatch(text, -1) {
+		if n := fold(m[1]); n != "" && len(n) <= 250 && !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	return
+}
+func plain(text string) string {
+	_, b := split(text)
+	return markup.ReplaceAllString(b, " ")
+}
+
+func nameID(tx *sql.Tx, name string) (id int64, err error) {
+	err = tx.QueryRow(`select id from names where name=?`, name).Scan(&id)
+	if err == sql.ErrNoRows {
+		var r sql.Result
+		if r, err = tx.Exec(`insert into names(name) values(?)`, name); err == nil {
+			id, err = r.LastInsertId()
+		}
+	}
+	return
+}
+
+func unindex(tx *sql.Tx, id int64) error {
+	for _, q := range []string{`delete from links where page=?`, `delete from tags where page=?`, `delete from search where rowid=?`} {
+		if _, err := tx.Exec(q, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func index(tx *sql.Tx, id int64, title, text string) error {
+	for _, l := range linksOf(text) {
+		n, err := nameID(tx, l)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`insert or ignore into links values(?,?)`, n, id); err != nil {
+			return err
+		}
+	}
+	for _, t := range tagsOf(text) {
+		if _, err := tx.Exec(`insert or ignore into tags values(?,?)`, t, id); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(`insert into search(rowid,title,body) values(?,?,?)`, id, title, plain(text))
+	return err
+}
+
+// save stores a new revision. base is the revision the author started from
+// (0 for a new page). If the page moved on since then, the changes are merged.
+func (s *Store) save(title, text, author, comment string, base int64) (*Page, bool, error) {
+	title = cleanTitle(title)
+	if !validTitle(title) {
+		return nil, false, ErrTitle
+	}
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	tx, err := s.w.Begin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	p, merged, fresh := &Page{Title: title}, false, false
+	err = tx.QueryRow(`select `+pageCols+` from pages p where title=?`, title).Scan(&p.ID, &p.Name, &p.Rev, &p.Title, &p.Deleted)
+	if err == sql.ErrNoRows {
+		fresh = true
+		if p.Name, err = nameID(tx, fold(title)); err != nil {
+			return nil, false, err
+		}
+		r, err := tx.Exec(`insert into pages(title,name,rev) values(?,?,0)`, title, p.Name)
+		if err != nil {
+			return nil, false, err
+		}
+		p.ID, _ = r.LastInsertId()
+	} else if err != nil {
+		return nil, false, err
+	}
+	if p.Deleted {
+		return nil, false, ErrDeleted
+	}
+	if !fresh {
+		get := func(rev int64) (string, error) {
+			var b []byte
+			if err := tx.QueryRow(`select text from revisions where id=? and page=?`, rev, p.ID).Scan(&b); err != nil {
+				return "", err
+			}
+			return unpack(b)
+		}
+		now, err := get(p.Rev)
+		if err != nil {
+			return nil, false, err
+		}
+		if base != p.Rev && now != text {
+			old, err := get(base)
+			if err != nil {
+				return nil, false, ErrConflict
+			}
+			m, err := diff3.Merge(strings.NewReader(text), strings.NewReader(old), strings.NewReader(now), false, "", "")
+			if err != nil || m.Conflicts {
+				return nil, false, ErrConflict
+			}
+			var b strings.Builder
+			if err := copyAll(&b, m.Result); err != nil {
+				return nil, false, err
+			}
+			text, merged = b.String(), true
+			if text != "" && !strings.HasSuffix(text, "\n") {
+				text += "\n"
+			}
+		}
+		if now == text {
+			p.Text = text
+			return p, merged, nil
+		}
+		if err := unindex(tx, p.ID); err != nil {
+			return nil, false, err
+		}
+	}
+	r, err := tx.Exec(`insert into revisions(page,time,author,comment,size,text) values(?,?,?,?,?,?)`, p.ID, time.Now().Unix(), author, comment, len(text), pack(text))
+	if err != nil {
+		return nil, false, err
+	}
+	p.Rev, _ = r.LastInsertId()
+	if _, err = tx.Exec(`update pages set rev=? where id=?`, p.Rev, p.ID); err != nil {
+		return nil, false, err
+	}
+	if err = index(tx, p.ID, title, text); err != nil {
+		return nil, false, err
+	}
+	p.Text = text
+	return p, merged, tx.Commit()
+}
+
+// setDeleted hides a page from everyone but admins, or brings it back.
+func (s *Store) setDeleted(p *Page, del bool) error {
+	tx, err := s.w.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`update pages set deleted=? where id=?`, del, p.ID); err != nil {
+		return err
+	}
+	if err = unindex(tx, p.ID); err != nil {
+		return err
+	}
+	if !del {
+		var b []byte
+		if err = tx.QueryRow(`select r.text from pages p join revisions r on r.id=p.rev where p.id=?`, p.ID).Scan(&b); err != nil {
+			return err
+		}
+		text, err := unpack(b)
+		if err != nil {
+			return err
+		}
+		if err = index(tx, p.ID, p.Title, text); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ftsQuery turns what someone typed into a safe search: words are all
+// required, "quoted text" is a phrase, and a trailing * matches beginnings.
+func ftsQuery(q string) string {
+	var out []string
+	for i, part := range strings.Split(q, `"`) {
+		words := strings.FieldsFunc(part, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r) && r != '*'
+		})
+		if i%2 == 1 && len(words) > 0 {
+			out = append(out, `"`+strings.ReplaceAll(strings.Join(words, " "), "*", "")+`"`)
+			continue
+		}
+		for _, w := range words {
+			star := strings.HasSuffix(w, "*") && len(w) > 3
+			if w = strings.ReplaceAll(w, "*", ""); w == "" {
+				continue
+			}
+			w = `"` + w + `"`
+			if star {
+				w += "*"
+			}
+			out = append(out, w)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+const rankCap = 20000 // at most this many matches are ranked, so common words stay fast
+
+type Hit struct{ Title, Text string }
+
+// search ranks pages with the words in the title first, then pages with them in the text.
+func (s *Store) search(q string, limit int) (hits []Hit, n int, err error) {
+	m := ftsQuery(q)
+	if m == "" {
+		return
+	}
+	ids, seen := []int64{}, map[int64]bool{}
+	run := func(match string, count bool) error {
+		rows, err := s.r.Query(`select rowid, count(*) over () from (select rowid, bm25(search,8,1) b from search where search match ? limit ?) order by b limit ?`, match, rankCap, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			var c int
+			rows.Scan(&id, &c)
+			if count {
+				n = c
+			}
+			if !seen[id] && len(ids) < limit {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+		return rows.Err()
+	}
+	if p, e := s.find(q); e == nil && !p.Deleted {
+		seen[p.ID] = true
+		ids = append(ids, p.ID)
+	}
+	if err = run("title : ("+m+")", false); err == nil {
+		err = run(m, true)
+	}
+	for _, id := range ids {
+		var h Hit
+		var b []byte
+		if e := s.r.QueryRow(`select p.title, r.text from pages p join revisions r on r.id=p.rev where p.id=? and p.deleted=0`, id).Scan(&h.Title, &b); e == nil {
+			h.Text, _ = unpack(b)
+			hits = append(hits, h)
+		}
+	}
+	return
+}
+
+// suggest lists titles that begin with q, from the index of names.
+func (s *Store) suggest(q string) ([]string, error) {
+	f := fold(q)
+	out := []string{}
+	if f == "" {
+		return out, nil
+	}
+	rows, err := s.r.Query(`select p.title from names n join pages p on p.name=n.id where n.name>=? and n.name<? and p.deleted=0 order by n.name limit 12`, f, f+"\U0010FFFF")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t string
+		rows.Scan(&t)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}

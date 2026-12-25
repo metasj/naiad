@@ -1,0 +1,21 @@
+#cm{--atomic-editor-fg:var(--fg);--atomic-editor-fg-muted:var(--dim);--atomic-editor-fg-faint:var(--dim);--atomic-editor-border:var(--line);--atomic-editor-accent:var(--link);--atomic-editor-accent-bright:var(--fg);--atomic-editor-link:var(--link);--atomic-editor-link-hover:var(--link);--atomic-editor-font:Georgia,serif;--atomic-editor-body-size:17px;--atomic-editor-body-leading:1.55;--atomic-editor-bg:var(--bg);--atomic-editor-bg-panel:var(--bg);--atomic-editor-bg-surface:light-dark(#f3f5f6,#20262a);--atomic-editor-code-bg:light-dark(#f3f5f6,#20262a);--atomic-editor-selection-bg:light-dark(#cfe3f7,#264766)}
+#cm>.cm-editor{height:auto;min-height:55vh;font-size:17px}
+#cm .cm-content{padding-bottom:12vh}
+#cm .cm-line.cm-atomic-h1{font-size:1.6em}#cm .cm-line.cm-atomic-h2{font-size:1.25em}#cm .cm-line.cm-atomic-h3{font-size:1.08em}
+#cm .source{font-family:ui-monospace,monospace}#cm .source .cm-scroller,#cm .source .cm-content{font:14px/1.6 ui-monospace,monospace}
+#cm .missing,#cm .missing *,#cm .cm-atomic-wiki-link-missing{color:var(--red);text-decoration-color:var(--red)}
+.tb{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:5px 0;margin:0;gap:3px}
+.tb button,.tb select{font:14px/1 system-ui,sans-serif;min-height:32px;min-width:32px;padding:0 8px;border:0;border-radius:5px;background:none;color:var(--fg)}
+.tb button:hover,.tb select:hover{background:light-dark(#eceff1,#2a3136)}.tb .sp{flex:1}
+.tb.plain [data-do=table]{display:none}
+#details{margin:6px 0;color:var(--dim)}#details textarea{height:6em;font:13px/1.5 ui-monospace,monospace}
+.pic{cursor:pointer;padding:4px 0}.pic img{max-width:100%;height:auto;display:block}
+.tbl{padding:4px 0 6px;overflow-x:auto}.tbl td,.tbl th{min-width:3em;height:1.5em;cursor:text}.tbl td:focus-within,.tbl th:focus-within{outline:2px solid var(--link);outline-offset:-2px}
+.tbl .tools{display:flex;flex-wrap:wrap;gap:4px;padding:0 0 4px}.tbl .tools[hidden]{display:none}
+.tbl .tools button{font:13px/1 system-ui,sans-serif;padding:6px 9px;border:1px solid var(--line);border-radius:5px;background:var(--bg);color:var(--fg)}
+.tbl .cm-editor{height:auto;border:0;font-size:inherit;width:auto}.tbl .cm-editor .cm-content{padding:0;max-width:none;font-weight:inherit;line-height:inherit}
+#cm .cm-content{max-width:none;padding-inline:0}
+/* [[Page]] is also read as an outside link by the component: no icon for it. */
+#cm .cm-atomic-link:has(.cm-atomic-wiki-link-hidden-syntax,.cm-atomic-wiki-link-active)::after,#cm .cm-atomic-wiki-link-active .cm-atomic-link::after{content:none;display:none}
+#cm .tbl .cm-content{padding:0}#cm .tbl td,#cm .tbl th,#cm .tbl .cm-line{overflow-wrap:break-word;word-break:normal}#cm .tbl table{overflow:visible;width:max-content;max-width:none}#cm .tbl td,#cm .tbl th{max-width:24em}
+.cm-tooltip.cm-tooltip-autocomplete>ul{font:14px/1.5 system-ui,sans-serif}
