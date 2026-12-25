@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ create index if not exists pages_name on pages(name);
 create table if not exists revisions(id integer primary key, page integer not null, time integer not null,
   author text not null, comment text not null, size integer not null, text blob not null, hidden integer not null default 0);
 create index if not exists revisions_page on revisions(page, id);
+create index if not exists revisions_own on revisions(id) where author<>'import';
 create table if not exists links(name integer not null, page integer not null, primary key(name, page)) without rowid;
 create index if not exists links_page on links(page);
 create table if not exists tags(tag text not null, page integer not null, primary key(tag, page)) without rowid;
@@ -40,6 +42,7 @@ type Page struct {
 	ID, Name, Rev int64
 	Title, Text   string
 	Deleted       bool
+	Form          url.Values // what came with a save, beside the text
 }
 
 var (
@@ -71,6 +74,11 @@ func open(path string, cacheMB int) (*Store, error) {
 	for _, m := range modules {
 		if _, err = w.Exec(m.Schema); err != nil {
 			return nil, err
+		}
+		if m.Start != nil {
+			if err = m.Start(&Store{w, w}); err != nil {
+				return nil, err
+			}
 		}
 	}
 	r, err := sql.Open("sqlite3", dsn("&_query_only=true", max(1, cacheMB/4)))
@@ -124,7 +132,7 @@ func (s *Store) load(title string) (*Page, error) {
 
 // exist says which of the linked names have a page, with one query.
 func (s *Store) exist(names []string) (map[string]bool, error) {
-	out := map[string]bool{}
+	out, all := map[string]bool{}, names
 	for len(names) > 0 {
 		n := min(len(names), 500)
 		args := make([]any, n)
@@ -143,6 +151,13 @@ func (s *Store) exist(names []string) (map[string]bool, error) {
 			out[x] = true
 		}
 		rows.Close()
+	}
+	for _, m := range modules {
+		if m.Exist != nil {
+			if err := m.Exist(s, all, out); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return out, nil
 }
@@ -169,7 +184,7 @@ func tagsOf(text string) (out []string) {
 	}
 	seen := map[string]bool{}
 	for _, t := range strings.FieldsFunc(strings.ReplaceAll(m[1], "- ", ","), func(r rune) bool { return strings.ContainsRune("[],\n\"'", r) }) {
-		if t = strings.TrimSpace(t); t != "" && !seen[t] {
+		if t = cleanTitle(t); t != "" && !seen[t] {
 			seen[t] = true
 			out = append(out, t)
 		}
@@ -221,17 +236,27 @@ func index(tx *sql.Tx, id int64, title, text string) error {
 		}
 	}
 	for _, t := range tagsOf(text) {
-		if _, err := tx.Exec(`insert or ignore into tags values(?,?)`, t, id); err != nil {
+		if _, err := tx.Exec(`insert or ignore into tags values(?,?)`, fold(t), id); err != nil {
 			return err
 		}
 	}
-	_, err := tx.Exec(`insert into search(rowid,title,body) values(?,?,?)`, id, title, plain(text))
-	return err
+	if _, err := tx.Exec(`insert into search(rowid,title,body) values(?,?,?)`, id, title, plain(text)); err != nil {
+		return err
+	}
+	for _, m := range modules {
+		if m.Index != nil {
+			if err := m.Index(tx, id, title, text); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // save stores a new revision. base is the revision the author started from
 // (0 for a new page). If the page moved on since then, the changes are merged.
-func (s *Store) save(title, text, author, comment string, base int64) (*Page, bool, error) {
+// form is what else came with the text, for modules.
+func (s *Store) save(title, text, author, comment string, base int64, form ...url.Values) (*Page, bool, error) {
 	title = cleanTitle(title)
 	if !validTitle(title) {
 		return nil, false, ErrTitle
@@ -310,7 +335,9 @@ func (s *Store) save(title, text, author, comment string, base int64) (*Page, bo
 	if err = index(tx, p.ID, title, text); err != nil {
 		return nil, false, err
 	}
-	p.Text = text
+	if p.Text = text; len(form) > 0 {
+		p.Form = form[0]
+	}
 	for _, m := range modules {
 		if m.Saved != nil {
 			if err = m.Saved(tx, p, was); err != nil {
@@ -330,6 +357,14 @@ func basicMerge(rev int64, old, now, mine string) (string, error) {
 	var b strings.Builder
 	err = copyAll(&b, m.Result)
 	return b.String(), err
+}
+
+// basicSigned gives the name to show for a version.
+func basicSigned(s *Store, rev int64) (name string) {
+	if s.r.QueryRow(`select author from revisions where id=?`, rev).Scan(&name); name == "import" {
+		name = "Imported text"
+	}
+	return
 }
 
 // setDeleted hides a page from everyone but admins, or brings it back.

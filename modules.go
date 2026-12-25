@@ -19,23 +19,32 @@ import (
 type Module struct {
 	Name     string
 	Schema   string                                                                           // its own tables
+	Start    func(s *Store) error                                                             // brings an older wiki file up to date
+	Index    func(tx *sql.Tx, page int64, title, text string) error                           // the current text of a page has gone into links, tags and search
+	Exist    func(s *Store, names []string, have map[string]bool) error                       // marks more names as having something to show
+	Under    func(tx *sql.Tx, page int64) error                                               // a version has gone into the history below others
 	Markdown func(s *Server, exist map[string]bool) []goldmark.Option                         // more syntax
 	Saved    func(tx *sql.Tx, p *Page, was int64) error                                       // a new version of p is in, on top of version was; an error undoes the save
 	Wrote    func(s *Server, r *http.Request, u *User, p *Page) error                         // someone saved p from the editor or a tool
 	View     func(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev int64) bool // answers /w/TITLE?something itself
 	Data     func(s *Server, r *http.Request, u *User, page string, d map[string]any) error   // adds to what a template gets
 	Routes   func(s *Server, m *http.ServeMux)
+	Usage    string                                          // its lines in the list of commands
+	Commands map[string]func(s *Server, args []string) error // commands beside serve, import and the others
 }
 
 var modules []Module
 
 func register(m Module) { modules = append(modules, m) }
 
-// Three things a module can do in place of the basic version.
+// Things a module can do in place of the basic version.
 var (
-	embedImage = basicImage // writes ![[file.jpg|label]]
-	sendImage  = basicFile  // answers /f/NAME
-	merge      = basicMerge // joins two edits of the same version
+	embedImage = basicImage  // writes ![[file.jpg|label]]
+	sendImage  = basicFile   // answers /f/NAME
+	merge      = basicMerge  // joins two edits of the same version
+	pick       = basicPick   // finds the version that ?rev= asks for
+	newest     = "r.id desc" // puts the versions r of a page in order, the current one first
+	signed     = basicSigned // says who wrote a version
 )
 
 //go:generate sh build.sh

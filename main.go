@@ -30,7 +30,7 @@ func main() {
 	files := flag.String("files", "", "folder with images")
 	name := flag.String("name", "Naiad", "name of the wiki")
 	cache := flag.Int("cache", 64, "database cache in MB")
-	flag.Usage = func() { fmt.Fprint(os.Stderr, usage); flag.PrintDefaults() }
+	flag.Usage = func() { fmt.Fprint(os.Stderr, usage+moreUsage()); flag.PrintDefaults() }
 	flag.Parse()
 	st, err := open(*db, *cache)
 	check(err)
@@ -99,9 +99,22 @@ func main() {
 		check(err)
 		fmt.Println(t)
 	default:
+		for _, m := range modules {
+			if f := m.Commands[flag.Arg(0)]; f != nil {
+				check(f(s, flag.Args()[1:]))
+				return
+			}
+		}
 		flag.Usage()
 		os.Exit(2)
 	}
+}
+
+func moreUsage() (t string) {
+	for _, m := range modules {
+		t += m.Usage
+	}
+	return
 }
 
 func check(err error) {

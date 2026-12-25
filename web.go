@@ -249,6 +249,10 @@ func (s *Server) html(w http.ResponseWriter, r *http.Request, name, title string
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if data["Missing"] == true {
+		w.Header().Set("X-Missing", "1")
+		w.WriteHeader(http.StatusNotFound)
+	}
 	w.Write(b.Bytes())
 }
 
@@ -295,9 +299,9 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rev := p.Rev
-	if n, err := strconv.ParseInt(q.Get("rev"), 10, 64); err == nil && !missing {
-		if s.r.QueryRow(`select id from revisions where id=? and page=?`, n, p.ID).Scan(&rev) != nil {
-			http.NotFound(w, r)
+	if !missing {
+		if rev, err = pick(s, p, q); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
 	}
@@ -382,16 +386,19 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
-		if missing {
-			w.Header().Set("X-Missing", "1")
-		}
-		if missing {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusNotFound)
-		}
 		s.html(w, r, "view", p.Title, map[string]any{"P": p, "Body": body, "Tags": tagsOf(p.Text), "Back": back, "Missing": missing, "Old": rev != p.Rev,
 			"Rev": rev, "Heading": !strings.Contains("\n"+p.Text, "\n# ")})
 	}
+}
+
+func basicPick(s *Server, p *Page, q url.Values) (rev int64, err error) {
+	if q.Get("rev") == "" {
+		return p.Rev, nil
+	}
+	if s.r.QueryRow(`select id from revisions where id=? and page=?`, q.Get("rev"), p.ID).Scan(&rev) != nil {
+		err = errors.New("This page has no such version.")
+	}
+	return
 }
 
 var redirectRe = regexp.MustCompile(`\[\[([^\]|#\n]+)#?([^\]|\n]*)`)
@@ -438,7 +445,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		l, last, err = s.linked(&Page{Title: key}, key, after, n)
 	case "tag":
 		head = "Pages tagged " + key
-		rows, e := s.r.Query(`select p.id, p.title from tags t join pages p on p.id=t.page where tag=? and t.page>? order by t.page limit ?`, key, after, n)
+		rows, e := s.r.Query(`select p.id, p.title from tags t join pages p on p.id=t.page where tag=? and t.page>? order by t.page limit ?`, fold(key), after, n)
 		l, last, err = scanTitles(rows, e)
 	default:
 		http.NotFound(w, r)
@@ -454,20 +461,23 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	s.html(w, r, "list", head, map[string]any{"L": l, "Next": last})
 }
 
+// Change is one line of recent changes. A module can add lines of another kind.
+type Change struct {
+	Title, Author, Comment string
+	Kind, Place            string // "comment", and where it is on the page: "#note-7"
+	Time                   int64
+}
+
 func (s *Server) recent(w http.ResponseWriter, r *http.Request) {
-	type row struct {
-		Title, Author, Comment string
-		ID, Time               int64
-	}
-	rows, err := s.r.Query(`select p.title, r.author, r.comment, r.id, r.time from revisions r join pages p on p.id=r.page where p.deleted=0 and r.hidden=0 order by r.id desc limit 100`)
+	rows, err := s.r.Query(`select p.title, r.author, r.comment, r.time from revisions r join pages p on p.id=r.page where p.deleted=0 and r.hidden=0 and r.author<>'import' order by r.id desc limit 100`)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	var l []row
+	var l []Change
 	for rows.Next() {
-		var x row
-		rows.Scan(&x.Title, &x.Author, &x.Comment, &x.ID, &x.Time)
+		var x Change
+		rows.Scan(&x.Title, &x.Author, &x.Comment, &x.Time)
 		l = append(l, x)
 	}
 	rows.Close()
@@ -503,6 +513,7 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
 	var text, base, comment string
+	form := r.URL.Query()
 	if r.Method == "PUT" {
 		b, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -516,9 +527,10 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		text, base, comment = r.PostFormValue("text"), r.PostFormValue("base"), r.PostFormValue("comment")
+		form = r.Form
 	}
 	b, _ := strconv.ParseInt(base, 10, 64)
-	p, _, err := s.save(r.PathValue("title"), strings.ToValidUTF8(text, "\uFFFD"), u.Name, comment, b)
+	p, _, err := s.save(r.PathValue("title"), strings.ToValidUTF8(text, "\uFFFD"), u.Name, comment, b, form)
 	switch {
 	case errors.Is(err, ErrConflict):
 		if h, ok := err.(http.Handler); ok && r.Header.Get("X-Editor") != "" {
