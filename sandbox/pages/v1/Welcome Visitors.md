@@ -9,7 +9,7 @@ This wiki is for trying it out. Sign in to edit; nothing here reaches the live w
 ## Start here
 
 - [[What a page can hold]]: every kind of text, table and picture on one page. Try editing it.
-- [[Federated Wiki]] and [[Tour Bus Map]]: two ideas for joining wikis together
+- [[Federated Wiki]] and [[Tour Bus Map]]: two ideas for joining wikis together. From the first: its [[Welcome Visitors (fed.wiki.org)|welcome page]], [[Field Guide to the Federation]] and [[Featured Sites]].
 - [[Naiad benchmark]]: how Naiad and other tools do at everyday wiki work. [[Benchmark]] has the test pages.
 - [[A page for you to write]]
 

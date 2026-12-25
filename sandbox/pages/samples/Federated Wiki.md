@@ -20,6 +20,8 @@ Naiad pages are plain Markdown files, so a copy of a page is easy to take away a
 
 ## See also
 
+[[Welcome Visitors (fed.wiki.org)]], [[Field Guide to the Federation]] and [[Featured Sites]] are three of its own pages.
+
 [[Tour Bus Map]] shows an older way to join wikis: a route with a stop on each.
 
 [^wired]: Finley Klint, ["Wiki Inventor Sticks a Fork in His Baby"](https://www.wired.com/2012/07/wiki-inventor/), *Wired*, 4 July 2012.
