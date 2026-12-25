@@ -106,6 +106,7 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 // basicImage writes an image. The label is its width.
 func basicImage(_ *Server, w util.BufWriter, target, label string, _ bool) {
 	size := ""
+	label, _, _ = strings.Cut(label, "|") // what follows the width is for programs that know more
 	if px, err := strconv.Atoi(label); err == nil && px > 0 {
 		size = fmt.Sprintf(` width="%d"`, px)
 	}
@@ -140,6 +141,31 @@ func tables(s string) string {
 	return strings.Join(lines, "\n")
 }
 
+// basicBoxes shows a block that another version of Naiad gives a form, :::infobox to :::, as its plain lines.
+func basicBoxes(s string) string {
+	if !strings.Contains(s, ":::") {
+		return s
+	}
+	lines, open, fence := strings.Split(s, "\n"), -1, false
+	for i, l := range lines {
+		switch t := strings.TrimSpace(l); {
+		case strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~"):
+			fence = !fence
+		case fence:
+		case open < 0 && boxMark.MatchString(t):
+			open = i
+		case open >= 0 && t == ":::":
+			for k := open + 1; k < i; k++ {
+				lines[k] = strings.TrimRight(lines[k], " ") + "  " // two spaces keep the line
+			}
+			lines[open], lines[i], open = "", "", -1
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+var boxMark = regexp.MustCompile(`^:::\s*[a-z]`)
+
 // render turns Markdown into HTML. More options can be given, made from the text and what goldmark gets to read.
 func (s *Server) render(text string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
 	_, body := split(text)
@@ -155,7 +181,11 @@ func (s *Server) render(text string, more ...func(body, src string) goldmark.Opt
 			opts = append(opts, m.Markdown(s, exist)...)
 		}
 	}
-	src := tables(body)
+	src := body
+	if len(more) == 0 { // who else reads src needs it close to body
+		src = plainBoxes(src)
+	}
+	src = tables(src)
 	for _, f := range more {
 		opts = append(opts, f(body, src))
 	}
