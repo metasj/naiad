@@ -193,6 +193,10 @@ func (s *Server) renamePage(w http.ResponseWriter, r *http.Request) {
 	case ErrTitle, ErrDeleted, errTaken, errFixed:
 		s.renameForm(w, r, p, r.PostFormValue("to"), err)
 	default:
+		if errors.As(err, new(Refused)) {
+			s.renameForm(w, r, p, r.PostFormValue("to"), err)
+			return
+		}
 		fail(w, err)
 	}
 }
