@@ -57,11 +57,15 @@ func unpack(b []byte) (string, error) {
 	return string(o), err
 }
 
+const readers = 8 // connections that read at the same time
+
+// open opens the wiki file. The cache is for all connections together, so that many readers at once
+// do not need more memory than one.
 func open(path string, cacheMB int) (*Store, error) {
 	dsn := func(extra string, cache int) string {
 		return fmt.Sprintf("file:%s?_journal_mode=WAL&_synchronous=NORMAL&_busy_timeout=10000&_cache_size=-%d%s", path, cache*1024, extra)
 	}
-	w, err := sql.Open("sqlite3", dsn("&_txlock=immediate", cacheMB))
+	w, err := sql.Open("sqlite3", dsn("&_txlock=immediate", max(2, cacheMB/4)))
 	if err != nil {
 		return nil, err
 	}
@@ -69,12 +73,12 @@ func open(path string, cacheMB int) (*Store, error) {
 	if _, err = w.Exec(schema); err != nil {
 		return nil, err
 	}
-	r, err := sql.Open("sqlite3", dsn("&_query_only=true", max(1, cacheMB/4)))
+	r, err := sql.Open("sqlite3", dsn("&_query_only=true", max(1, cacheMB*3/4/readers)))
 	if err != nil {
 		return nil, err
 	}
-	r.SetMaxOpenConns(8)
-	r.SetMaxIdleConns(8)
+	r.SetMaxOpenConns(readers)
+	r.SetMaxIdleConns(readers)
 	return &Store{r, w}, nil
 }
 
