@@ -3,7 +3,7 @@ tags: [naiad]
 ---
 # Naiad v1
 
-The basic Naiad: the smallest program that reads and writes a Naiad wiki. It is kept up to date, and fuller versions build on it. This page describes release basic-3 of 25 December 2026.
+The basic Naiad: the smallest program that reads and writes a Naiad wiki. It is kept up to date, and fuller versions build on it. This page describes release basic-4 of 25 December 2026.
 
 ## What it does
 
@@ -18,7 +18,7 @@ The basic Naiad: the smallest program that reads and writes a Naiad wiki. It is 
 
 ## What it leaves to fuller versions
 
-Tags as categories, comments and suggestions, dated history, infoboxes and navigation boxes, picture upload, drafts, colors that show who wrote what. No version has math, comparing two versions side by side, or links between wikis yet.
+Tags as categories, comments and suggestions, dated history, infoboxes and navigation boxes, picture upload, drafts, colors that show who wrote what, undoing one edit, renaming a page with its history, a list of every edit. No version has math, comparing two versions side by side, or links between wikis yet.
 
 Version 1 keeps what those versions write. It shows an infobox as plain lines and changes nothing you didn't edit. In a test on 25 December 2026, 200 encyclopedia pages opened in the editor gave back exactly the same text.
 
@@ -36,7 +36,7 @@ All four ran on this wiki's 161,181 pages, on one machine, one request at a time
 | Program | 13.4 MB | 13.6 MB | 13.7 MB | 14.7 MB |
 | Lines of code | 1,600 | 1,600 | 3,300 | 5,600 |
 
-*Basic-3 came later and was not timed. Middle value of 200 pages, 9 searches and 100 saves. Differences of a few tenths of a millisecond, or a few MB, mean nothing.*
+*Basic-3 and basic-4 came later and were not timed here. Middle value of 200 pages, 9 searches and 100 saves. Differences of a few tenths of a millisecond, or a few MB, mean nothing.*
 
 So the versions are about equally fast. What a fuller one costs is code to look after.
 
@@ -67,9 +67,13 @@ SilverBullet was measured for this comparison. Federated Wiki and Obsidian were 
 
 A page like [[Agriculture]] is about 5 KB to download, compressed, with its styles. Reading needs no script. The editor is 136 KB more and loads only when you edit. This server gives all sandboxes together 300 MB of memory; one version starts with about 15 MB. Exported pages open in anything that shows Markdown.
 
-[[Naiad benchmark]] compares Naiad with SilverBullet, An Otter Wiki, Gollum, MediaWiki and a plain folder of files, also on a very small server. [[Benchmark]] lets you score any device or program yourself. There, basic-3 shows all 26 things a reader should see. Basic-2 missed two of them.
+[[Naiad benchmark]] compares Naiad with SilverBullet, An Otter Wiki, Gollum, MediaWiki and a plain folder of files, also on a very small server. [[Benchmark]] lets you score any device or program yourself. There, basic-3 (basic-4 shows pages the same way) shows all 26 things a reader should see. Basic-2 missed two of them.
 
 ## Changes
+
+**basic-4, 25 December 2026**
+
+- Eight readers at once need 55 MB of memory instead of 163 MB, at the same speed, so v1 runs on machines with 128 MB without special settings
 
 **basic-3, 25 December 2026**
 

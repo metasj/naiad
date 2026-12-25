@@ -2,7 +2,7 @@ Naiad's versions at /sandbox/, with pages to read
 
 As root on the wiki's server, in this folder:
 
-  sh add.sh v1 naiad-basic-3 "Basic Naiad: reads and edits Markdown pages"
+  sh add.sh v1 naiad-basic-4 "Basic Naiad: reads and edits Markdown pages"
 
 The first run loads 161,000 pages (Britannica, first and second editions, the Encyclopédie, and a few samples).
 Then /sandbox/ lists the versions and /sandbox/v1/ is the basic Naiad. The live wiki is not changed.

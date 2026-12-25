@@ -1,6 +1,6 @@
 #!/bin/sh
 # Host a version of Naiad beside the live wiki, as root on its server:
-#   sh add.sh v1 naiad-basic-3 "Basic Naiad: reads and edits Markdown pages"
+#   sh add.sh v1 naiad-basic-4 "Basic Naiad: reads and edits Markdown pages"
 # It gets its own copy of the pages in pages.txz (once loaded, they are kept for the next version),
 # with the pages in pages-all and pages-NAME on top. Run it again with the same name to change the program and keep
 # the edits made there; add "fresh" at the end to start again from the packed pages.
