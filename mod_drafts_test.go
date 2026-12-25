@@ -1,0 +1,92 @@
+//go:build !no_drafts
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func TestMerge3(t *testing.T) {
+	const old = "# A\n\nOne is here. Two is here. Three is here.\n\nLast line.\n"
+	for _, c := range [][4]string{
+		{strings.Replace(old, "Last", "Final", 1), strings.Replace(old, "One", "Uno", 1), "# A\n\nUno is here. Two is here. Three is here.\n\nFinal line.\n"},
+		{strings.Replace(old, "Three is", "Tres are", 1), strings.Replace(old, "One", "Uno", 1), "# A\n\nUno is here. Two is here. Tres are here.\n\nLast line.\n"},
+		{strings.Replace(old, "Two is", "Dos are", 1), strings.Replace(old, "One", "Uno", 1), "# A\n\nUno is here. Dos are here. Three is here.\n\nLast line.\n"},
+		{strings.Replace(old, "One", "Uno", 1), strings.Replace(old, "One", "Uno", 1), "# A\n\nUno is here. Two is here. Three is here.\n\nLast line.\n"},
+		{strings.Replace(old, "One", "Uno", 1), strings.Replace(old, "One", "Un", 1), ""},
+	} {
+		got, parts := merge3(old, c[0], c[1])
+		if got != c[2] || (parts != nil) != (c[2] == "") {
+			t.Errorf("got %q %+v, want %q", got, parts, c[2])
+		}
+	}
+	_, p := merge3(old, strings.Replace(old, "One", "Uno", 1), strings.Replace(strings.Replace(old, "One", "Un", 1), "Last", "End", 1))
+	if len(p) != 3 || !p[1].Both || p[1].Now[0][:3] != "Uno" || p[1].Mine[0][:2] != "Un" || strings.Join(p[2].Same, "\n") != "\nEnd line.\n" {
+		t.Errorf("%+v", p)
+	}
+}
+
+func TestMyDrafts(t *testing.T) {
+	s, do := setup(t)
+	ann, bob := account(t, s, "ann", false), account(t, s, "bob", false)
+	text := "# Plough\n\nOne.\n\nMiddle.\n\nEnd.\n"
+	p, _, _ := s.save("Plough", text, "zoe", "", 0)
+	base := fmt.Sprint(p.Rev)
+	if r, _ := do("PUT", "/draft/Plough", "", text, "If-Match", base); r.StatusCode != 401 {
+		t.Error("no account", r.StatusCode)
+	}
+	mine := strings.Replace(text, "Middle", "My middle", 1)
+	if r, b := do("PUT", "/draft/Plough", ann, mine, "If-Match", base); r.StatusCode != 204 {
+		t.Fatal(b)
+	}
+	// Fifty versions later the draft still knows where it began.
+	now := p
+	for i := range 50 {
+		now, _, _ = s.save("Plough", strings.Replace(text, "One", fmt.Sprint("One ", i), 1), "zoe", "", now.Rev)
+	}
+	_, b := do("GET", "/w/Plough?edit", ann, "")
+	if !strings.Contains(b, "My middle") || !strings.Contains(b, `name="base" value="`+base+`"`) || !strings.Contains(b, "changed 50 times") || !strings.Contains(b, "Your drafts (1)") {
+		t.Error(b)
+	}
+	if _, b := do("GET", "/w/Plough?edit", bob, ""); strings.Contains(b, "My middle") || strings.Contains(b, "Your drafts") {
+		t.Error("bob edits ann's draft")
+	}
+	// Anyone can read it, but only where it is marked as a draft.
+	if r, b := do("GET", "/draft/Plough?by=ann", "", ""); r.StatusCode != 200 || !strings.Contains(b, "My middle") || !strings.Contains(b, "Unfinished draft") || r.Header.Get("X-Robots-Tag") != "noindex" {
+		t.Error(b)
+	}
+	if _, b := do("GET", "/w/Plough?history", "", ""); !strings.Contains(b, `/draft/Plough?by=ann`) {
+		t.Error(b)
+	}
+	for _, x := range []string{"/recent", "/search?q=middle", "/w/Plough"} {
+		if _, b := do("GET", x, "", ""); strings.Contains(b, "My middle") || strings.Contains(b, "/draft/") {
+			t.Error("draft shown in", x)
+		}
+	}
+	if _, b := do("GET", "/mine", ann, ""); !strings.Contains(b, "50 changes to the page") {
+		t.Error(b)
+	}
+	if p, merged, err := s.save("Plough", mine, "ann", "", p.Rev); err != nil || !merged || p.Text != "# Plough\n\nOne 49.\n\nMy middle.\n\nEnd.\n" {
+		t.Error(p, err)
+	}
+	_, _, err := s.save("Plough", strings.Replace(text, "One", "Two", 1), "ann", "", p.Rev)
+	var c *Conflict
+	if !errors.Is(err, ErrConflict) || !errors.As(err, &c) || len(c.Parts) != 3 {
+		t.Error(err)
+	}
+	if r, _ := do("DELETE", "/draft/Plough", ann, ""); r.StatusCode != 204 {
+		t.Error(r.StatusCode)
+	}
+	if r, _ := do("GET", "/draft/Plough?by=ann", bob, ""); r.StatusCode != 404 {
+		t.Error("a discarded draft can be read", r.StatusCode)
+	}
+	if r, b := do("GET", "/draft/Plough?by=ann", account(t, s, "adm", true), ""); r.StatusCode != 200 || !strings.Contains(b, "discarded") {
+		t.Error(b)
+	}
+	if l, _ := s.allMine("ann"); len(l) != 0 {
+		t.Error("still there", l)
+	}
+}
