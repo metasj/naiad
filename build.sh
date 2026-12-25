@@ -18,7 +18,7 @@ for m in $all; do
     esac
 done
 echo 'import "./editor.js"' >> ed/entry.js
-(cd ed && NODE_PATH=node_modules npx esbuild entry.js --bundle --minify --format=iife --loader:.woff2=dataurl --log-level=warning --outfile=../static/editor.js)
+(cd ed && NODE_PATH=node_modules npx esbuild entry.js --bundle --minify --format=iife --loader:.woff2=dataurl --alias:@codemirror/lang-html=./no-html.js --log-level=warning --outfile=../static/editor.js)
 CGO_ENABLED=1 go build -tags "$tags" -ldflags "-s -w" -o naiad .
 echo "Built naiad with: ${want:-no modules}" | tr '\n' ' '
 echo
