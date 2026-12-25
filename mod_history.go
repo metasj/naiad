@@ -109,9 +109,9 @@ func pickDated(s *Server, p *Page, q url.Values) (rev int64, err error) {
 	return
 }
 
-func signedDated(s *Store, rev int64) string {
-	if v := s.version(rev); v.Source != "" {
-		return v.Source + ", " + v.Year()
+func signedDated(s *Store, rev int64) (name, day string) {
+	if v := s.version(rev); v.Source != "" && len(v.Combines) == 0 {
+		return v.Source + ", " + v.Year(), ""
 	}
 	return basicSigned(s, rev)
 }
