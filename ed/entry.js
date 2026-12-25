@@ -1,0 +1,7 @@
+import "../mods/boxes/editor.js"
+import "../mods/drafts/editor.js"
+import "../mods/images/editor.js"
+import "../mods/notes/editor.js"
+import "../mods/refs/editor.js"
+import "../mods/tags/editor.js"
+import "./editor.js"

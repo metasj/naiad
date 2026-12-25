@@ -67,11 +67,14 @@ var imageRe = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|webp)$`)
 
 func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter bool) (ast.WalkStatus, error) {
 	n := node.(*wikilink.Node)
+	// In a table the bar inside a link is written \|, and the backslash stays with the target.
+	n.Target, n.Fragment = bytes.TrimSuffix(n.Target, []byte(`\`)), bytes.TrimSuffix(n.Fragment, []byte(`\`))
 	target := string(n.Target)
 	if n.Embed && imageRe.MatchString(target) {
 		if enter {
 			size := ""
 			if c := string(n.Text(src)); c != target {
+				c, _, _ = strings.Cut(c, "|") // what follows the width is for programs that know more
 				if px, err := strconv.Atoi(c); err == nil && px > 0 {
 					size = fmt.Sprintf(` width="%d"`, px)
 				}
@@ -126,6 +129,31 @@ func tables(s string) string {
 	return strings.Join(lines, "\n")
 }
 
+// boxes shows a block that another version of Naiad gives a form, :::infobox to :::, as its plain lines.
+func boxes(s string) string {
+	if !strings.Contains(s, ":::") {
+		return s
+	}
+	lines, open, fence := strings.Split(s, "\n"), -1, false
+	for i, l := range lines {
+		switch t := strings.TrimSpace(l); {
+		case strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~"):
+			fence = !fence
+		case fence:
+		case open < 0 && boxRe.MatchString(t):
+			open = i
+		case open >= 0 && t == ":::":
+			for k := open + 1; k < i; k++ {
+				lines[k] = strings.TrimRight(lines[k], " ") + "  " // two spaces keep the line
+			}
+			lines[open], lines[i], open = "", "", -1
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+var boxRe = regexp.MustCompile(`^:::\s*[a-z]`)
+
 func (s *Server) render(text string) (template.HTML, error) {
 	_, body := split(text)
 	exist, err := s.exist(linksOf(body))
@@ -136,7 +164,7 @@ func (s *Server) render(text string) (template.HTML, error) {
 		goldmark.WithParserOptions(parser.WithAutoHeadingID(), parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199))),
 		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{exist}, 199))))
 	var b bytes.Buffer
-	err = md.Convert([]byte(tables(body)), &b, parser.WithContext(parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))))
+	err = md.Convert([]byte(tables(boxes(body))), &b, parser.WithContext(parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))))
 	return template.HTML(b.String()), err // raw HTML in a page is dropped by goldmark
 }
 
@@ -398,7 +426,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		l, last, err = s.linked(&Page{Title: key}, key, after, n)
 	case "tag":
 		head = "Pages tagged " + key
-		rows, e := s.r.Query(`select p.id, p.title from tags t join pages p on p.id=t.page where tag=? and t.page>? order by t.page limit ?`, key, after, n)
+		rows, e := s.r.Query(`select p.id, p.title from tags t join pages p on p.id=t.page where tag=? and t.page>? order by t.page limit ?`, fold(key), after, n)
 		l, last, err = scanTitles(rows, e)
 	default:
 		http.NotFound(w, r)
@@ -419,7 +447,7 @@ func (s *Server) recent(w http.ResponseWriter, r *http.Request) {
 		Title, Author, Comment string
 		ID, Time               int64
 	}
-	rows, err := s.r.Query(`select p.title, r.author, r.comment, r.id, r.time from revisions r join pages p on p.id=r.page where p.deleted=0 and r.hidden=0 order by r.id desc limit 100`)
+	rows, err := s.r.Query(`select p.title, r.author, r.comment, r.id, r.time from revisions r join pages p on p.id=r.page where p.deleted=0 and r.hidden=0 and r.author<>'import' order by r.id desc limit 100`)
 	if err != nil {
 		fail(w, err)
 		return

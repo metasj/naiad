@@ -25,6 +25,7 @@ create index if not exists pages_name on pages(name);
 create table if not exists revisions(id integer primary key, page integer not null, time integer not null,
   author text not null, comment text not null, size integer not null, text blob not null, hidden integer not null default 0);
 create index if not exists revisions_page on revisions(page, id);
+create index if not exists revisions_own on revisions(id) where author<>'import';
 create table if not exists links(name integer not null, page integer not null, primary key(name, page)) without rowid;
 create index if not exists links_page on links(page);
 create table if not exists tags(tag text not null, page integer not null, primary key(tag, page)) without rowid;
@@ -143,7 +144,7 @@ func (s *Store) exist(names []string) (map[string]bool, error) {
 }
 
 var (
-	linkRe  = regexp.MustCompile(`\[\[([^\]|#\n]+)`)
+	linkRe  = regexp.MustCompile(`\[\[([^\]|#\n\\]+)`)
 	tagLine = regexp.MustCompile(`(?m)^tags:[ \t]*(.*(?:\n[ \t]*- .*)*)`)
 	markup  = regexp.MustCompile(`\[\[[^\]|\n]*\||[\[\]*_#|]+`)
 )
@@ -164,7 +165,7 @@ func tagsOf(text string) (out []string) {
 	}
 	seen := map[string]bool{}
 	for _, t := range strings.FieldsFunc(strings.ReplaceAll(m[1], "- ", ","), func(r rune) bool { return strings.ContainsRune("[],\n\"'", r) }) {
-		if t = strings.TrimSpace(t); t != "" && !seen[t] {
+		if t = cleanTitle(t); t != "" && !seen[t] {
 			seen[t] = true
 			out = append(out, t)
 		}
@@ -216,7 +217,7 @@ func index(tx *sql.Tx, id int64, title, text string) error {
 		}
 	}
 	for _, t := range tagsOf(text) {
-		if _, err := tx.Exec(`insert or ignore into tags values(?,?)`, t, id); err != nil {
+		if _, err := tx.Exec(`insert or ignore into tags values(?,?)`, fold(t), id); err != nil {
 			return err
 		}
 	}
