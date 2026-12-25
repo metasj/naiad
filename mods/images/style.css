@@ -1,0 +1,5 @@
+figure{margin:14px 0;max-width:100%}figure img{display:block}figcaption{font-size:.86em;line-height:1.4;color:var(--dim);margin-top:5px}
+figure.right{float:right;clear:right;margin:4px 0 12px 20px}figure.left{float:left;clear:left;margin:4px 20px 12px 0}h1,h2{clear:none}
+@media(max-width:520px){figure.left,figure.right{float:none;margin:14px 0;width:auto!important}}
+/* Text runs around and below an image only where it is laid out at once. */
+:is(figure.left,figure.right)+*,:is(figure.left,figure.right)+*+*{content-visibility:visible}

@@ -1,0 +1,564 @@
+//go:build !no_images
+
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"image"
+	"image/color"
+	_ "image/gif"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/renderer"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
+	"go.abhg.dev/goldmark/wikilink"
+	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
+)
+
+func init() {
+	embedImage = func(s *Server, w util.BufWriter, target, label string, exist bool) {
+		px, side := imageOptions(label)
+		s.picture(w, target, px, side, exist)
+	}
+	sendImage = (*Server).file
+	register(Module{Name: "images",
+		Markdown: func(*Server, map[string]bool) []goldmark.Option {
+			return []goldmark.Option{goldmark.WithParserOptions(parser.WithASTTransformers(util.Prioritized(figures{}, 500))),
+				goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(figureRenderer{}, 199)))}
+		},
+		Routes: func(s *Server, m *http.ServeMux) {
+			m.HandleFunc("GET /images", s.images)
+			m.HandleFunc("POST /upload", s.upload)
+		}})
+}
+
+// ---- Images
+//
+// An uploaded image is kept as it came, in the folder given by -files, under the title of its
+// file page. Smaller copies are made once, when first asked for, and kept in the folder "thumb".
+
+const (
+	uploadMost = 30 << 20
+	pixelsMost = 40_000_000 // reading a larger picture could use up a small server's memory
+	columnWide = 704        // width of the text on a page
+)
+
+var widths = []int{240, 480, 960, 1440}
+
+type dims struct{ w, h, turn int }
+
+var (
+	known    sync.Map // path of a file -> dims
+	resizing sync.Mutex
+)
+
+func fileName(t string) (string, bool) {
+	return t, imageRe.MatchString(t) && !strings.ContainsAny(t, `/\`) && !strings.HasPrefix(t, ".")
+}
+
+// original finds an image on disk. Names in links may use _ or a space.
+func (s *Server) original(name string) (string, dims, bool) {
+	if name, ok := fileName(name); ok && s.files != "" {
+		for _, n := range []string{name, cleanTitle(name)} {
+			p := filepath.Join(s.files, n)
+			if d, ok := known.Load(p); ok {
+				return p, d.(dims), true
+			}
+			f, err := os.Open(p)
+			if err != nil {
+				continue
+			}
+			defer f.Close()
+			c, _, err := image.DecodeConfig(f)
+			if err != nil {
+				return p, dims{}, true
+			}
+			d := dims{c.Width, c.Height, 1}
+			f.Seek(0, 0)
+			head := make([]byte, 128<<10)
+			n, _ := io.ReadFull(f, head)
+			if d.turn = orientation(head[:n]); d.turn > 4 {
+				d.w, d.h = d.h, d.w
+			}
+			known.Store(p, d)
+			return p, d, true
+		}
+	}
+	return "", dims{}, false
+}
+
+// orientation reads from a camera's JPEG which way up it is (1 to 8, 1 is upright).
+func orientation(b []byte) int {
+	if len(b) < 4 || b[0] != 0xFF || b[1] != 0xD8 {
+		return 1
+	}
+	for p := 2; p+4 <= len(b) && b[p] == 0xFF && b[p+1] != 0xDA; {
+		n := int(binary.BigEndian.Uint16(b[p+2:]))
+		if b[p+1] != 0xE1 || p+2+n > len(b) || n < 16 || string(b[p+4:p+10]) != "Exif\x00\x00" {
+			p += 2 + n
+			continue
+		}
+		t := b[p+10 : p+2+n]
+		var o binary.ByteOrder = binary.BigEndian
+		if t[0] == 'I' {
+			o = binary.LittleEndian
+		}
+		at := int(o.Uint32(t[4:]))
+		if at < 0 || at+2 > len(t) {
+			return 1
+		}
+		for i, k := 0, int(o.Uint16(t[at:])); i < k && at+14+12*i <= len(t); i++ {
+			e := t[at+2+12*i:]
+			if v := int(o.Uint16(e[8:])); o.Uint16(e) == 0x0112 && v >= 1 && v <= 8 {
+				return v
+			}
+		}
+		return 1
+	}
+	return 1
+}
+
+// turned shows a picture the right way up without copying it.
+type turned struct {
+	image.Image
+	turn, w, h int
+}
+
+func (t turned) Bounds() image.Rectangle { return image.Rect(0, 0, t.w, t.h) }
+func (t turned) At(x, y int) color.Color {
+	switch W, H := t.w-1, t.h-1; t.turn {
+	case 2:
+		x = W - x
+	case 3:
+		x, y = W-x, H-y
+	case 4:
+		y = H - y
+	case 5:
+		x, y = y, x
+	case 6:
+		x, y = y, W-x
+	case 7:
+		x, y = H-y, W-x
+	case 8:
+		x, y = H-y, x
+	}
+	b := t.Image.Bounds()
+	return t.Image.At(b.Min.X+x, b.Min.Y+y)
+}
+
+// thumb gives the path of a copy of the wanted width, and makes it if it is not there yet.
+func (s *Server) thumb(path string, d dims, want int) (string, error) {
+	out := filepath.Join(s.files, "thumb", strconv.Itoa(want), filepath.Base(path))
+	if _, err := os.Stat(out); err == nil {
+		return out, nil
+	}
+	resizing.Lock() // one at a time, so that a small server keeps enough memory
+	defer resizing.Unlock()
+	if _, err := os.Stat(out); err == nil {
+		return out, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	src, _, err := image.Decode(f)
+	if err != nil {
+		return "", err
+	}
+	if d.turn > 1 {
+		src = turned{src, d.turn, d.w, d.h}
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, want, max(1, d.h*want/d.w)))
+	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	var b bytes.Buffer
+	if strings.HasSuffix(strings.ToLower(path), ".png") || !dst.Opaque() {
+		err = png.Encode(&b, dst)
+	} else {
+		err = jpeg.Encode(&b, dst, &jpeg.Options{Quality: 82})
+	}
+	if err != nil {
+		return "", err
+	}
+	return out, writeNew(out, b.Bytes())
+}
+
+// writeNew puts a whole file in place at once, so that nobody reads half of it.
+func writeNew(path string, b []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".new-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+// file sends an image: the original, or with ?w= a smaller copy.
+func (s *Server) file(w http.ResponseWriter, r *http.Request) {
+	path, d, ok := s.original(r.PathValue("file"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	cache := "max-age=86400"
+	if p, err := s.find(filepath.Base(path)); err == nil && p.Deleted {
+		if u := s.user(r); u == nil || !u.Admin {
+			http.NotFound(w, r)
+			return
+		}
+		cache = "no-store"
+	}
+	if want, _ := strconv.Atoi(r.FormValue("w")); want > 0 && want < d.w && d.w*d.h <= pixelsMost && !strings.HasSuffix(strings.ToLower(path), ".gif") {
+		for _, x := range widths {
+			if x == want {
+				if t, err := s.thumb(path, d, want); err == nil {
+					path = t
+				}
+			}
+		}
+	}
+	// The kind is read from the content, because a copy of a .webp is not one.
+	f, err := os.Open(path)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(f, head)
+	f.Seek(0, 0)
+	i, err := f.Stat()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", http.DetectContentType(head[:n]))
+	w.Header().Set("Cache-Control", cache)
+	http.ServeContent(w, r, "", i.ModTime(), f)
+}
+
+var errImage = errors.New("This is not a JPEG, PNG, GIF or WebP image.")
+
+var kinds = map[string]string{"jpeg": ".jpg", "png": ".png", "gif": ".gif", "webp": ".webp"}
+
+// upload keeps an image and writes its file page. The answer is the title of that page.
+func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
+	u := s.user(r)
+	if u == nil {
+		http.Error(w, "Sign in first.", http.StatusUnauthorized)
+		return
+	}
+	if s.files == "" {
+		http.Error(w, "This wiki has no folder for images.", http.StatusNotImplemented)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, uploadMost)
+	in, h, err := r.FormFile("file")
+	if err != nil {
+		var big *http.MaxBytesError
+		if errors.As(err, &big) {
+			http.Error(w, "The image is larger than 30 MB.", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "Choose an image first.", http.StatusBadRequest)
+		}
+		return
+	}
+	defer in.Close()
+	defer r.MultipartForm.RemoveAll()
+	b, err := io.ReadAll(in)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	c, kind, err := image.DecodeConfig(bytes.NewReader(b))
+	switch {
+	case err != nil || kinds[kind] == "":
+		http.Error(w, errImage.Error(), http.StatusUnsupportedMediaType)
+		return
+	case c.Width*c.Height > pixelsMost:
+		http.Error(w, "The image has more than 40 million pixels. Please make it smaller first.", http.StatusRequestEntityTooLarge)
+		return
+	}
+	name := h.Filename
+	if n := r.FormValue("name"); strings.TrimSpace(n) != "" {
+		name = n
+	}
+	name = cleanTitle(strings.Map(func(c rune) rune {
+		if strings.ContainsRune(`/\[]|#<>:`, c) || c < ' ' {
+			return ' '
+		}
+		return c
+	}, imageRe.ReplaceAllString(name, "")))
+	name = strings.TrimLeft(name, ". ")
+	for len(name) > 120 {
+		name = strings.TrimSpace(string([]rune(name)[:len([]rune(name))-1]))
+	}
+	if name == "" {
+		name = "image"
+	}
+	title := name + kinds[kind]
+	resizing.Lock()
+	defer resizing.Unlock()
+	for i := 2; ; i++ {
+		old, err := os.ReadFile(filepath.Join(s.files, title))
+		if err == nil && bytes.Equal(old, b) {
+			break // the same image again
+		}
+		if _, e := s.find(title); err != nil && e != nil {
+			break
+		}
+		title = fmt.Sprintf("%s %d%s", name, i, kinds[kind])
+	}
+	if err := writeNew(filepath.Join(s.files, title), b); err != nil {
+		fail(w, err)
+		return
+	}
+	if _, err := s.find(title); err != nil {
+		field := func(label, key string) string {
+			if v := strings.Join(strings.Fields(strings.ToValidUTF8(r.FormValue(key), "")), " "); v != "" {
+				return "- **" + label + ":** " + v + "\n"
+			}
+			return ""
+		}
+		t := "---\ntype: file\nfile: \"" + strings.ReplaceAll(title, `"`, "'") + "\"\ntags: [image]\n---\n\n# " + title + "\n\n![[" + title + "]]\n\n" +
+			field("Caption", "caption") + field("Source", "source") + fmt.Sprintf("- **Size:** %d × %d pixels, %s\n", c.Width, c.Height, bytesOf(len(b)))
+		if _, _, err := s.save(title, t, u.Name, "Uploaded", 0); err != nil {
+			fail(w, err)
+			return
+		}
+	} else if p, _ := s.find(title); p.Deleted {
+		http.Error(w, "This image was deleted from the wiki.", http.StatusConflict)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Location", pageURL(title))
+	w.WriteHeader(http.StatusCreated)
+	io.WriteString(w, title)
+}
+
+func bytesOf(n int) string {
+	if n < 1<<20 {
+		return fmt.Sprintf("%d KB", (n+1023)/1024)
+	}
+	return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+}
+
+// ---- Images in a page: ![[name.jpg|320|right]], with a paragraph in *italics* below as the caption
+
+var figureKind = ast.NewNodeKind("Figure")
+
+type figure struct {
+	ast.BaseBlock
+	class string
+	px    int
+}
+
+func (*figure) Kind() ast.NodeKind           { return figureKind }
+func (f *figure) Dump(src []byte, level int) { ast.DumpHelper(f, src, level, nil, nil) }
+
+// imageOptions reads what stands after the name: a width, and left or right.
+func imageOptions(label string) (px int, side string) {
+	for _, o := range strings.Split(label, "|") {
+		o = strings.TrimSpace(strings.TrimSuffix(o, `\`))
+		if v, err := strconv.Atoi(o); err == nil && v > 0 {
+			px = min(v, 4000)
+		} else if o == "left" || o == "right" {
+			side = o
+		}
+	}
+	return
+}
+
+type figures struct{}
+
+// Transform joins an image that stands alone and the caption below it.
+func (figures) Transform(doc *ast.Document, r text.Reader, _ parser.Context) {
+	src := r.Source()
+	var next ast.Node
+	for n := doc.FirstChild(); n != nil; n = next {
+		next = n.NextSibling()
+		p, ok := n.(*ast.Paragraph)
+		if !ok || p.ChildCount() != 1 {
+			continue
+		}
+		f := &figure{}
+		switch x := p.FirstChild().(type) {
+		case *wikilink.Node:
+			if !x.Embed || !imageRe.Match(x.Target) {
+				continue
+			}
+			if label := string(x.Text(src)); label != string(x.Target) {
+				f.px, f.class = imageOptions(label)
+			}
+		case *ast.Image:
+		default:
+			continue
+		}
+		doc.ReplaceChild(doc, n, f)
+		img := p.FirstChild()
+		f.AppendChild(f, img)
+		c, ok := next.(*ast.Paragraph)
+		if !ok || c.ChildCount() != 1 {
+			continue
+		}
+		if e, ok := c.FirstChild().(*ast.Emphasis); ok && e.Level == 1 {
+			next = next.NextSibling()
+			doc.RemoveChild(doc, c)
+			f.AppendChild(f, &caption{Emphasis: *ast.NewEmphasis(1)})
+			for k := e.FirstChild(); k != nil; {
+				after := k.NextSibling()
+				f.LastChild().AppendChild(f.LastChild(), k)
+				k = after
+			}
+		}
+	}
+}
+
+var captionKind = ast.NewNodeKind("Caption")
+
+type caption struct{ ast.Emphasis }
+
+func (*caption) Kind() ast.NodeKind { return captionKind }
+
+type figureRenderer struct{}
+
+func (figureRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
+	r.Register(figureKind, func(w util.BufWriter, _ []byte, n ast.Node, enter bool) (ast.WalkStatus, error) {
+		if !enter {
+			w.WriteString("</figure>\n")
+			return ast.WalkContinue, nil
+		}
+		f := n.(*figure)
+		w.WriteString("<figure")
+		if f.class != "" {
+			fmt.Fprintf(w, ` class="%s"`, f.class)
+		}
+		if px := f.px; px > 0 || f.class != "" {
+			if px == 0 {
+				px = 260
+			}
+			fmt.Fprintf(w, ` style="width:%dpx"`, px)
+		}
+		w.WriteString(">")
+		return ast.WalkContinue, nil
+	})
+	r.Register(captionKind, func(w util.BufWriter, _ []byte, _ ast.Node, enter bool) (ast.WalkStatus, error) {
+		if enter {
+			w.WriteString("<figcaption>")
+		} else {
+			w.WriteString("</figcaption>")
+		}
+		return ast.WalkContinue, nil
+	})
+}
+
+// picture writes the image of an embed, with smaller copies for the browser to choose from.
+func (s *Server) picture(w util.BufWriter, target string, px int, side string, exist bool) {
+	esc := template.HTMLEscapeString
+	href := esc(pageURL(cleanTitle(target)))
+	path, d, ok := s.original(target)
+	if !ok {
+		class := ""
+		if !exist {
+			class = ` class="new"`
+		}
+		fmt.Fprintf(w, `<a href="%s"%s>%s</a>`, href, class, esc(target))
+		return
+	}
+	src := "/f/" + url.PathEscape(filepath.Base(path))
+	if px == 0 && side != "" {
+		px = 260
+	}
+	fmt.Fprintf(w, `<a href="%s"><img loading="lazy" alt="%s"`, href, esc(target))
+	if d.w == 0 {
+		if px > 0 {
+			fmt.Fprintf(w, ` width="%d"`, px)
+		}
+		fmt.Fprintf(w, ` src="%s"></a>`, esc(src))
+		return
+	}
+	show := min(d.w, columnWide)
+	if px > 0 {
+		show = px
+	}
+	fmt.Fprintf(w, ` width="%d" height="%d"`, show, max(1, d.h*show/d.w))
+	var set []string
+	one := src
+	if !strings.HasSuffix(strings.ToLower(path), ".gif") && d.w*d.h <= pixelsMost {
+		for _, x := range widths {
+			if x < d.w {
+				u := src + "?w=" + strconv.Itoa(x)
+				set = append(set, u+" "+strconv.Itoa(x)+"w")
+				if one == src && x >= show {
+					one = u
+				}
+			}
+		}
+		if len(set) > 0 && d.w <= 2*widths[len(widths)-1] {
+			set = append(set, src+" "+strconv.Itoa(d.w)+"w")
+		}
+	}
+	if len(set) > 0 {
+		fmt.Fprintf(w, ` srcset="%s" sizes="(max-width:%dpx) 100vw, %dpx"`, esc(strings.Join(set, ", ")), show, show)
+	}
+	fmt.Fprintf(w, ` src="%s"></a>`, esc(one))
+}
+
+// images lists file pages whose name contains the words, for the editor's image box.
+func (s *Server) images(w http.ResponseWriter, r *http.Request) {
+	out := []string{}
+	if q := strings.TrimSpace(r.FormValue("q")); q != "" {
+		seen := map[string]bool{}
+		l, err := s.suggest(q)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		hits, _, err := s.search(q, 60)
+		if err != nil {
+			hits = nil
+		}
+		for _, h := range hits {
+			l = append(l, h.Title)
+		}
+		for _, t := range l {
+			if _, _, ok := s.original(t); ok && !seen[t] && imageRe.MatchString(t) && len(out) < 8 {
+				seen[t] = true
+				out = append(out, t)
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(out)
+}
