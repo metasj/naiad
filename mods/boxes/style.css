@@ -1,0 +1,7 @@
+.infobox table,.navbox table{display:table;width:100%}
+.infobox{float:right;clear:right;width:270px;margin:4px 0 14px 22px;border:1px solid var(--line);font:13.5px/1.4 system-ui,sans-serif}.infobox td,.infobox th,.navbox td,.navbox th{border:0;padding:4px 8px;text-align:left}
+.infobox th[scope]{width:34%;font-weight:600}.infobox .title,.navbox .title{font-size:1.1em;text-align:center;background:light-dark(#eef1f4,#23282e)}.infobox .section{text-align:center;border-top:1px solid var(--line);background:light-dark(#f6f7f9,#1d2126)}.infobox .image{text-align:center;padding:6px 4px 2px}.infobox .caption{color:var(--dim);font-size:.93em;padding-top:0}
+.navbox{clear:both;margin:20px 0;border:1px solid var(--line);font:13.5px/1.5 system-ui,sans-serif;position:relative}.navbox th[scope]{width:20%;text-align:right;font-weight:600}.navbox tr+tr>*{border-top:1px solid var(--line)}.navbox a[aria-current]{color:inherit;font-weight:700}.navbox .edit{position:absolute;right:8px;top:5px;font-size:.86em}
+@media(max-width:520px){.infobox{float:none;width:auto;margin:14px 0}.navbox .edit{position:static;display:block;padding:2px 8px 5px}}
+/* Text runs around and below a box only where it is laid out at once. */
+.infobox~:nth-child(-n+16){content-visibility:visible}
