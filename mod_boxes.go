@@ -20,6 +20,7 @@ import (
 )
 
 func init() {
+	plainBoxes = func(s string) string { return s }
 	register(Module{Name: "boxes",
 		Markdown: func(s *Server, exist map[string]bool) []goldmark.Option {
 			return []goldmark.Option{goldmark.WithParserOptions(parser.WithBlockParsers(util.Prioritized(boxParser{}, 650)), parser.WithASTTransformers(util.Prioritized(navBoxes{}, 400))),
