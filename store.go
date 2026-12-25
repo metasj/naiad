@@ -148,7 +148,7 @@ func (s *Store) exist(names []string) (map[string]bool, error) {
 }
 
 var (
-	linkRe  = regexp.MustCompile(`\[\[([^\]|#\n]+)`)
+	linkRe  = regexp.MustCompile(`\[\[([^\]|#\n\\]+)`)
 	tagLine = regexp.MustCompile(`(?m)^tags:[ \t]*(.*(?:\n[ \t]*- .*)*)`)
 	markup  = regexp.MustCompile(`\[\[[^\]|\n]*\||[\[\]*_#|]+`)
 )

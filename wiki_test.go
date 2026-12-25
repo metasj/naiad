@@ -181,3 +181,19 @@ func TestExists(t *testing.T) {
 		t.Errorf("missing pages: got %s", b)
 	}
 }
+
+func TestTableLinks(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", false)
+	do("PUT", "/w/concepts/transformer", ann, "# Transformer\n\n## Parts\n")
+	do("PUT", "/w/Table", ann, "| A | B | C |\n| --- | --- | --- |\n| [[concepts/transformer|T1]] | [[concepts/transformer\\|T2]] | [[concepts/transformer#Parts|T3]] |\n")
+	_, b := do("GET", "/w/Table", "", "")
+	for _, want := range []string{`<a href="/w/concepts/transformer">T1</a>`, `<a href="/w/concepts/transformer">T2</a>`, `<a href="/w/concepts/transformer#Parts">T3</a>`} {
+		if !strings.Contains(b, want) {
+			t.Errorf("no %s in %s", want, b[strings.Index(b, "<table"):strings.Index(b, "</table")])
+		}
+	}
+	if l := linksOf("| [[concepts/transformer\\|T2]] |"); len(l) != 1 || l[0] != "concepts/transformer" {
+		t.Errorf("%q", l)
+	}
+}

@@ -72,6 +72,8 @@ var imageRe = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|webp)$`)
 
 func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter bool) (ast.WalkStatus, error) {
 	n := node.(*wikilink.Node)
+	// In a table the bar inside a link is written \|, and the backslash stays with the target.
+	n.Target, n.Fragment = bytes.TrimSuffix(n.Target, []byte(`\`)), bytes.TrimSuffix(n.Fragment, []byte(`\`))
 	target := string(n.Target)
 	if n.Embed && imageRe.MatchString(target) {
 		if enter {
@@ -150,7 +152,7 @@ func (s *Server) render(text string, more ...func(body, src string) goldmark.Opt
 		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{s, exist}, 199)))}
 	for _, m := range modules {
 		if m.Markdown != nil {
-			opts = append(opts, m.Markdown(s, exist))
+			opts = append(opts, m.Markdown(s, exist)...)
 		}
 	}
 	src := tables(body)
