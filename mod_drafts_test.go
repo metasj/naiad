@@ -90,3 +90,30 @@ func TestMyDrafts(t *testing.T) {
 		t.Error("still there", l)
 	}
 }
+
+func TestDraftMovesWithPage(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", false)
+	p, _, _ := s.save("Plough", "One.\n", "zoe", "", 0)
+	do("PUT", "/draft/Plough", ann, "Two.\n", "If-Match", fmt.Sprint(p.Rev))
+	tx, err := s.w.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.Exec(`update pages set title='Plow' where id=?`, p.ID)
+	p.Title = "Plow"
+	for _, m := range modules {
+		if m.Renamed != nil {
+			if err = m.Renamed(tx, p, "Plough"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	tx.Commit()
+	if m, err := s.mine("ann", "Plow"); err != nil || m.Text != "Two.\n" || m.Title != "Plow" {
+		t.Error(m, err)
+	}
+	if _, err = s.mine("ann", "Plough"); err == nil {
+		t.Error("a draft stayed at the old title")
+	}
+}
