@@ -34,7 +34,7 @@ func main() {
 	flag.Parse()
 	st, err := open(*db, *cache)
 	check(err)
-	s := &Server{st, *name, *files}
+	s := &Server{Store: st, name: *name, files: *files}
 	switch flag.Arg(0) {
 	case "serve":
 		log.Printf("serving %s on http://%s", *db, *addr)
