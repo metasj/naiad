@@ -494,5 +494,12 @@ func (s *Store) suggest(q string) ([]string, error) {
 		rows.Scan(&t)
 		out = append(out, t)
 	}
-	return out, rows.Err()
+	for _, m := range modules {
+		if m.Suggest != nil && err == nil && len(out) < 12 {
+			var l []string
+			l, err = m.Suggest(s, f)
+			out = append(out, l...)
+		}
+	}
+	return out[:min(len(out), 12)], errors.Join(err, rows.Err())
 }
