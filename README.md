@@ -20,4 +20,6 @@ Then open http://127.0.0.1:3000. `-files` is the folder that holds the images. R
 
 **Put it online:** `sh deploy/setup.sh wiki.example.org` on a fresh Ubuntu server.
 
-**Build:** `(cd ed && npm ci && npm run build)`, then `CGO_ENABLED=1 go build -tags sqlite_fts5 -o naiad .` Test with `go test -tags sqlite_fts5 .`
+**Modules:** features beyond reading and editing are modules in `mods/`, and each can be left out. See [mods/README.md](mods/README.md).
+
+**Build:** `(cd ed && npm ci)`, then `sh build.sh`, or `sh build.sh NAME...` with only some modules. Test with `go test -tags sqlite_fts5 .`

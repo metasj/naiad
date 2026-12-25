@@ -68,6 +68,11 @@ func open(path string, cacheMB int) (*Store, error) {
 	if _, err = w.Exec(schema); err != nil {
 		return nil, err
 	}
+	for _, m := range modules {
+		if _, err = w.Exec(m.Schema); err != nil {
+			return nil, err
+		}
+	}
 	r, err := sql.Open("sqlite3", dsn("&_query_only=true", max(1, cacheMB/4)))
 	if err != nil {
 		return nil, err
@@ -271,19 +276,16 @@ func (s *Store) save(title, text, author, comment string, base int64) (*Page, bo
 			return nil, false, err
 		}
 		if base != p.Rev && now != text {
-			old, err := get(base)
-			if err != nil {
-				return nil, false, ErrConflict
+			old := ""
+			if base != 0 {
+				if old, err = get(base); err != nil {
+					return nil, false, ErrConflict
+				}
 			}
-			m, err := diff3.Merge(strings.NewReader(text), strings.NewReader(old), strings.NewReader(now), false, "", "")
-			if err != nil || m.Conflicts {
-				return nil, false, ErrConflict
-			}
-			var b strings.Builder
-			if err := copyAll(&b, m.Result); err != nil {
+			if text, err = merge(p.Rev, old, now, text); err != nil {
 				return nil, false, err
 			}
-			text, merged = b.String(), true
+			merged = true
 			if text != "" && !strings.HasSuffix(text, "\n") {
 				text += "\n"
 			}
@@ -300,6 +302,7 @@ func (s *Store) save(title, text, author, comment string, base int64) (*Page, bo
 	if err != nil {
 		return nil, false, err
 	}
+	was := p.Rev
 	p.Rev, _ = r.LastInsertId()
 	if _, err = tx.Exec(`update pages set rev=? where id=?`, p.Rev, p.ID); err != nil {
 		return nil, false, err
@@ -308,7 +311,25 @@ func (s *Store) save(title, text, author, comment string, base int64) (*Page, bo
 		return nil, false, err
 	}
 	p.Text = text
+	for _, m := range modules {
+		if m.Saved != nil {
+			if err = m.Saved(tx, p, was); err != nil {
+				return nil, false, err
+			}
+		}
+	}
 	return p, merged, tx.Commit()
+}
+
+// basicMerge joins two edits of old line by line. rev is the version that holds now.
+func basicMerge(rev int64, old, now, mine string) (string, error) {
+	m, err := diff3.Merge(strings.NewReader(mine), strings.NewReader(old), strings.NewReader(now), false, "", "")
+	if err != nil || m.Conflicts {
+		return "", ErrConflict
+	}
+	var b strings.Builder
+	err = copyAll(&b, m.Result)
+	return b.String(), err
 }
 
 // setDeleted hides a page from everyone but admins, or brings it back.

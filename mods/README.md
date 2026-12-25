@@ -1,0 +1,16 @@
+# Modules
+
+Naiad's basic version reads and edits Markdown pages. Everything else is a module: the file `mod_NAME.go` and this folder's `NAME/`. A module can be left out, and none may need another.
+
+    sh build.sh                 # with every module that is here
+    sh build.sh refs images     # only these
+    sh build.sh none            # the basic version
+
+**In Go**, `mod_NAME.go` starts with `//go:build !no_NAME` and calls `register(Module{Name: "NAME", ...})` in `init`. The hooks are listed in `modules.go`. A module keeps its data in tables of its own, so leaving it out leaves the pages alone. It can also replace `embedImage`, `sendImage` or `merge`.
+
+**In `mods/NAME/`**, all optional:
+
+- `editor.js` is bundled into the editor and fills in `ed/hooks.js`. `ed/popup.js` has the small dialog.
+- `editor.css` is imported by `editor.js`.
+- `style.css` and `page.js` are added to every page.
+- `*.html` holds whole pages (`{{define "NAME.html"}}`) and pieces for the slots `nav`, `edit`, `history`, `footer` and `foot` (`{{define "NAME/nav"}}`).

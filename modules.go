@@ -1,0 +1,85 @@
+package main
+
+import (
+	"bytes"
+	"database/sql"
+	"html/template"
+	"io/fs"
+	"net/http"
+	"path"
+
+	"github.com/yuin/goldmark"
+)
+
+// ---- Modules
+//
+// A module adds one feature. It is a file mod_NAME.go and a folder mods/NAME, and build.sh can leave
+// it out. It fills in only the hooks it needs. mods/README.md says how to write one.
+
+type Module struct {
+	Name     string
+	Schema   string                                                                           // its own tables
+	Markdown func(s *Server, exist map[string]bool) goldmark.Option                           // more syntax
+	Saved    func(tx *sql.Tx, p *Page, was int64) error                                       // a new version of p is in, on top of version was; an error undoes the save
+	Wrote    func(s *Server, r *http.Request, u *User, p *Page) error                         // someone saved p from the editor or a tool
+	View     func(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev int64) bool // answers /w/TITLE?something itself
+	Data     func(s *Server, r *http.Request, u *User, page string, d map[string]any) error   // adds to what a template gets
+	Routes   func(s *Server, m *http.ServeMux)
+}
+
+var modules []Module
+
+func register(m Module) { modules = append(modules, m) }
+
+// Three things a module can do in place of the basic version.
+var (
+	embedImage = basicImage // writes ![[file.jpg|label]]
+	sendImage  = basicFile  // answers /f/NAME
+	merge      = basicMerge // joins two edits of the same version
+)
+
+//go:generate sh build.sh
+
+var tpl *template.Template
+
+// loadPages reads the templates. {{slot "nav" .}} shows the template NAME/nav of every module that has one.
+func loadPages() *template.Template {
+	var t *template.Template
+	funcs["slot"] = func(name string, data any) (template.HTML, error) {
+		var b bytes.Buffer
+		for _, m := range modules {
+			if x := t.Lookup(m.Name + "/" + name); x != nil {
+				if err := x.Execute(&b, data); err != nil {
+					return "", err
+				}
+			}
+		}
+		return template.HTML(b.String()), nil
+	}
+	t = template.Must(template.New("").Funcs(funcs).ParseFS(static, "static/*.html"))
+	for _, m := range modules {
+		if l, _ := fs.Glob(static, "mods/"+m.Name+"/*.html"); len(l) > 0 {
+			template.Must(t.ParseFS(static, l...))
+		}
+	}
+	return t
+}
+
+// asset gives a file from static, with the style.css and page.js of the modules joined to app.css and app.js.
+func asset(name string) ([]byte, bool) {
+	b, err := static.ReadFile("static/" + name)
+	part := map[string]string{"app.css": "style.css", "app.js": "page.js"}[name]
+	for _, m := range modules {
+		if part != "" {
+			if x, e := static.ReadFile(path.Join("mods", m.Name, part)); e == nil {
+				if part == "page.js" {
+					x = append(append([]byte("{\n"), x...), "}\n"...)
+				}
+				b = append(b, x...)
+			}
+		} else if err != nil && path.Ext(name) == ".woff2" {
+			b, err = static.ReadFile(path.Join("mods", m.Name, name))
+		}
+	}
+	return b, err == nil
+}

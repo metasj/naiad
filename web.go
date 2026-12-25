@@ -7,12 +7,14 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -29,7 +31,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-//go:embed static
+//go:embed static mods
 var static embed.FS
 
 type Server struct {
@@ -57,7 +59,10 @@ func pageURL(title string) string {
 
 // ---- Markdown
 
-type linkRenderer struct{ exist map[string]bool }
+type linkRenderer struct {
+	s     *Server
+	exist map[string]bool
+}
 
 func (l linkRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 	r.Register(wikilink.Kind, l.render)
@@ -70,14 +75,11 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 	target := string(n.Target)
 	if n.Embed && imageRe.MatchString(target) {
 		if enter {
-			size := ""
-			if c := string(n.Text(src)); c != target {
-				if px, err := strconv.Atoi(c); err == nil && px > 0 {
-					size = fmt.Sprintf(` width="%d"`, px)
-				}
+			label := string(n.Text(src))
+			if label == target {
+				label = ""
 			}
-			fmt.Fprintf(w, `<a href="%s"><img loading="lazy" alt="%s" src="/f/%s"%s></a>`, template.HTMLEscapeString(pageURL(target)),
-				template.HTMLEscapeString(target), template.HTMLEscapeString(url.PathEscape(target)), size)
+			embedImage(l.s, w, target, label, l.exist[fold(target)])
 		}
 		return ast.WalkSkipChildren, nil
 	}
@@ -97,6 +99,16 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 	}
 	fmt.Fprintf(w, `<a href="%s"%s>`, template.HTMLEscapeString(href), class)
 	return ast.WalkContinue, nil
+}
+
+// basicImage writes an image. The label is its width.
+func basicImage(_ *Server, w util.BufWriter, target, label string, _ bool) {
+	size := ""
+	if px, err := strconv.Atoi(label); err == nil && px > 0 {
+		size = fmt.Sprintf(` width="%d"`, px)
+	}
+	fmt.Fprintf(w, `<a href="%s"><img loading="lazy" alt="%s" src="/f/%s"%s></a>`, template.HTMLEscapeString(pageURL(target)),
+		template.HTMLEscapeString(target), template.HTMLEscapeString(url.PathEscape(target)), size)
 }
 
 func slug(s string) string { return url.PathEscape(strings.ReplaceAll(cleanTitle(s), " ", "_")) }
@@ -126,17 +138,27 @@ func tables(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-func (s *Server) render(text string) (template.HTML, error) {
+// render turns Markdown into HTML. More options can be given, made from the text and what goldmark gets to read.
+func (s *Server) render(text string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
 	_, body := split(text)
 	exist, err := s.exist(linksOf(body))
 	if err != nil {
 		return "", err
 	}
-	md := goldmark.New(goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.Footnote, extension.TaskList),
+	opts := []goldmark.Option{goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.Footnote, extension.TaskList),
 		goldmark.WithParserOptions(parser.WithAutoHeadingID(), parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199))),
-		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{exist}, 199))))
+		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{s, exist}, 199)))}
+	for _, m := range modules {
+		if m.Markdown != nil {
+			opts = append(opts, m.Markdown(s, exist))
+		}
+	}
+	src := tables(body)
+	for _, f := range more {
+		opts = append(opts, f(body, src))
+	}
 	var b bytes.Buffer
-	err = md.Convert([]byte(tables(body)), &b, parser.WithContext(parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))))
+	err = goldmark.New(opts...).Convert([]byte(src), &b, parser.WithContext(parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))))
 	return template.HTML(b.String()), err // raw HTML in a page is dropped by goldmark
 }
 
@@ -203,13 +225,22 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 
 // ---- Pages
 
-var tpl = template.Must(template.New("").Funcs(template.FuncMap{
+var funcs = template.FuncMap{
 	"url": pageURL, "esc": url.QueryEscape,
 	"date": func(t int64) string { return time.Unix(t, 0).UTC().Format("2006-01-02 15:04") },
-}).ParseFS(static, "static/*.html"))
+}
 
 func (s *Server) html(w http.ResponseWriter, r *http.Request, name, title string, data map[string]any) {
-	data["Wiki"], data["Title"], data["User"], data["Path"] = s.name, title, s.user(r), r.URL.Path
+	u := s.user(r)
+	data["Wiki"], data["Title"], data["User"], data["Path"] = s.name, title, u, r.URL.Path
+	for _, m := range modules {
+		if m.Data != nil {
+			if err := m.Data(s, r, u, name, data); err != nil {
+				fail(w, err)
+				return
+			}
+		}
+	}
 	var b bytes.Buffer
 	if err := tpl.ExecuteTemplate(&b, name+".html", data); err != nil {
 		fail(w, err)
@@ -279,6 +310,13 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !missing {
+		for _, m := range modules {
+			if m.View != nil && m.View(s, w, r, p, rev) {
+				return
+			}
+		}
+	}
 	switch {
 	case q.Has("raw"):
 		if missing {
@@ -296,7 +334,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		if missing {
 			p.Text = "# " + p.Title + "\n\n"
 		}
-		s.html(w, r, "edit", p.Title, map[string]any{"P": p})
+		s.html(w, r, "edit", p.Title, map[string]any{"P": p, "Base": p.Rev})
 	case q.Has("history"):
 		type row struct {
 			ID, Time, Size  int64
@@ -359,7 +397,7 @@ var redirectRe = regexp.MustCompile(`\[\[([^\]|#\n]+)#?([^\]|\n]*)`)
 // linked lists pages that link to p, in order of page number, a screen at a time.
 func (s *Server) linked(p *Page, title string, after int64, limit int) (out []string, last int64, err error) {
 	rows, err := s.r.Query(`select p.id, p.title from links l join pages p on p.id=l.page
-		where l.name=(select id from names where name=?) and l.page>? order by l.page limit ?`, fold(p.Title), after, limit)
+		where l.name=(select id from names where name=?) and l.page<>? and l.page>? order by l.page limit ?`, fold(p.Title), p.ID, after, limit)
 	return scanTitles(rows, err)
 }
 
@@ -480,13 +518,24 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 	b, _ := strconv.ParseInt(base, 10, 64)
 	p, _, err := s.save(r.PathValue("title"), strings.ToValidUTF8(text, "\uFFFD"), u.Name, comment, b)
 	switch {
-	case err == ErrConflict:
+	case errors.Is(err, ErrConflict):
+		if h, ok := err.(http.Handler); ok && r.Header.Get("X-Editor") != "" {
+			h.ServeHTTP(w, r)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusConflict)
 	case err == ErrTitle || err == ErrDeleted:
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	case err != nil:
 		fail(w, err)
 	default:
+		for _, m := range modules {
+			if m.Wrote != nil {
+				if err := m.Wrote(s, r, u, p); err != nil {
+					log.Print(err)
+				}
+			}
+		}
 		w.Header().Set("ETag", fmt.Sprintf(`"%d"`, p.Rev))
 		w.Header().Set("X-Page", pageURL(p.Title))
 		if r.Method == "PUT" || r.Header.Get("X-Editor") != "" {
@@ -531,8 +580,24 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, pageURL(p.Title), http.StatusSeeOther)
 }
 
+func basicFile(s *Server, w http.ResponseWriter, r *http.Request) {
+	f := r.PathValue("file")
+	if s.files == "" || !imageRe.MatchString(f) || strings.ContainsAny(f, `/\`) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "max-age=86400")
+	http.ServeFile(w, r, filepath.Join(s.files, f))
+}
+
 func (s *Server) handler() http.Handler {
+	tpl = loadPages()
 	m := http.NewServeMux()
+	for _, x := range modules {
+		if x.Routes != nil {
+			x.Routes(s, m)
+		}
+	}
 	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/w/index", http.StatusFound) })
 	m.HandleFunc("GET /w/{title...}", s.view)
 	m.HandleFunc("POST /w/{title...}", s.write)
@@ -596,25 +661,26 @@ func (s *Server) handler() http.Handler {
 		}
 		io.WriteString(w, string(h))
 	})
-	m.HandleFunc("GET /f/{file}", func(w http.ResponseWriter, r *http.Request) {
-		f := r.PathValue("file")
-		if s.files == "" || !imageRe.MatchString(f) || strings.ContainsAny(f, `/\`) {
+	m.HandleFunc("GET /f/{file}", func(w http.ResponseWriter, r *http.Request) { sendImage(s, w, r) })
+	m.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	m.HandleFunc("GET /static/{file}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("file")
+		b, ok := asset(name)
+		if !ok {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Cache-Control", "max-age=86400")
-		http.ServeFile(w, r, filepath.Join(s.files, f))
-	})
-	m.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	fs := http.FileServerFS(static)
-	m.HandleFunc("GET /static/{file}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "max-age=3600")
-		fs.ServeHTTP(w, r)
+		if path.Ext(name) == ".woff2" {
+			w.Header().Set("Cache-Control", "max-age=31536000")
+			w.Header().Set("Content-Type", "font/woff2")
+		}
+		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
 	})
 	cross := http.NewCrossOriginProtection()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
 		cross.Handler(m).ServeHTTP(w, r)

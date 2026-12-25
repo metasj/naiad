@@ -3,6 +3,7 @@ import {EditorView, Decoration, WidgetType, keymap} from "@codemirror/view"
 import {StateField, EditorState, Prec, Annotation} from "@codemirror/state"
 import {undo, redo} from "@codemirror/commands"
 import {exists, pageOf} from "./links.js"
+import {hooks} from "./hooks.js"
 
 const DELIM=/^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/, FENCE=/^ {0,3}(```|~~~)/, BLOCK=/^ {0,3}(#{1,6}\s|>|```|~~~|[-*+]\s)/
 export const IMAGE=/^!\[\[([^\]|\n]+\.(?:jpe?g|png|gif|webp))(?:\|(\d+))?\]\]\s*$/i
@@ -26,12 +27,14 @@ const barePipe=t=>{let o="";for(let i=0;i<t.length;i++){
   if(t.startsWith("[[",i)){const z=t.indexOf("]]",i);if(z>0){o+=t.slice(i,z+2);i=z+1;continue}}
   o+=t[i]=="|"?"\\|":t[i]}return o}
 
+const other=(doc,l)=>{for(const k of hooks.kinds){const b=k.match(doc,l);if(b)return {kind:k.name,last:l.number,by:k,...b}}}
 export function find(doc){
   const out=[]; let fence=""
   for(let n=1;n<=doc.lines;n++){
     const l=doc.line(n), t=l.text, f=t.match(FENCE)
     if(f){if(!fence)fence=f[1];else if(f[1]==fence)fence="";continue}
     if(fence) continue
+    const h=other(doc,l); if(h){out.push(h);n=h.last;continue}
     const m=t.startsWith("![[")&&t.match(IMAGE)
     if(m){out.push({kind:"image",from:l.from,to:l.to,file:m[1],px:+m[2]||0});continue}
     if(!t.includes("|")||n==doc.lines||/^( {4}|\t)/.test(t)) continue
@@ -46,9 +49,10 @@ export function find(doc){
 }
 
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
-const src=f=>"/f/"+encodeURIComponent(f)
-function inline(raw,into){
-  const re=/\\([!-/:-@[-`{-~])|!\[\[([^\]|]+\.(?:jpe?g|png|gif|webp))(?:\\?\|(\d+))?\]\]|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/gi
+export const src=f=>"/f/"+encodeURIComponent(f)
+const INLINE=/\\([!-/:-@[-`{-~])|!\[\[([^\]|]+\.(?:jpe?g|png|gif|webp))(?:\\?\|(\d+))?\]\]|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/.source
+export function inline(raw,into){
+  const re=new RegExp([INLINE,...hooks.inline.map(h=>h.re)].join("|"),"gi")
   let at=0
   for(const m of raw.matchAll(re)){
     into.append(raw.slice(at,m.index)); at=m.index+m[0].length
@@ -58,6 +62,7 @@ function inline(raw,into){
     else if(m[6]) inline(m[6],into.appendChild(el("strong")))
     else if(m[7]) inline(m[7],into.appendChild(el("em")))
     else if(m[8]) into.append(el("code","",m[8]))
+    else if(m[9]==null){const i=m.findIndex((x,i)=>i>10&&x!=null);into.append(hooks.inline[i-11].draw(m[i]))}
     else inline(m[9],into.appendChild(el("span","cm-atomic-link")))
   }
   into.append(raw.slice(at))
@@ -159,13 +164,18 @@ class Table extends WidgetType{
   ignoreEvent(){return true}
 }
 
+// Draw cells and boxes again when what they show depends on another part of the page.
+export function redraw(test){for(const x of document.querySelectorAll("#cm .tbl td,#cm .tbl th"))if(test(x.dataset.raw||"")&&!(active&&active.td==x))show(x,x.dataset.raw)
+  for(const x of document.querySelectorAll("#cm .box"))x.redraw?.()}
+
 const build=(state,list)=>{const s=state.selection.main
-  return Decoration.set(list.filter(b=>b.kind=="table"||s.to<b.from||s.from>b.to||s.from<=b.from&&s.to>=b.to&&!s.empty).map(b=>Decoration.replace({block:true,
-    widget:b.kind=="table"?new Table(b,state.sliceDoc(b.from,b.to)):new Image(b)}).range(b.from,b.to)))}
+  return Decoration.set([...list.flatMap(b=>b.by?.lines?.(b)||[]),...list.filter(b=>solid(b)||s.to<b.from||s.from>b.to||s.from<=b.from&&s.to>=b.to&&!s.empty).map(b=>Decoration.replace({block:true,
+    widget:b.by?b.by.widget(b,state):b.kind=="table"?new Table(b,state.sliceDoc(b.from,b.to)):new Image(b)}).range(b.from,b.to))],true)}
+const solid=b=>b.kind=="table"||b.by?.solid // stays a picture of itself when the cursor comes near
 const field=StateField.define({
   create:s=>{const list=find(s.doc);return {list,deco:build(s,list)}},
-  update(v,tr){if(!tr.docChanged&&!tr.selection)return v
+  update(v,tr){if(!tr.docChanged&&(!tr.selection||v.list.every(solid)))return v
     const list=tr.docChanged?find(tr.state.doc):v.list
     return list.length||v.list.length?{list,deco:build(tr.state,list)}:{list,deco:v.deco}},
-  provide:f=>[EditorView.decorations.from(f,v=>v.deco),EditorView.atomicRanges.of(v=>Decoration.set(v.state.field(f).list.filter(b=>b.kind=="table").map(b=>Decoration.mark({}).range(b.from,b.to))))]})
+  provide:f=>[EditorView.decorations.from(f,v=>v.deco),EditorView.atomicRanges.of(v=>Decoration.set(v.state.field(f).list.filter(solid).map(b=>Decoration.mark({}).range(b.from,b.to))))]})
 export const blocks=()=>Prec.high(field)

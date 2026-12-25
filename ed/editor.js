@@ -6,6 +6,7 @@ import {inlinePreview, atomicEditorTheme, atomicMarkdownSyntax} from "@atomic-ed
 import "@atomic-editor/editor/styles.css"
 import "./editor.css"
 import {links} from "./links.js"
+import {hooks} from "./hooks.js"
 import {blocks, setInner, activeEditor, leave} from "./blocks.js"
 
 const $=id=>document.getElementById(id)
@@ -21,12 +22,16 @@ const text=()=>getHead()+view.state.doc.toString()
 const lang=()=>markdown({base:markdownLanguage,addKeymap:false})
 const look=[atomicEditorTheme,atomicMarkdownSyntax,EditorView.lineWrapping,EditorView.contentAttributes.of({spellcheck:"true"})]
 setInner(()=>[keymap.of([...marks(),...defaultKeymap.filter(k=>k.key!="Enter")]),lang(),look,inlinePreview(),links()])
-const visual=()=>[look,inlinePreview(),blocks()], source=()=>[look,EditorView.editorAttributes.of({class:"source"})]
+const visual=()=>[look,inlinePreview(),blocks(),hooks.visual.map(f=>f())], source=()=>[look,EditorView.editorAttributes.of({class:"source"})]
 const mode=new Compartment()
 const key="draft:"+location.pathname
 let plain=false, dirty=false, sending=false
-const changed=()=>{dirty=true;clearTimeout(changed.t);changed.t=setTimeout(()=>{if(dirty)try{localStorage.setItem(key,JSON.stringify({base:form.elements.base.value,text:text()}))}catch{}},300)}
+const changed=()=>{dirty=true;clearTimeout(changed.t);changed.t=setTimeout(()=>{if(dirty)try{localStorage.setItem(key,JSON.stringify({base:form.elements.base.value,text:text()}))}catch{}},300);for(const f of hooks.changed)f(ed)}
 
+const ed={form,key,status,text,now:()=>now(),leave,get dirty(){return dirty},
+  clean(){dirty=false;clearTimeout(changed.t);localStorage.removeItem(key)},
+  // Another text, made from the page's version base.
+  put(base,t){leave();const [h,b]=cut(t);form.elements.base.value=base;setHead(h);view.dispatch({changes:{from:0,to:view.state.doc.length,insert:b}})}}
 const [h,body]=cut(area.value); setHead(h)
 if(/^\s*# /.test(body)) document.querySelector("main>h1")?.remove() // the text brings its own title
 // Start on the first empty line, so that no heading or link opens up as Markdown.
@@ -39,7 +44,8 @@ const view=new EditorView({doc:body,selection:{anchor:blank<0?body.length:blank}
   tooltips({parent:document.body}),
   EditorView.contentAttributes.of({"aria-label":"Page text"}),
   EditorView.updateListener.of(u=>{if(u.docChanged)changed()}),
-  mode.of(visual())]})
+  hooks.always.map(f=>f()),mode.of(visual())]})
+ed.view=view
 area.hidden=true; view.focus(); meta.oninput=changed
 globalThis.naiadEditor={view,text}
 
@@ -72,6 +78,8 @@ function table(){leave();const s=view.state,l=s.doc.lineAt(s.selection.main.head
 const does={bold:()=>wrap("**")(now()),italic:()=>wrap("*")(now()),link:()=>link(now()),bullets:()=>line("- "),numbers:()=>line("1. "),quote:()=>line("> "),table,
   undo:()=>{undo(view);now().focus()},redo:()=>{redo(view);now().focus()},
   source:()=>{leave();plain=!plain;view.dispatch({effects:mode.reconfigure(plain?source():visual())});$("mode").textContent=plain?"Visual":"Markdown";$("tb").classList.toggle("plain",plain);view.focus()}}
+for(const h of hooks.buttons){const b=document.createElement("button");Object.assign(b,{type:"button",textContent:h.label,title:h.title});b.dataset.do=h.name
+  $("tb").querySelector(`[data-do=${h.after}]`).after(b);does[h.name]=()=>h.run(ed)}
 $("tb").addEventListener("mousedown",e=>{if(e.target.closest("button"))e.preventDefault()})
 $("tb").addEventListener("click",e=>{const b=e.target.closest("button[data-do]");if(b)does[b.dataset.do]()})
 $("style").onchange=e=>{line(e.target.value);e.target.value="?"}
@@ -80,16 +88,20 @@ $("style").onchange=e=>{line(e.target.value);e.target.value="?"}
 
 try{const d=JSON.parse(localStorage.getItem(key)); if(d&&d.text!=area.value){
   const b=document.createElement("button");b.type="button";b.textContent="Bring back your unsaved text"
-  b.onclick=()=>{leave();const [h,t]=cut(d.text);form.elements.base.value=d.base;setHead(h);view.dispatch({changes:{from:0,to:view.state.doc.length,insert:t}});b.remove()};status.append(b)}}catch{}
+  b.onclick=()=>{ed.put(d.base,d.text);b.remove()};status.append(b)}}catch{}
 form.addEventListener("submit",async e=>{
-  e.preventDefault(); if(sending) return; sending=true; status.textContent="Saving"
+  e.preventDefault(); if(sending) return; sending=ed.sending=true; status.textContent=hooks.words.saving
+  for(const f of hooks.before) await f(ed)
   area.value=text()
   try{const r=await fetch(form.action,{method:"POST",headers:{"X-Editor":"1"},body:new URLSearchParams(new FormData(form))})
-    if(r.ok){dirty=false;clearTimeout(changed.t);localStorage.removeItem(key);location=r.headers.get("X-Page");return}
-    status.textContent=await r.text()
+    if(r.ok){ed.clean();location=r.headers.get("X-Page");return}
+    let told=false;for(const f of hooks.refused) told||=await f(ed,r)
+    if(!told) status.textContent=await r.text()
   }catch{status.textContent="Not saved: no connection. Your text is kept in this browser."}
-  sending=false})
+  sending=ed.sending=false})
 $("preview").onclick=async()=>{
   const r=await fetch("/preview",{method:"POST",body:new URLSearchParams({text:text()})})
   const o=$("out"); o.innerHTML=await r.text(); o.scrollIntoView()}
+form.querySelector("button:not([type])").textContent=hooks.words.save
+for(const f of hooks.start) f(ed)
 addEventListener("beforeunload",e=>{if(dirty)e.preventDefault()})

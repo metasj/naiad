@@ -1,0 +1,7 @@
+.popup{position:absolute;z-index:20;width:min(430px,calc(100vw - 12px));box-sizing:border-box;padding:10px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:7px;box-shadow:0 4px 18px #0004;font:14px/1.45 system-ui,sans-serif}
+.popup textarea{height:auto;font:inherit;padding:6px}
+.popup .bar{margin:6px 0 4px}
+.popup .hits,.popup .again{display:flex;flex-direction:column;max-height:11em;overflow:auto}
+.popup .hits button,.popup .again button{text-align:left;border:0;background:none;color:var(--link);padding:5px 4px;font:inherit}
+.popup .hits button:hover,.popup .again button:hover{background:light-dark(#eceff1,#2a3136)}
+.popup>input{width:100%;box-sizing:border-box;font:inherit;padding:6px;margin:3px 0}
