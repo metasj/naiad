@@ -1,3 +1,3 @@
 {{define "undo.html"}}{{template "head" .}}<h1>Undo an edit of <a href="{{url .P.Title}}">{{.P.Title}}</a></h1>{{if .Why}}<p>{{.Why}}</p>{{else}}<p>This is what would change. Later edits stay.</p><pre>{{.Body}}</pre><form class="bar" method="post" action="/undo"><input type="hidden" name="title" value="{{.P.Title}}"><input type="hidden" name="rev" value="{{.Rev}}"><button>Undo this edit</button></form>{{end}}{{template "foot" .}}{{end}}
 {{define "undo/history"}}{{if .User}}<p class="dim" id="undoable">To undo one edit, open its version and choose "Undo this edit".</p>{{end}}{{end}}
-{{define "undo/footer"}}{{if and .User .Rev}}<div><a href="{{url .P.Title}}?undo&amp;rev={{.Rev}}">Undo this edit</a></div>{{end}}{{end}}
+{{define "undo/top"}}{{if and .User .Old}}<p class="dim"><a href="{{url .P.Title}}?undo&amp;rev={{.Rev}}">Undo this edit</a></p>{{end}}{{end}}

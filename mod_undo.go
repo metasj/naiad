@@ -58,10 +58,7 @@ func (s *Server) without(p *Page, rev int64, u *User) (now, text, comment string
 	if rev == p.Rev {
 		text = get[2]
 	} else if text, err = merge(p.Rev, get[1], now, get[2]); err != nil {
-		if errors.Is(err, ErrConflict) {
-			err = errLater
-		}
-		return "", "", "", err
+		return "", "", "", errLater
 	}
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		text += "\n" // as every saved text ends
@@ -132,13 +129,7 @@ func (s *Server) undo(w http.ResponseWriter, r *http.Request) {
 	_, text, comment, err := s.without(p, rev, u)
 	if err == nil {
 		// Saved on the version it was worked out from. If someone saves in between, both are joined.
-		var q *Page
-		if q, _, err = s.save(p.Title, text, u.Name, comment, p.Rev); err == nil {
-			for _, m := range modules {
-				if m.Wrote != nil {
-					m.Wrote(s, r, u, q)
-				}
-			}
+		if _, _, err = s.save(p.Title, text, u.Name, comment, p.Rev); err == nil {
 			http.Redirect(w, r, pageURL(p.Title), http.StatusSeeOther)
 			return
 		}
