@@ -153,3 +153,21 @@ func TestDatedHistory(t *testing.T) {
 		t.Error("its own export must add nothing", n, err)
 	}
 }
+
+// Versions saved before the module came, or by a program without it, get their ids at the start.
+func TestVersionIDs(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "w.db")
+	s, _ := open(f, 8)
+	s.w.Exec(`drop trigger revision_key_new`)
+	s.save("A", "one", "ann", "", 0)
+	if _, err := open(f, 8); err != nil {
+		t.Fatal(err)
+	}
+	defer func(m []Module) { modules = m }(modules)
+	modules = nil
+	s.save("B", "two", "ann", "", 0)
+	var n int
+	if s.r.QueryRow(`select count(distinct key) from revisions`).Scan(&n); n != 2 {
+		t.Error(n, "ids for 2 versions")
+	}
+}
