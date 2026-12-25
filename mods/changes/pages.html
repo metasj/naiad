@@ -1,0 +1,2 @@
+{{define "changes.html"}}{{template "head" .}}<h1>All edits</h1><table class="list">{{range .Rows}}<tr><td>{{date .Unix}}</td><td><a href="{{url .Title}}">{{.Title}}</a></td><td>{{.Author}}</td><td>{{.Comment}}</td></tr>{{else}}<tr><td>No edits here.</td></tr>{{end}}</table><p>{{if not .First}}<a href="/changes">Newest</a> {{end}}{{with .Older}}<a href="/changes?before={{.}}" rel="next">Older</a>{{end}}</p>{{template "foot" .}}{{end}}
+{{define "changes/recent"}}<p class="dim">The last hundred. <a href="/changes">All edits</a></p>{{end}}
