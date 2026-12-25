@@ -1,8 +1,8 @@
 # Naiad benchmark
 
-How well do wiki tools do the everyday work of a wiki, and what do they need for it? This is set 1, run on 2026-12-25. The tests that need only a screen are on [[Benchmark]], and you can score any device or program with them yourself.
+How well do wiki tools do the everyday work of a wiki, and what do they need for it? These are sets 1 and 2, last run on 2026-12-25. The tests that need only a screen are on [[Benchmark]], and you can score any device or program with them yourself.
 
-A high score on one table does not make a tool the best one. The tools differ in purpose, and set 1 leaves out most of what people use the larger ones for.
+A high score on one table does not make a tool the best one. The tools differ in purpose, and the tests leave out most of what people use the larger ones for.
 
 ## What a reader sees
 
@@ -12,6 +12,7 @@ A high score on one table does not make a tool the best one. The tools differ in
 | :--- | ---: | ---: |
 | Naiad basic 1 | 23 of 26 | 17, 21, 23 |
 | Naiad basic 2 | 24 of 26 | 17, 21 |
+| Naiad basic 3 | 26 of 26 | none |
 | Naiad live | 23 of 26 | 17, 21, 23 |
 | Naiad stage 1 | 24 of 26 | 17, 21 |
 | SilverBullet | 23 of 26 | 15, 21, 26 |
@@ -42,6 +43,7 @@ Each tool takes in a folder of pages and gives them back. Then one word is chang
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Naiad basic 1 | yes | yes | both kept | second told | 100 | 0.1 s |
 | Naiad basic 2 | yes | yes | both kept | second told | 100 | 0.1 s |
+| Naiad basic 3 | yes | yes | both kept | second told | 100 | 0.1 s |
 | Naiad live | yes | yes | both kept | second told | 100 | 0.1 s |
 | Naiad stage 1 | yes | yes | both kept | second told | 100 | 0.1 s |
 | SilverBullet | yes | yes | second told | second told | 100 | 0.7 s |
@@ -49,6 +51,39 @@ Each tool takes in a folder of pages and gives them back. Then one word is chang
 | Gollum | yes | yes | second told | second told | 100 | 16.9 s |
 | MediaWiki | yes | yes | both kept | second told | 100 | 3.9 s |
 | Folder of files + Pandoc | yes | no | second told | second told | 100 | under 0.1 s |
+
+## Patrolling (set 2)
+
+In 120 edits, 20 are bad: advertisements put in, or a paragraph taken out. Can a script find them in the tool's own list of changes? Can the tool take a bad edit out in one step, when it is the last one, and when a good edit came after it and has to stay?
+
+| Tool | Edits listed | Bad ones among them | Undone, last edit | Undone, good edit after it | Time for one |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Naiad basic 1 | 100 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 2.7 ms |
+| Naiad basic 2 | 100 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 2.9 ms |
+| Naiad basic 3 | 100 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 2.4 ms |
+| Naiad live | 100 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 2.9 ms |
+| Naiad stage 1 | 100 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 3.4 ms |
+| SilverBullet | no list | – | 10 of 10 | 0 of 10 | 122 ms |
+| An Otter Wiki | 101 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 116 ms |
+| Gollum | 120 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 72 ms |
+| MediaWiki | 120 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 74 ms |
+| Folder of files + Pandoc | no list | – | no history | – | – |
+
+## Renaming (set 2)
+
+Ten pages that others link to get a new name. "By script" means that the tool has no command for it, and the benchmark used ordinary saves.
+
+| Tool | Who does it | Old address works | Links from other pages work | Old versions kept | Time for one |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Naiad basic 1 | by script | 10 of 10 | 10 of 10 | 0 of 10 | 2.4 ms |
+| Naiad basic 2 | by script | 10 of 10 | 10 of 10 | 0 of 10 | 2.4 ms |
+| Naiad basic 3 | by script | 10 of 10 | 10 of 10 | 0 of 10 | 2 ms |
+| Naiad live | by script | 10 of 10 | 10 of 10 | 0 of 10 | 2.5 ms |
+| Naiad stage 1 | by script | 10 of 10 | 10 of 10 | 0 of 10 | 3.1 ms |
+| An Otter Wiki | the tool | 0 of 10 | 10 of 10 | 10 of 10 | 862 ms |
+| Gollum | the tool | 0 of 10 | 0 of 10 | 10 of 10 | 14 ms |
+| MediaWiki | the tool | 10 of 10 | 10 of 10 | 10 of 10 | 45 ms |
+| Folder of files + Pandoc | by script | 0 of 10 | 10 of 10 | 0 of 10 | 4.6 ms |
 
 ## How long a reader waits
 
@@ -58,6 +93,7 @@ From asking for the page to seeing its text, in the same browser. "Poor line" im
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Naiad basic 1 | 24 ms | 23 ms | 430 ms | 472 ms | 46 ms | 5 KB |
 | Naiad basic 2 | 22 ms | 17 ms | 422 ms | 441 ms | 155 ms | 5 KB |
+| Naiad basic 3 | 31 ms | 24 ms | 425 ms | 432 ms | 39 ms | 5.2 KB |
 | Naiad live | 23 ms | 15 ms | 416 ms | 431 ms | 32 ms | 10 KB |
 | Naiad stage 1 | 17 ms | 15 ms | 412 ms | 424 ms | 155 ms | 14 KB |
 | SilverBullet | 669 ms | 636 ms | 25.0 s | 3.8 s | 721 ms | 1,349 KB |
@@ -72,15 +108,16 @@ Two processors and 2 GB of memory. The middle value of the answers; the server's
 
 | Tool | Start | New page | Same page again | Search | Save | Eight readers | Memory |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Naiad basic 1 | 106 ms | 0.5 ms | 0.5 ms | 0.5 ms | 1.2 ms | 4,560 | 108 MB |
-| Naiad basic 2 | 106 ms | 0.5 ms | 0.5 ms | 0.6 ms | 1.3 ms | 4,523 | 106 MB |
-| Naiad live | 126 ms | 0.6 ms | 0.6 ms | 0.7 ms | 1.2 ms | 3,716 | 116 MB |
-| Naiad stage 1 | 97 ms | 0.7 ms | 0.6 ms | 0.6 ms | 1.5 ms | 3,408 | 117 MB |
-| SilverBullet | 214 ms | 0.6 ms | 0.3 ms | 2.1 ms | 6.4 ms | 5,779 | 16 MB |
-| An Otter Wiki | 43.8 s | 561 ms | 561 ms | 437 ms | 312 ms | 4 | 298 MB |
-| Gollum | 1.6 s | 1.4 s | 1.4 s | 438 ms | 134 ms | 1 | 291 MB |
-| MediaWiki | 2.9 s | 46 ms | 34 ms | 10 ms | 29 ms | 46 | 215 MB |
-| Folder of files + Pandoc | – | – | – | 42 ms | 0 ms | – | – |
+| Naiad basic 1 | 96 ms | 0.5 ms | 0.5 ms | 0.6 ms | 1.2 ms | 4,498 | 105 MB |
+| Naiad basic 2 | 107 ms | 0.6 ms | 0.6 ms | 0.7 ms | 1.3 ms | 4,283 | 117 MB |
+| Naiad basic 3 | 97 ms | 0.7 ms | 0.7 ms | 0.7 ms | 1.5 ms | 3,909 | 112 MB |
+| Naiad live | 97 ms | 0.7 ms | 0.6 ms | 0.7 ms | 1.3 ms | 3,669 | 107 MB |
+| Naiad stage 1 | 97 ms | 0.7 ms | 0.6 ms | 0.6 ms | 1.6 ms | 3,332 | 107 MB |
+| SilverBullet | 214 ms | 0.6 ms | 0.3 ms | 1.1 ms | 6.2 ms | 5,750 | 16 MB |
+| An Otter Wiki | 44.4 s | 566 ms | 569 ms | 436 ms | 281 ms | 4 | 305 MB |
+| Gollum | 1.7 s | 652 ms | 640 ms | 463 ms | 128 ms | 2 | 316 MB |
+| MediaWiki | 2.4 s | 38 ms | 26 ms | 7.8 ms | 27 ms | 56 | 212 MB |
+| Folder of files + Pandoc | – | – | – | 45 ms | 0 ms | – | – |
 
 ## With 10,000 pages on a very small server
 
@@ -88,14 +125,44 @@ A quarter of one processor and 128 MB of memory, about what a very cheap or old 
 
 | Tool | Start | New page | Same page again | Search | Save | Eight readers | Memory |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Naiad basic 1 | 266 ms | 0.5 ms | 0.5 ms | 0.6 ms | 1.3 ms | 434 | 51 MB |
-| Naiad basic 2 | 258 ms | 0.6 ms | 0.6 ms | 0.6 ms | 1.2 ms | 478 | 52 MB |
-| Naiad live | 255 ms | 0.7 ms | 0.6 ms | 0.6 ms | 1.3 ms | 388 | 52 MB |
-| Naiad stage 1 | 267 ms | 0.7 ms | 0.7 ms | 0.7 ms | 1.7 ms | 354 | 49 MB |
-| SilverBullet | 580 ms | 0.5 ms | 0.3 ms | 1.3 ms | 39 ms | 1,101 | 14 MB |
-| An Otter Wiki | 53.6 s | 2.5 s | 2.6 s | 1.9 s | 2.3 s | 1 | 117 MB |
-| Gollum | 6.6 s | 3.7 s | 3.6 s | stopped | stopped | stopped | stopped |
-| MediaWiki | 8.7 s | 198 ms | 152 ms | 12 ms | 102 ms | 5 | 175 MB |
+| Naiad basic 1 | 257 ms | 0.6 ms | 0.5 ms | 0.7 ms | 1.2 ms | 437 | 53 MB |
+| Naiad basic 2 | 258 ms | 0.7 ms | 0.6 ms | 0.6 ms | 1.3 ms | 441 | 51 MB |
+| Naiad basic 3 | 271 ms | 0.7 ms | 0.7 ms | 0.7 ms | 1.3 ms | 423 | 48 MB |
+| Naiad live | 257 ms | 0.7 ms | 0.7 ms | 0.6 ms | 1.3 ms | 350 | 52 MB |
+| Naiad stage 1 | 268 ms | 0.7 ms | 0.7 ms | 0.6 ms | 1.8 ms | 338 | 51 MB |
+| SilverBullet | 799 ms | 0.3 ms | 0.3 ms | 18 ms | 40 ms | 1,190 | 13 MB |
+| An Otter Wiki | 52.9 s | 2.6 s | 2.5 s | 1.9 s | 2.1 s | 1 | 115 MB |
+| Gollum | 6.1 s | 2.6 s | 2.6 s | stopped | stopped | stopped | stopped |
+| MediaWiki | 6.9 s | 189 ms | 106 ms | 9.6 ms | 98 ms | 5 | 184 MB |
+
+## With a million pages (set 2)
+
+The same kind of pages, a hundred times as many, on the same two servers. First two processors and 2 GB:
+
+| Tool | Start | New page | Same page again | Search | Save | Eight readers | Memory |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Naiad basic 3 | 90 ms | 1 ms | 0.7 ms | 0.8 ms | 1.4 ms | 2,854 | 132 MB |
+| Naiad live | 109 ms | 0.9 ms | 0.8 ms | 0.8 ms | 1.3 ms | 2,649 | 139 MB |
+| SilverBullet | 6.4 s | 0.8 ms | 0.6 ms | not ready | 6.8 ms | 4,188 | 649 MB |
+| MediaWiki | 2.4 s | 52 ms | 33 ms | 11 ms | 41 ms | 42 | 236 MB |
+| Folder of files + Pandoc | – | – | – | 4.7 s | 0.1 ms | – | – |
+
+A quarter of a processor and 128 MB:
+
+| Tool | Start | New page | Same page again | Search | Save | Eight readers | Memory |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Naiad basic 3 | 260 ms | 0.8 ms | 0.8 ms | 1 ms | 1.8 ms | stopped | stopped |
+| Naiad live | 267 ms | 0.9 ms | 0.9 ms | 0.7 ms | 1.6 ms | stopped | stopped |
+| SilverBullet | – | stopped | stopped | stopped | stopped | stopped | stopped |
+| MediaWiki | 6.4 s | 196 ms | 109 ms | 13 ms | stopped | stopped | stopped |
+
+| Tool | Taking in a million pages | Search ready after a start | Pages found, one word |
+| :--- | ---: | ---: | ---: |
+| Naiad basic 3 | 17 min | at once | 20 of 20 |
+| Naiad live | 19 min | at once | 20 of 20 |
+| SilverBullet | 1 min | not in 15 min | 10 of 20 |
+| MediaWiki | 24 min | at once | 20 of 20 |
+| Folder of files + Pandoc | 1 min | – | 4 of 4 |
 
 ## Finding and installing
 
@@ -103,20 +170,22 @@ Twenty pages of the 10,000 each hold two rare words, a few words apart. "One wor
 
 | Tool | One word | Two words | Taking in the pages | Size to install |
 | :--- | ---: | ---: | ---: | ---: |
-| Naiad basic 1 | 20/20 | 20/20 | 5.7 s | 14 MB |
-| Naiad basic 2 | 20/20 | 20/20 | 6.5 s | 13 MB |
-| Naiad live | 20/20 | 20/20 | 8.2 s | 14 MB |
-| Naiad stage 1 | 20/20 | 20/20 | 7.5 s | 15 MB |
-| SilverBullet | 20/20 | 20/20 | 0.8 s | 61 MB |
-| An Otter Wiki | 20/20 | 0/20 | 1.4 s | 131 MB |
-| Gollum | 20/20 | 20/20 | 1.4 s | 157 MB |
-| MediaWiki | 20/20 | 20/20 | 226 s | 2,116 MB |
-| Folder of files + Pandoc | 20/20 | 20/20 | 1.5 s | – |
+| Naiad basic 1 | 20/20 | 20/20 | 5.8 s | 14 MB |
+| Naiad basic 2 | 20/20 | 20/20 | 5.9 s | 13 MB |
+| Naiad basic 3 | 20/20 | 20/20 | 6.1 s | 13 MB |
+| Naiad live | 20/20 | 20/20 | 8.5 s | 14 MB |
+| Naiad stage 1 | 20/20 | 20/20 | 7.6 s | 15 MB |
+| SilverBullet | 20/20 | 20/20 | 0.3 s | 61 MB |
+| An Otter Wiki | 20/20 | 0/20 | 2 s | 131 MB |
+| Gollum | 20/20 | 20/20 | 1.5 s | 157 MB |
+| MediaWiki | 20/20 | 20/20 | 234 s | 2,116 MB |
+| Folder of files + Pandoc | 20/20 | 20/20 | 1.7 s | – |
 
 ## The tools
 
 - **Naiad basic 1** (13153e90): The first program, reading and editing only.
-- **Naiad basic 2** (c3fdd890): The same, but it keeps and shows what fuller versions write, with a smaller editor. Meant for the first sandbox.
+- **Naiad basic 2** (c3fdd890): The same, but it keeps and shows what fuller versions write, with a smaller editor.
+- **Naiad basic 3** (e3367cc9): The first sandbox. Shows ordinary Markdown pictures and right-to-left text, and limits wrong passwords.
 - **Naiad live** (99c70db5): What naiad.newpedia.net runs: also tags as categories, comments, suggestions, dated versions.
 - **Naiad stage 1** (f3e807c2): Live plus references, captions, infoboxes, authorship and drafts. Not installed.
 - **SilverBullet** (3.0.1): The browser draws the pages, so the server's time for a page is only for its text. Each new browser also copies and indexes the whole wiki, which is not timed here: 80 seconds for 6,900 pages in an earlier test.
@@ -135,13 +204,13 @@ Twenty pages of the 10,000 each hold two rare words, a few words apart. "One wor
 - MediaWiki does not read Markdown. Its pages were converted first, so its score is for the same content, not for the same text.
 - Gollum writes a link's words before the page's name, the other way round from the test pages. An Otter Wiki does too, but has a setting for it, which was used.
 - "Stopped" means that the program ended or no longer answered, in most cases because it ran out of memory.
+- Set 2, patrolling: the bad edits were made by the benchmark itself, so "found" means that the tool shows them, not that it recognizes them. Naiad's list of changes stops at the newest 100. Naiad has no undo button for one edit; a script saves the older text under the number of the bad version, and the server keeps what came later. SilverBullet joins edits into one version about once a minute, so the test waited between the good and the bad ones.
+- Set 2, renaming: SilverBullet is missing because it renames in the browser, which this test does not use.
+- Set 2, a million pages: MediaWiki's database was filled directly, because its normal import would have taken many hours. An Otter Wiki and Gollum were left out: they already need half a second or more for a page at 10,000 pages, and far more than at 300. SilverBullet answers searches while it is still building its index: after 15 minutes it found half of the pages it should.
+- Set 2, a million pages on the very small server: Naiad answers one reader well, but eight at once push it over 128 MB with its usual settings. Started with `-cache 16` instead of 64 it stays at 46 MB and sends 214 pages a second. SilverBullet runs out of memory while it starts, and MediaWiki's database when the first page is saved.
 
 ## What comes next
 
-Set 1 tests the tools' side of repairs, reviewing, finding and reading. Wiki First Exam tests how well models do such work. Candidates for set 2:
-
-- a stream of edits with some vandalism in it, to be found and undone
-- a page renamed, with every link to it still working
-- adding and captioning a picture, and editing a table, by hand in the editor
-- the same tests at 1 million pages, and on a real small computer such as a Raspberry Pi
-- a small model doing the repairs through each tool, with the cost for each accepted repair
+- editing by hand: adding and captioning a picture, changing a table
+- a real small computer such as a Raspberry Pi
+- recognizing vandalism, with a small model working through each tool, and the cost for each accepted repair
