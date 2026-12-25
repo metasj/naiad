@@ -10,6 +10,7 @@ This wiki is for trying it out. Sign in to edit; nothing here reaches the live w
 
 - [[What a page can hold]]: every kind of text, table and picture on one page. Try editing it.
 - [[Federated Wiki]] and [[Tour Bus Map]]: two ideas for joining wikis together
+- [[Naiad benchmark]]: how Naiad and other tools do at everyday wiki work. [[Benchmark]] has the test pages.
 - [[A page for you to write]]
 
 ## Two old encyclopedias to wander in

@@ -3,7 +3,7 @@ tags: [naiad]
 ---
 # Naiad v1
 
-The basic Naiad: the smallest program that reads and writes a Naiad wiki. It is kept up to date, and fuller versions build on it. This page describes release basic-2 of 25 December 2026.
+The basic Naiad: the smallest program that reads and writes a Naiad wiki. It is kept up to date, and fuller versions build on it. This page describes release basic-3 of 25 December 2026.
 
 ## What it does
 
@@ -11,8 +11,8 @@ The basic Naiad: the smallest program that reads and writes a Naiad wiki. It is 
 - Completes titles after `[[` and marks links to pages that don't exist yet
 - Keeps every version of a page, and joins edits that two people make at the same time
 - Searches all pages, lists recent changes, and shows what links to a page
-- Shows references, tables, task lists and pictures with captions
-- Has accounts, and tokens for tools and agents
+- Shows references, tables, task lists and pictures with captions, and text that runs from right to left
+- Has accounts, and tokens for tools and agents. After ten wrong passwords an address has to wait
 - Deletes softly: an admin can bring a page back
 - Imports and exports a folder of Markdown files
 
@@ -26,7 +26,7 @@ Version 1 keeps what those versions write. It shows an infobox as plain lines an
 
 All four ran on this wiki's 161,181 pages, on one machine, one request at a time. Times are what the server needs, without the network.
 
-| | v1 (basic-2) | First basic (basic-1) | Live wiki (99c70db5) | All ten modules |
+| | basic-2 | First basic (basic-1) | Live wiki (99c70db5) | All ten modules |
 | --- | ---: | ---: | ---: | ---: |
 | Open a page | 1.0 ms | 1.0 ms | 1.1 ms | 1.2 ms |
 | Open [[Scotland]], 1.3 MB | 24 ms | 27 ms | 25 ms | 34 ms |
@@ -36,7 +36,7 @@ All four ran on this wiki's 161,181 pages, on one machine, one request at a time
 | Program | 13.4 MB | 13.6 MB | 13.7 MB | 14.7 MB |
 | Lines of code | 1,600 | 1,600 | 3,300 | 5,600 |
 
-*Middle value of 200 pages, 9 searches and 100 saves. Differences of a few tenths of a millisecond, or a few MB, mean nothing.*
+*Basic-3 came later and was not timed. Middle value of 200 pages, 9 searches and 100 saves. Differences of a few tenths of a millisecond, or a few MB, mean nothing.*
 
 So the versions are about equally fast. What a fuller one costs is code to look after.
 
@@ -67,9 +67,15 @@ SilverBullet was measured for this comparison. Federated Wiki and Obsidian were 
 
 A page like [[Agriculture]] is about 5 KB to download, compressed, with its styles. Reading needs no script. The editor is 136 KB more and loads only when you edit. This server gives all sandboxes together 300 MB of memory; one version starts with about 15 MB. Exported pages open in anything that shows Markdown.
 
-A wider Naiad benchmark, with more tools, tasks and devices, is planned.
+[[Naiad benchmark]] compares Naiad with SilverBullet, An Otter Wiki, Gollum, MediaWiki and a plain folder of files, also on a very small server. [[Benchmark]] lets you score any device or program yourself. There, basic-3 shows all 26 things a reader should see. Basic-2 missed two of them.
 
 ## Changes
+
+**basic-3, 25 December 2026**
+
+- Pictures written the ordinary Markdown way, `![words](name.jpg)`, are shown
+- Arabic, Hebrew and other text that runs from right to left starts at the right
+- Ten wrong passwords from one address, and it has to wait up to 15 minutes
 
 **basic-2, 25 December 2026**
 

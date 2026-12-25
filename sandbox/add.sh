@@ -1,8 +1,8 @@
 #!/bin/sh
 # Host a version of Naiad beside the live wiki, as root on its server:
-#   sh add.sh v1 naiad-basic-2 "Basic Naiad: reads and edits Markdown pages"
+#   sh add.sh v1 naiad-basic-3 "Basic Naiad: reads and edits Markdown pages"
 # It gets its own copy of the pages in pages.txz (once loaded, they are kept for the next version),
-# with the pages in pages-NAME on top. Run it again with the same name to change the program and keep
+# with the pages in pages-all and pages-NAME on top. Run it again with the same name to change the program and keep
 # the edits made there; add "fresh" at the end to start again from the packed pages.
 # If the new version doesn't answer, everything goes back to how it was.
 #   sh add.sh account v1 NAME        makes a sign-in for v1 and prints its password
@@ -64,7 +64,7 @@ systemctl stop naiad-sandbox 2>/dev/null || true
 install -d -o naiad-sandbox -g naiad-sandbox -m 750 $NEW $NEW/files
 # A copy without "pages" came with the first sandbox file, which held the live wiki. It is replaced.
 if [ -f $V/pages ] && [ "${4:-}" != fresh ]; then
-    cp -p $V/wiki.db* $NEW/; cp -p $V/pages $NEW/
+    cp -p $V/wiki.db* $NEW/; cp -p $V/pages $NEW/; cp $V/sent $NEW/ 2>/dev/null || true
 else
     cp $BASE/pages.db $NEW/wiki.db; cp $BASE/id $NEW/pages
     chown naiad-sandbox:naiad-sandbox $NEW/wiki.db
@@ -75,9 +75,17 @@ cp -lf $LIVE/files/* $NEW/files/ 2>/dev/null || true
 install -m 755 "$PROGRAM" $NEW/naiad
 printf '%s\n' "$ABOUT" > $NEW/about.txt
 install -d -m 755 $NEW/own
+[ ! -d "$HERE/pages-all" ] || cp "$HERE"/pages-all/*.md $NEW/own/
 if [ -d "$HERE/pages-$NAME" ]; then cp "$HERE/pages-$NAME"/*.md $NEW/own/
 else printf '# Welcome to Naiad %s\n\n%s\n\n- [[What a page can hold]]\n- [[Encyclopædia Britannica]]\n- [[Encyclopédie, first edition]]\n' "$NAME" "$ABOUT" > "$NEW/own/Welcome Visitors.md"; fi
-chmod a+r $NEW/own/*
+# A page that was sent before and has not changed here since is left out, so edits made to it stay on top.
+touch $NEW/sent
+# The first file with pages kept no such list. These three came with it as they are now.
+[ -s $NEW/sent ] || [ ! -d $V ] || for f in "Federated Wiki.md" "Tour Bus Map.md" "What a page can hold.md"; do
+    [ ! -f $V/pages ] || [ "${4:-}" = fresh ] || [ ! -f "$NEW/own/$f" ] || echo "$(sha256sum < "$NEW/own/$f")$f" >> $NEW/sent
+done
+(cd $NEW/own; for f in *.md; do s=$(sha256sum < "$f")$f; if grep -qxF -- "$s" ../sent; then rm "$f"; else echo "$s" >> ../sent; fi; done)
+chmod -R a+rX $NEW/own
 (cd $NEW && as ./naiad -db wiki.db import own >/dev/null); rm -r $NEW/own
 echo Welcome_Visitors > $NEW/home.txt
 [ ! -d $V ] || mv $V $OLD

@@ -92,6 +92,7 @@ func newVersion(name, about, home, addr string) *version {
 			r.Out.URL.Scheme, r.Out.URL.Host = to.Scheme, to.Host
 			r.Out.Host = r.In.Host
 			r.Out.Header.Set("X-Forwarded-Proto", r.In.Header.Get("X-Forwarded-Proto"))
+			r.Out.Header["X-Forwarded-For"] = r.In.Header["X-Forwarded-For"] // the version counts wrong passwords by address
 			r.Out.Header.Del("Accept-Encoding")
 			// A version gets its own sign-in only, never that of the live wiki.
 			r.Out.Header.Del("Cookie")
