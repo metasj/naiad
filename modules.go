@@ -41,6 +41,7 @@ func register(m Module) { modules = append(modules, m) }
 var (
 	embedImage = basicImage  // writes ![[file.jpg|label]]
 	sendImage  = basicFile   // answers /f/NAME
+	plainBoxes = basicBoxes  // writes out :::infobox blocks as lines
 	merge      = basicMerge  // joins two edits of the same version
 	pick       = basicPick   // finds the version that ?rev= asks for
 	newest     = "r.id desc" // puts the versions r of a page in order, the current one first
