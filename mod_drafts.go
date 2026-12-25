@@ -148,7 +148,7 @@ func (s *Server) showDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("X-Robots-Tag", "noindex")
-	h, err := s.render(m.Text)
+	h, err := s.on(m.Title).render(m.Text)
 	if err != nil {
 		fail(w, err)
 		return
