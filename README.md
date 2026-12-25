@@ -8,7 +8,7 @@ One program and one SQLite file. Search, links and tags are indexed on the serve
 
 Then open http://127.0.0.1:3000. `-files` is the folder that holds the pictures. Run `./naiad` alone for all commands and settings.
 
-**In it:** reading, visual editing (text, links, tables and pictures shown in place, with a button for the Markdown), title completion after `[[`, preview, history, merging of edits made at the same time, linked pages, tags, redirect pages (`tags: redirect`), marked links to missing pages, search, recent changes, accounts, soft deletion that admins can undo, hidden versions, backup, import and export of a folder of Markdown files.
+**In it:** reading, visual editing (text, links, tables and pictures shown in place, with a button for the Markdown), title completion after `[[`, preview, history, merging of edits made at the same time, linked pages, tags, redirect pages (`tags: redirect`), marked links to missing pages, search, recent changes, accounts (ten wrong passwords from an address, then a wait), soft deletion that admins can undo, hidden versions, backup, import and export of a folder of Markdown files.
 
 **Left to fuller versions:** tags as categories, comments, infoboxes, navigation boxes, picture upload, drafts. This version keeps what they write; see `FORMAT.md`. Raw HTML in a page is dropped on purpose.
 

@@ -11,12 +11,15 @@ import (
 	"html/template"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yuin/goldmark"
@@ -24,6 +27,7 @@ import (
 	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/renderer"
+	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
 	"go.abhg.dev/goldmark/wikilink"
 	"golang.org/x/crypto/bcrypt"
@@ -56,6 +60,21 @@ func pageURL(title string) string {
 }
 
 // ---- Markdown
+
+// pictures lets the ordinary form ![words](name.jpg) show a picture of this wiki, as ![[name.jpg]] does.
+type pictures struct{}
+
+func (pictures) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
+	ast.Walk(doc, func(n ast.Node, enter bool) (ast.WalkStatus, error) {
+		if i, ok := n.(*ast.Image); ok && enter {
+			d := string(i.Destination)
+			if u, err := url.Parse(d); err == nil && u.Scheme == "" && u.Host == "" && !strings.HasPrefix(d, "/") && imageRe.MatchString(u.Path) {
+				i.Destination = []byte("/f/" + url.PathEscape(path.Base(u.Path)))
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+}
 
 type linkRenderer struct{ exist map[string]bool }
 
@@ -161,7 +180,7 @@ func (s *Server) render(text string) (template.HTML, error) {
 		return "", err
 	}
 	md := goldmark.New(goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.Footnote, extension.TaskList),
-		goldmark.WithParserOptions(parser.WithAutoHeadingID(), parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199))),
+		goldmark.WithParserOptions(parser.WithAutoHeadingID(), parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199)), parser.WithASTTransformers(util.Prioritized(pictures{}, 500))),
 		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{exist}, 199))))
 	var b bytes.Buffer
 	err = md.Convert([]byte(tables(boxes(body))), &b, parser.WithContext(parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))))
@@ -203,17 +222,61 @@ func (s *Server) newSession(user string, d time.Duration) (string, error) {
 
 var noHash, _ = bcrypt.GenerateFromPassword([]byte("x"), 10)
 
+// wrong counts wrong passwords by address. After ten, the address waits a quarter of an hour.
+var wrong = struct {
+	sync.Mutex
+	n     map[string]int
+	since time.Time
+}{n: map[string]int{}}
+
+const mayTry = 10
+
+func tries(from string, add int) int {
+	wrong.Lock()
+	defer wrong.Unlock()
+	if time.Since(wrong.since) > 15*time.Minute || len(wrong.n) > 100000 {
+		wrong.n, wrong.since = map[string]int{}, time.Now()
+	}
+	if wrong.n[from] += add; wrong.n[from] <= 0 {
+		delete(wrong.n, from)
+	}
+	return wrong.n[from]
+}
+
+// from is the address a request comes from. Only a server in front on this machine is believed about it.
+func from(r *http.Request) string {
+	h, _, _ := net.SplitHostPort(r.RemoteAddr)
+	ip := net.ParseIP(h)
+	if f := r.Header.Get("X-Forwarded-For"); ip.IsLoopback() && f != "" {
+		if p := net.ParseIP(strings.TrimSpace(f[strings.LastIndex(f, ",")+1:])); p != nil {
+			ip = p
+		}
+	}
+	if ip.To4() == nil && ip != nil {
+		ip = ip.Mask(net.CIDRMask(64, 128)) // one home has all of these
+	}
+	return ip.String()
+}
+
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	next := r.FormValue("next")
 	if !strings.HasPrefix(next, "/w/") {
 		next = "/"
 	}
+	bad := ""
 	if r.Method == "POST" {
+		// Counted before the check, so that many at once do not get past it.
+		if f := from(r); tries(f, 1) > mayTry {
+			w.WriteHeader(http.StatusTooManyRequests)
+			s.html(w, r, "login", "Sign in", map[string]any{"Next": next, "Bad": "Too many wrong passwords from your address. Try again in 15 minutes."})
+			return
+		}
 		var h, name string
 		if s.r.QueryRow(`select hash, name from users where name=?`, r.PostFormValue("name")).Scan(&h, &name) != nil {
 			h = string(noHash)
 		}
 		if bcrypt.CompareHashAndPassword([]byte(h), []byte(r.PostFormValue("password"))) == nil && name != "" {
+			tries(from(r), -1)
 			t, err := s.newSession(name, 60*24*time.Hour)
 			if err != nil {
 				fail(w, err)
@@ -225,8 +288,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.WriteHeader(http.StatusForbidden)
+		bad = "That name and password do not match."
 	}
-	s.html(w, r, "login", "Sign in", map[string]any{"Next": next, "Bad": r.Method == "POST"})
+	s.html(w, r, "login", "Sign in", map[string]any{"Next": next, "Bad": bad})
 }
 
 // ---- Pages
