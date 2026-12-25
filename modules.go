@@ -28,6 +28,8 @@ type Module struct {
 	Renamed  func(tx *sql.Tx, p *Page, old string) error                                      // p has a new title; old is the one before
 	Wrote    func(s *Server, r *http.Request, u *User, p *Page) error                         // someone saved p from the editor or a tool
 	View     func(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev int64) bool // answers /w/TITLE?something itself
+	Missing  func(s *Server, w http.ResponseWriter, r *http.Request, title string) bool       // answers /w/TITLE when there is no such page
+	Suggest  func(s *Store, start string) ([]string, error)                                   // more titles for the search box and for links
 	Data     func(s *Server, r *http.Request, u *User, page string, d map[string]any) error   // adds to what a template gets
 	Routes   func(s *Server, m *http.ServeMux)
 	Usage    string                                          // its lines in the list of commands
@@ -47,7 +49,12 @@ var (
 	pick       = basicPick   // finds the version that ?rev= asks for
 	newest     = "r.id desc" // puts the versions r of a page in order, the current one first
 	signed     = basicSigned // says who wrote a version
+	leads      = basicLeads  // finds the links of s.page that lead to another title than they say, and may mark more in exist
 )
+
+func basicLeads(s *Server, names []string, exist map[string]bool) (map[string]string, error) {
+	return nil, nil
+}
 
 //go:generate sh build.sh
 
