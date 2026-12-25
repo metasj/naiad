@@ -1,0 +1,21 @@
+.box{cursor:pointer}
+.box.infobox{float:none;width:min(400px,100%);margin:0;box-sizing:border-box}
+.box.navbox{margin:0}
+#cm .box:hover{border-color:var(--link)}
+.box>.dim{padding:8px}
+.box caption{padding:8px}
+.box .cm-atomic-wiki-link{color:var(--link)}
+.box img{max-width:100%;max-height:260px}
+.popup.form{width:min(560px,calc(100vw - 12px))}
+.form .rows{display:flex;flex-direction:column;gap:4px;margin:6px 0}
+.form .row{display:flex;gap:4px;align-items:flex-start}
+.form .row>input,.form .row>span{width:8.6em;flex:none;box-sizing:border-box}
+.form .row>span{padding:5px 0}
+.form .val{flex:1;min-width:0}
+.form .row textarea,.form .row>input,.like input{font:inherit;padding:4px 6px;margin:0;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--fg);resize:none;overflow:hidden;display:block}
+.form .row button:not(.hits *){min-width:28px;min-height:30px;padding:0 6px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--dim)}
+.form .section input,.form .section textarea{font-weight:600}
+.like{position:relative}
+.like input{width:15em}
+.like .hits{position:absolute;left:0;top:100%;z-index:2;background:var(--bg);border:1px solid var(--line);min-width:100%}
+.like .hits:empty{display:none}
