@@ -73,7 +73,7 @@ A page like [[Agriculture]] is about 5 KB to download, compressed, with its styl
 
 **basic-4, 25 December 2026**
 
-- Eight readers at once need 55 MB of memory instead of 163 MB, at the same speed, so v1 runs on machines with 128 MB without special settings
+- Eight readers at once need 55 MB of memory instead of 163 MB (161,184 pages), at the same speed
 
 **basic-3, 25 December 2026**
 
