@@ -610,6 +610,10 @@ func (s *Server) find_(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, pageURL(p.Title), http.StatusFound)
 			return
 		}
+		if have, _ := s.exist([]string{fold(q)}); have[fold(q)] {
+			http.Redirect(w, r, pageURL(cleanTitle(q)), http.StatusFound)
+			return
+		}
 	}
 	start := time.Now()
 	hits, n, err := s.search(q, 20)
