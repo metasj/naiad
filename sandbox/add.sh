@@ -18,7 +18,7 @@ if [ ! -f $V/wiki.db ] || [ "${4:-}" = fresh ]; then
     systemctl stop naiad-sandbox 2>/dev/null || true
     rm -f $V/wiki.db $V/wiki.db-wal $V/wiki.db-shm
     install -o naiad-sandbox -g naiad-sandbox -m 640 "$COPY" $V/wiki.db; rm -f "$COPY"
-    # Pictures: links to the same files, so they take no space. Nothing in the sandbox can write to them.
+    # Pictures: links to the same files, so they take no space. The group naiad lets it read them, not write.
     cp -lf "$LIVE"/files/* $V/files/ 2>/dev/null || true
 fi
 systemctl stop naiad-sandbox 2>/dev/null || true
@@ -30,6 +30,7 @@ cat > /etc/systemd/system/naiad-sandbox.service <<'U'
 After=network.target
 [Service]
 User=naiad-sandbox
+SupplementaryGroups=naiad
 ExecStart=/usr/local/bin/naiad-sandbox
 Restart=always
 MemoryMax=300M
