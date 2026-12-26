@@ -487,6 +487,14 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if u != nil && rev == p.Rev && !q.Has("rev") && !q.Has("history") && !q.Has("brief") {
+		for _, m := range modules {
+			if m.Own != nil && m.Own(s, r, u, p) {
+				missing, rev = false, p.Rev
+				break
+			}
+		}
+	}
 	switch {
 	case q.Has("raw"):
 		if missing {
@@ -725,7 +733,21 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 		form = r.Form
 	}
 	b, _ := strconv.ParseInt(base, 10, 64)
-	p, _, err := s.save(r.PathValue("title"), strings.ToValidUTF8(text, "\uFFFD"), u.Name, comment, b, form)
+	text = strings.ToValidUTF8(text, "\uFFFD")
+	var p *Page
+	var err error
+	for _, m := range modules {
+		if m.Take == nil {
+			continue
+		}
+		if kept, e := m.Take(s, u, r.PathValue("title"), text, comment, b); kept || e != nil {
+			p, err = &Page{Title: cleanTitle(r.PathValue("title")), Rev: b}, e
+			break
+		}
+	}
+	if p == nil {
+		p, _, err = s.save(r.PathValue("title"), text, u.Name, comment, b, form)
+	}
 	switch {
 	case errors.Is(err, ErrConflict):
 		if h, ok := err.(http.Handler); ok && r.Header.Get("X-Editor") != "" {
