@@ -1,11 +1,22 @@
 #!/bin/sh
 # Build Naiad: sh build.sh            with every module in mods/
-#              sh build.sh refs who   only with these; "none" for the basic version
+#              sh build.sh spring     a flavor by name: light, spring or stream (from the branch "all")
+#              sh build.sh refs who   only with these; "none" is the same as light
+#              sh build.sh stream join   a flavor and more modules
 set -eu
 cd "$(dirname "$0")"
 all=$(cd mods && ls -d */ 2>/dev/null | tr -d / || true)
-want=${*:-$all}
-[ "$want" = none ] && want=
+spring="refs images undo rename changes"
+stream="$spring history subwikis tags notes batch reports"
+want=
+for m in ${*:-$all}; do
+    case $m in
+    light | none) ;;
+    spring) want="$want $spring" ;;
+    stream) want="$want $stream" ;;
+    *) want="$want $m" ;;
+    esac
+done
 for m in $want; do [ -d "mods/$m" ] || { echo "There is no module $m."; exit 1; }; done
 for m in $want; do [ ! -f "mods/$m/needs" ] || want="$want $(cat "mods/$m/needs")"; done
 want=$(echo $want | tr " " "\n" | sort -u)
