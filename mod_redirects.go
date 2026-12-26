@@ -27,12 +27,13 @@ import (
 // beside the name itself, where a redirect page takes a page, a version and a search entry.
 //
 // target is a name, not a page, so one row leads to the topic in every subwiki, and to pages that
-// come later. A page always wins over a row with its title. Rows lead straight to a page, never to
+// come later. broader is 1 where the target treats more than the title says, in a section or as a whole:
+// "Cask staves" to "Cask". Otherwise the two are names of one thing. A page always wins over a row with its title. Rows lead straight to a page, never to
 // another row; follow goes on for a few steps in case a page was deleted meanwhile.
 
 const redirectSchema = `
 create table if not exists redirects(name integer primary key, target integer not null, section text not null default '',
-  title text not null default '', file integer not null);
+  title text not null default '', broader integer not null default 0, file integer not null);
 create index if not exists redirects_target on redirects(target);
 create table if not exists redirect_files(id integer primary key autoincrement, name text not null, time integer not null);`
 
@@ -49,9 +50,10 @@ func init() {
 			if to == "" || fold(to) == fold(title) {
 				return nil
 			}
-			return repoint(tx, fold(title), fold(to), section)
+			return repoint(tx, fold(title), fold(to), section, section != "")
 		},
-		Usage: `  redirects load FILE ...   take in lists of "title TAB target TAB section"; loading a file again replaces what it brought
+		Usage: `  redirects load FILE ...   take in lists of "title TAB target TAB section TAB broader"; the last two may be left out
+                            loading a file again replaces what it brought
   redirects drop NAME       take out what the file NAME brought
   redirects export          write all redirects in the same form
   redirects                 count them by file
@@ -59,7 +61,10 @@ func init() {
 		Commands: map[string]func(*Server, []string) error{"redirects": redirectCommand}})
 }
 
-type redirect struct{ To, Title, Section string } // the name it leads to, that page's title ("" for a topic) and a heading
+type redirect struct {
+	To, Title, Section string // the name it leads to, that page's title ("" for a topic) and a heading
+	Broader            bool
+}
 
 // redirects finds those of the names that lead to something with a page, and that have no page themselves.
 func (s *Store) redirects(names []string) (map[string]redirect, error) {
@@ -109,7 +114,7 @@ func (s *Store) redirectRows(names []string) (map[string]redirect, error) {
 		n := min(len(names), 512)
 		in, args := listed(names[:n])
 		names = names[n:]
-		rows, err := s.r.Query(`select n.name, t.name, r.section, coalesce((select title from pages p where p.name=r.target and p.deleted=0 limit 1),'')
+		rows, err := s.r.Query(`select n.name, t.name, r.section, r.broader, coalesce((select title from pages p where p.name=r.target and p.deleted=0 limit 1),'')
 			from names n join redirects r on r.name=n.id join names t on t.id=r.target where n.name in (`+in+`)`, args...)
 		if err != nil {
 			return nil, err
@@ -117,7 +122,7 @@ func (s *Store) redirectRows(names []string) (map[string]redirect, error) {
 		for rows.Next() {
 			var n string
 			var r redirect
-			if err = rows.Scan(&n, &r.To, &r.Section, &r.Title); err != nil {
+			if err = rows.Scan(&n, &r.To, &r.Section, &r.Broader, &r.Title); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -254,18 +259,21 @@ func redirectData(s *Server, _ *http.Request, _ *User, _ string, d map[string]an
 			names = append(names, bare)
 		}
 	}
-	type row struct{ Title, Section string }
+	type row struct {
+		Title, Section string
+		Broader        bool
+	}
 	var l []row
 	for _, n := range names {
-		rows, err := s.r.Query(`select n.name, r.title, r.section from redirects r join names n on n.id=r.name
-			where r.target=(select id from names where name=?) and not exists(select 1 from pages p where p.name=r.name and p.deleted=0) limit ?`, n, mostNames+1)
+		rows, err := s.r.Query(`select n.name, r.title, r.section, r.broader from redirects r join names n on n.id=r.name
+			where r.target=(select id from names where name=?) and not exists(select 1 from pages p where p.name=r.name and p.deleted=0) order by r.broader limit ?`, n, mostNames+1)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			var n, t string
 			var x row
-			rows.Scan(&n, &t, &x.Section)
+			rows.Scan(&n, &t, &x.Section, &x.Broader)
 			x.Title = shownTitle(n, t)
 			l = append(l, x)
 		}
@@ -273,14 +281,24 @@ func redirectData(s *Server, _ *http.Request, _ *User, _ string, d map[string]an
 			return err
 		}
 	}
-	slices.SortFunc(l, func(a, b row) int { return strings.Compare(a.Title, b.Title) })
+	slices.SortFunc(l, func(a, b row) int {
+		if a.Broader != b.Broader {
+			return map[bool]int{false: -1, true: 1}[a.Broader]
+		}
+		return strings.Compare(a.Title, b.Title)
+	})
 	d["MoreNames"] = len(l) > mostNames
-	d["Names"] = l[:min(len(l), mostNames)]
+	l = l[:min(len(l), mostNames)]
+	broader := slices.IndexFunc(l, func(x row) bool { return x.Broader })
+	if broader < 0 {
+		broader = len(l)
+	}
+	d["Names"], d["Parts"] = l[:broader], l[broader:]
 	return nil
 }
 
 // repoint moves what leads to one name on to another, so that no row leads to a redirect.
-func repoint(tx *sql.Tx, from, to, section string) error {
+func repoint(tx *sql.Tx, from, to, section string, broader bool) error {
 	var a int64
 	if err := tx.QueryRow(`select n.id from names n where name=? and exists(select 1 from redirects where target=n.id)`, from).Scan(&a); err == sql.ErrNoRows {
 		return nil
@@ -294,7 +312,7 @@ func repoint(tx *sql.Tx, from, to, section string) error {
 	if _, err = tx.Exec(`delete from redirects where name=? and target=?`, b, a); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`update redirects set target=?, section=case when section='' then ? else section end where target=?`, b, section, a)
+	_, err = tx.Exec(`update redirects set target=?, section=case when section='' then ? else section end, broader=max(broader,?) where target=?`, b, section, broader, a)
 	return err
 }
 
@@ -389,7 +407,7 @@ const redirectStep = 20000 // rows changed at once
 
 func (s *Store) exportRedirects(w io.Writer) error {
 	b := bufio.NewWriter(w)
-	rows, err := s.r.Query(`select n.name, r.title, coalesce((select title from pages p where p.name=r.target limit 1),t.name), r.section
+	rows, err := s.r.Query(`select n.name, r.title, coalesce((select title from pages p where p.name=r.target limit 1),t.name), r.section, r.broader
 		from redirects r join names n on n.id=r.name join names t on t.id=r.target`)
 	if err != nil {
 		return err
@@ -397,12 +415,16 @@ func (s *Store) exportRedirects(w io.Writer) error {
 	defer rows.Close()
 	for rows.Next() {
 		var n, t, to, section string
-		if err = rows.Scan(&n, &t, &to, &section); err != nil {
+		var broader bool
+		if err = rows.Scan(&n, &t, &to, &section, &broader); err != nil {
 			return err
 		}
 		fmt.Fprint(b, shownTitle(n, t), "\t", to)
-		if section != "" {
+		if broader || section != "" {
 			fmt.Fprint(b, "\t", section)
+		}
+		if broader && section == "" { // a section says it already
+			fmt.Fprint(b, "\tbroader")
 		}
 		fmt.Fprintln(b)
 	}
@@ -485,8 +507,8 @@ func (s *Store) loadRedirects(path string, say io.Writer) error {
 		defer tx.Rollback()
 		get, _ := tx.Prepare(`select id from names where name=?`)
 		add, _ := tx.Prepare(`insert into names(name) values(?)`)
-		put, err := tx.Prepare(`insert into redirects(name,target,section,title,file) values(?,?,?,?,?) on conflict(name) do update
-			set target=excluded.target, section=excluded.section, title=excluded.title, file=excluded.file where file in ` + inFiles(old))
+		put, err := tx.Prepare(`insert into redirects(name,target,section,title,broader,file) values(?,?,?,?,?,?) on conflict(name) do update
+			set target=excluded.target, section=excluded.section, title=excluded.title, broader=excluded.broader, file=excluded.file where file in ` + inFiles(old))
 		if err != nil {
 			return err
 		}
@@ -507,9 +529,13 @@ func (s *Store) loadRedirects(path string, say io.Writer) error {
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
-			part := append(strings.Split(line, "\t"), "", "")
+			part := append(strings.Split(line, "\t"), "", "", "")
 			title, to, section := cleanTitle(part[0]), cleanTitle(part[1]), cleanTitle(strings.TrimLeft(part[2], "# "))
+			kind := strings.ToLower(strings.TrimSpace(part[3]))
 			switch {
+			case kind != "" && kind != "broader":
+				refuse("the fourth part can only be \"broader\"", title, to, section)
+				continue
 			case !validTitle(title) || !validTitle(to) || !utf8.ValidString(line):
 				refuse("not a usable title", title, to, section)
 				continue
@@ -525,7 +551,7 @@ func (s *Store) loadRedirects(path string, say io.Writer) error {
 			if err != nil {
 				return err
 			}
-			r, err := put.Exec(a, b, section, keptTitle(title), id)
+			r, err := put.Exec(a, b, section, keptTitle(title), kind != "" || section != "", id)
 			if err != nil {
 				return err
 			}
@@ -581,11 +607,12 @@ func (s *Store) checkRedirects(file int64, refuse func(why, title, to, section s
 		id              int64
 		name, title, to string
 		section         string
+		broader         bool
 	}
 	headings := map[string]map[string]string{}
 	seen := 0
 	for last := int64(0); ; {
-		rows, err := s.r.Query(`select r.name, n.name, r.title, t.name, r.section from redirects r join names n on n.id=r.name join names t on t.id=r.target
+		rows, err := s.r.Query(`select r.name, n.name, r.title, t.name, r.section, r.broader from redirects r join names n on n.id=r.name join names t on t.id=r.target
 			where r.name>? and r.file=? order by r.name limit 2000`, last, file)
 		if err != nil {
 			return kept, err
@@ -594,7 +621,7 @@ func (s *Store) checkRedirects(file int64, refuse func(why, title, to, section s
 		var ask []string
 		for rows.Next() {
 			var x row
-			if err = rows.Scan(&x.id, &x.name, &x.title, &x.to, &x.section); err != nil {
+			if err = rows.Scan(&x.id, &x.name, &x.title, &x.to, &x.section, &x.broader); err != nil {
 				rows.Close()
 				return kept, err
 			}
@@ -618,11 +645,11 @@ func (s *Store) checkRedirects(file int64, refuse func(why, title, to, section s
 		}
 		defer tx.Rollback()
 		for _, x := range l {
-			to, section, why := x.to, x.section, ""
+			to, section, broader, why := x.to, x.section, x.broader, ""
 			if real[x.name] {
 				why = "a page has this title"
 			} else if !real[to] || stubs[to] {
-				to, section, why = s.endOf(x.name, to, section)
+				to, section, broader, why = s.endOf(x.name, to, section, broader)
 			}
 			if why != "" {
 				refuse(why, shownTitle(x.name, x.title), x.to, x.section)
@@ -646,16 +673,16 @@ func (s *Store) checkRedirects(file int64, refuse func(why, title, to, section s
 					refuse(noHeading, shownTitle(x.name, x.title), x.to, x.section)
 				}
 			}
-			if to != x.to || section != x.section {
+			if to != x.to || section != x.section || broader != x.broader {
 				b, err := nameID(tx, to)
 				if err != nil {
 					return kept, err
 				}
-				if _, err = tx.Exec(`update redirects set target=?, section=? where name=?`, b, section, x.id); err != nil {
+				if _, err = tx.Exec(`update redirects set target=?, section=?, broader=? where name=?`, b, section, broader, x.id); err != nil {
 					return kept, err
 				}
 			}
-			if err = repoint(tx, x.name, to, section); err != nil { // rows from when this title had a page
+			if err = repoint(tx, x.name, to, section, broader); err != nil { // rows from when this title had a page
 				return kept, err
 			}
 			kept++
@@ -693,37 +720,38 @@ func (s *Store) stubs(names []string) (map[string]bool, error) {
 }
 
 // endOf goes on from a title that is itself a redirect, in the list or as a page, to the one with the article.
-func (s *Store) endOf(from, to, section string) (string, string, string) {
+func (s *Store) endOf(from, to, section string, broader bool) (string, string, bool, string) {
 	const nowhere = "the target has no page"
 	for range redirectSteps {
 		if to == from {
-			return to, section, "leads in a circle"
+			return to, section, broader, "leads in a circle"
 		}
-		next, part := "", ""
+		next, part, wide := "", "", false
 		if real, err := s.exist([]string{to}, "redirects"); err != nil {
-			return to, section, err.Error()
+			return to, section, broader, err.Error()
 		} else if real[to] {
 			p, err := s.load(to)
 			if err != nil || p.Deleted { // a topic of the subwikis
-				return to, section, ""
+				return to, section, broader, ""
 			}
 			if next, part = redirectOf(p.Text); next == "" || fold(next) == to {
-				return to, section, ""
+				return to, section, broader, ""
 			}
 		} else {
 			l, err := s.redirectRows([]string{to})
 			if err != nil {
-				return to, section, err.Error()
+				return to, section, broader, err.Error()
 			}
-			if next, part = l[to].To, l[to].Section; next == "" {
-				return to, section, nowhere
+			if next, part, wide = l[to].To, l[to].Section, l[to].Broader; next == "" {
+				return to, section, broader, nowhere
 			}
 		}
+		broader = broader || wide || part != ""
 		if to = fold(next); section == "" {
 			section = part
 		}
 	}
-	return to, section, "leads through too many redirects"
+	return to, section, broader, "leads through too many redirects"
 }
 
 var headingLine = regexp.MustCompile(`(?m)^ {0,3}#{1,6}[ \t]+(.+?)[ \t#]*$`)

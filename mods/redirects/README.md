@@ -6,8 +6,9 @@ An authority file: a list of titles that lead to the title that has the article,
 
     Blue bell	Bluebell
     Tillage	Britannica/Agriculture	Of tillage
+    Cask staves	Cask		broader
 
-The third part, a heading of the target page, may be left out. With the module `subwikis`, a target without the name of a subwiki is the topic: each reader gets the page of the subwiki they are in. A file ending in `.gz` works too.
+The third part is a heading of the target page. The fourth is the word `broader`, for a target that treats more than the title says; a line with a heading counts as broader too. Without them the two are names of one thing. Readers get to the target either way. The foot of the page lists names under "Also found under" and the broader kind under "Also covers", and other modules can tell them apart by the column `broader`. With the module `subwikis`, a target without the name of a subwiki is the topic: each reader gets the page of the subwiki they are in. A file ending in `.gz` works too.
 
     naiad redirects load plurals.tsv    # loading it again replaces what it brought
     naiad redirects drop plurals.tsv    # takes that out
