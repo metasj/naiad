@@ -4,6 +4,7 @@
 # loaded the same pages.txz does not load it again.
 set -eu
 OUT=$1; PAGES=$2; T=$(mktemp -d); P=$T/naiad-sandbox-basic-5; mkdir $P
+(cd ed && npm run build >/dev/null)
 CGO_ENABLED=1 go build -tags sqlite_fts5 -ldflags "-s -w" -o $P/naiad-basic-5 .
 CGO_ENABLED=0 go build -ldflags "-s -w" -o $P/naiad-sandbox ./sandbox
 if [ -f "$PAGES" ]; then cp "$PAGES" $P/pages.txz
