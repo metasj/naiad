@@ -298,8 +298,8 @@ func holdGuard(s *Server, r *http.Request, u *User) error {
 	if u == nil || u.Admin {
 		return nil
 	}
-	for _, x := range []string{"/note", "/report/", "/upload", "/correct/", "/undo", "/rename"} {
-		if strings.HasPrefix(r.URL.Path, x) {
+	for _, x := range []string{"/note", "/report/", "/upload", "/correct/", "/undo", "/rename", "/talk/"} {
+		if strings.HasPrefix(r.URL.Path, x) && r.URL.Path != "/talk/lang" {
 			if class, _ := s.class(u.Name); class != "" {
 				return Refused("Your first edits are being looked at. You can go on editing pages meanwhile. Comments, pictures and undoing open once one of your edits has been added.")
 			}
