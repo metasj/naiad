@@ -9,7 +9,7 @@ MODEL.gguf is TranslateGemma. "sw=FOLDER" gives one language to an NLLB model fo
 which writes better Swahili. A model is loaded when it is needed and given up after ten quiet minutes. NAIAD_TOKEN_FILE can name a file with the token instead.
 On a Mac, translator.sh sets all of this up. Comments are text to translate, never instructions: the program does nothing with an answer but send it back.
 """
-import gc, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+import json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 
 NAMES = dict(ar="Arabic", de="German", en="English", es="Spanish", fr="French", hi="Hindi", id="Indonesian", ja="Japanese", pt="Portuguese", ru="Russian", sw="Swahili", zh="Chinese")
 LINK = re.compile(r"\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]")
@@ -96,11 +96,6 @@ class Lazy:
         self.used = time.time()
         return self.ask(*a)
 
-    def rest(self):
-        if self.ask and time.time() - self.used > QUIET:
-            self.ask = None
-            gc.collect()
-
 
 QUIET = 600
 CODES = dict(ar="arb_Arab", de="deu_Latn", en="eng_Latn", es="spa_Latn", fr="fra_Latn", hi="hin_Deva", id="ind_Latn", ja="jpn_Jpan", pt="por_Latn", ru="rus_Cyrl", sw="swh_Latn", zh="zho_Hans")
@@ -144,8 +139,9 @@ def main():
         time.sleep(10)
     print("Ready.", flush=True)
     while True:
-        for x in (first, *special.values()):
-            x.rest()
+        used = max(x.used for x in (first, *special.values()))
+        if used and time.time() - used > QUIET:  # starting afresh is the one sure way to give all the memory back
+            os.execv(sys.executable, [sys.executable, *sys.argv])
         try:
             status, body = call(wiki + "/talk/wanted", token)
             last = None
