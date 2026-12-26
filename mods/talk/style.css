@@ -1,0 +1,1 @@
+.said details{display:inline-block;vertical-align:top}.said details[open]{display:block}.said summary{cursor:pointer}.said p{margin:.4em 0}#better{height:auto}#talk select{font:inherit;padding:3px}[dir=rtl] .note{border-left:0;border-right:3px solid var(--line);padding:4px 12px 4px 0}[dir=rtl] .note:target{border-color:var(--link)}
