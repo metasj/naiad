@@ -13,10 +13,10 @@ FREE=$(df -Pk /srv/naiad | awk 'NR==2 {print $4}')
 gzip -t "$FROM/history.jsonl.gz"
 sh "$HERE/deploy/update.sh" "$ADDRESS"
 cd /srv/naiad
-KEEP=/srv/naiad/backup/before-articles-$(date +%Y%m%d-%H%M%S).db
+. "$HERE/deploy/keep.sh"
 wiki() { runuser -u naiad -- /usr/local/bin/naiad -db "$DB" "$@"; }
 systemctl stop naiad
-wiki backup "$KEEP" || { systemctl start naiad; echo "No backup could be made, so no articles were loaded."; exit 1; }
+keep before-articles || { systemctl start naiad; echo "No backup could be made, so no articles were loaded."; exit 1; }
 for f in "$FROM"/files/*; do
     n=/srv/naiad/files/${f##*/}
     [ -e "$n" ] || install -o naiad -g naiad -m 644 "$f" "$n"
@@ -24,10 +24,9 @@ done
 echo "Loading the articles. This takes a few minutes, and the wiki is off meanwhile."
 if gzip -dc "$FROM/history.jsonl.gz" | wiki import-history /dev/stdin; then
     systemctl start naiad
-    echo "Done. The wiki as it was before the articles is in $KEEP"
+    echo "Done. The wiki as it was before the articles is in the backup $KEEP"
 else
-    rm -f "$DB-wal" "$DB-shm"
-    install -o naiad -g naiad -m 644 "$KEEP" "$DB"
+    putback
     systemctl start naiad
     echo "Loading failed. The wiki is back as it was before the articles."
     exit 1
