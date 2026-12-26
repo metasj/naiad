@@ -32,6 +32,9 @@ var languageNames = map[string]string{"ar": "العربية", "de": "Deutsch", "
 var workNote = regexp.MustCompile(`^(.* )\(([^,()]+), (.*\))$`)
 var englishLine = regexp.MustCompile(`(?m)^[-* \t]*English:(.*)$`)
 
+// A link to a section, as in [[Mortar#Slaking]], leads to a page that treats more than this one.
+var sectionLink = regexp.MustCompile(`\[\[[^\]|#\n]+#[^\]\n]*\]\]`)
+
 // languageOf gives the language of a title without its subwiki, and the rest of the title.
 func languageOf(bare string) (code, rest string) {
 	if a, b, ok := strings.Cut(bare, "/"); ok && b != "" && languageNames[a] != "" {
@@ -44,7 +47,7 @@ func languageOf(bare string) (code, rest string) {
 func subjects(all []Subwiki, bare, text string) (l []string) {
 	if code, _ := languageOf(bare); code != "en" {
 		for _, m := range englishLine.FindAllStringSubmatch(text, -1) {
-			l = append(l, linksOf(m[1])...)
+			l = append(l, linksOf(sectionLink.ReplaceAllString(m[1], ""))...)
 		}
 	} else if slices.Contains(tagsOf(text), "redirect") {
 		_, body := split(text)

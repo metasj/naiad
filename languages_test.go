@@ -27,6 +27,7 @@ func TestLanguages(t *testing.T) {
 	put("Encyclopédie/fr/Nasse", "# Nasse\n\nEnglish: [[Fish trap]] (pêche)\n")
 	put("Brockhaus/de/Musik", "# Musik\n\n- English: [[Britannica/music]]\n")
 	put("Brockhaus/de/Uhr", "# Uhr\n\nEnglish: [[Clock]]\n")
+	put("Encyclopédie/fr/Aiguille", "# Aiguille\n\nEnglish: [[Clock#Hands]]\n")
 	check := func(when string) {
 		t.Helper()
 		fr, de, en := `href="/w/Encyclop%C3%A9die/fr/Musique">Musique</a>`, `href="/w/Brockhaus/de/Musik">Musik</a>`, `href="/w/Britannica/Music">Music</a>`
@@ -46,8 +47,8 @@ func TestLanguages(t *testing.T) {
 					t.Errorf("%s: %s lacks %s: %s", when, title, x, b)
 				}
 			}
-			if title == "Britannica/Clock" && strings.Contains(b, "Musique") {
-				t.Error("a mention in a sentence counts")
+			if title == "Britannica/Clock" && (strings.Contains(b, "Musique") || strings.Contains(b, "Aiguille")) {
+				t.Error("a mention in a sentence or a link to a section counts: ", b)
 			}
 		}
 	}
