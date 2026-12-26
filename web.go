@@ -386,8 +386,11 @@ func fail(w http.ResponseWriter, err error) {
 // unspace closes the gaps that links and bold words leave before a comma, a full stop or a bracket.
 var unspace = strings.NewReplacer(" ,", ",", " .", ".", " )", ")")
 
+// unseen are comments, which readers don't see on the page either. Search still finds their words.
+var unseen = regexp.MustCompile(`(?s)<!--.*?-->`)
+
 func snippet(text, q string) string {
-	t := unspace.Replace(strings.Join(strings.Fields(plain(text)), " "))
+	t := unspace.Replace(strings.Join(strings.Fields(plain(unseen.ReplaceAllString(text, " "))), " "))
 	low := strings.ToLower(t)
 	at := 0
 	if len(low) == len(t) {
@@ -414,7 +417,7 @@ func brief(text string) (first, source string) {
 	if m := sourceLine.FindStringSubmatch(head); m != nil {
 		source = m[1]
 	}
-	for _, p := range strings.Split(boxBlock.ReplaceAllString(body, ""), "\n\n") {
+	for _, p := range strings.Split(unseen.ReplaceAllString(boxBlock.ReplaceAllString(body, ""), ""), "\n\n") {
 		p = strings.TrimSpace(p)
 		for strings.HasPrefix(p, "#") {
 			_, p, _ = strings.Cut(p, "\n")
