@@ -1,8 +1,10 @@
-node_modules/
-/naiad
-naiad-bench
 *.db
 *.db-shm
 *.db-wal
-ed/node_modules
+/naiad
 ed/entry.js
+ed/node_modules
+naiad-bench
+node_modules/
+static/editor.css
+static/editor.js
