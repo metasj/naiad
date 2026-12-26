@@ -6,8 +6,7 @@ set -eu
 ADDRESS=${1:?Give the address}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 cd /srv/naiad
-STAMP=$(date +%Y%m%d-%H%M%S)
-KEEP=/srv/naiad/backup/before-update-$STAMP.db
+. "$HERE/deploy/keep.sh"
 OLD=/usr/local/bin/naiad.old
 answers() {
     for i in $(seq 60); do
@@ -17,17 +16,16 @@ answers() {
     return 1
 }
 systemctl stop naiad
-runuser -u naiad -- /usr/local/bin/naiad -db wiki.db backup "$KEEP" || { systemctl start naiad; echo "No backup could be made, so nothing was changed."; exit 1; }
+keep before-update || { systemctl start naiad; echo "No backup could be made, so nothing was changed."; exit 1; }
 cp /usr/local/bin/naiad "$OLD"
 systemctl reset-failed naiad 2>/dev/null || true
 if sh "$HERE/deploy/setup.sh" "$ADDRESS" >/dev/null && answers; then
     for f in "$HERE"/mods/*/update.sh; do [ ! -f "$f" ] || sh "$f"; done
-    echo "Updated. The wiki as it was is in $KEEP"
+    echo "Updated. The wiki as it was is in the backup $KEEP"
 else
     systemctl stop naiad
     install -m 755 "$OLD" /usr/local/bin/naiad
-    rm -f wiki.db-wal wiki.db-shm
-    install -o naiad -g naiad -m 644 "$KEEP" wiki.db
+    putback
     systemctl reset-failed naiad 2>/dev/null || true
     systemctl start naiad || true
     answers && echo "The new program did not start. The old one is back, with all pages." || echo "The wiki is not answering. Backup: $KEEP"
