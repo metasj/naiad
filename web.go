@@ -816,12 +816,26 @@ func (s *Server) handler() http.Handler {
 		}
 		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
 	})
+	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" && r.Method != "HEAD" {
+			for _, x := range modules {
+				if x.Guard == nil {
+					continue
+				}
+				if err := x.Guard(s, r, s.user(r)); err != nil {
+					http.Error(w, err.Error(), http.StatusForbidden)
+					return
+				}
+			}
+		}
+		m.ServeHTTP(w, r)
+	})
 	cross := http.NewCrossOriginProtection()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
-		cross.Handler(m).ServeHTTP(w, r)
+		cross.Handler(guarded).ServeHTTP(w, r)
 	})
 }
