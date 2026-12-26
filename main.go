@@ -32,6 +32,12 @@ func main() {
 	cache := flag.Int("cache", 32, "database cache in MB, for all readers together")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage); flag.PrintDefaults() }
 	flag.Parse()
+	if flag.Arg(0) == "layout" { // the server starts this itself, see layout.go
+		if layout(*db, *files) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	st, err := open(*db, *cache)
 	check(err)
 	s := &Server{st, *name, *files}
