@@ -315,6 +315,10 @@ func (s *Server) correct(w http.ResponseWriter, r *http.Request) {
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
+	if err = tooLarge(text); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
 	key := v.Key
 	err = func() error {
 		tx, err := s.w.Begin()
