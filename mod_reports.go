@@ -165,10 +165,10 @@ func (s *Server) askReport(w http.ResponseWriter, r *http.Request) {
 		links = append(links, l)
 	}
 	s.html(w, r, "report", "Report an error on "+p.Title, map[string]any{"For": p.Title, "Rev": rev, "Links": links, "Link": q.Get("link"),
-		"Words": clip(q.Get("words"), 300), "Under": clip(q.Get("heading"), 200), "Kinds": reportKinds})
+		"Words": clipTo(q.Get("words"), 300), "Under": clipTo(q.Get("heading"), 200), "Kinds": reportKinds})
 }
 
-func clip(s string, n int) string {
+func clipTo(s string, n int) string {
 	r := []rune(strings.Join(strings.Fields(strings.ToValidUTF8(s, "\uFFFD")), " "))
 	return string(r[:min(n, len(r))])
 }
@@ -179,7 +179,7 @@ func (s *Server) addReport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "The report is too long.", http.StatusRequestEntityTooLarge)
 		return
 	}
-	f := func(k string, n int) string { return clip(r.PostFormValue(k), n) }
+	f := func(k string, n int) string { return clipTo(r.PostFormValue(k), n) }
 	p, err := s.find(r.PathValue("title"))
 	if err != nil || p.Deleted {
 		http.NotFound(w, r)
