@@ -1,6 +1,6 @@
 #!/bin/sh
 # Host a version of Naiad beside the live wiki, as root on its server:
-#   sh add.sh v1 naiad-basic-4 "Basic Naiad: reads and edits Markdown pages"
+#   sh add.sh v1 naiad-basic-5 "Basic Naiad: reads and edits Markdown pages"
 # It gets its own copy of the pages in pages.txz (once loaded, they are kept for the next version),
 # with the pages in pages-all and pages-NAME on top. The copy is made anew every day, and whenever the service
 # starts. Everyone can sign in as guest (password guest) or admin (password admin).

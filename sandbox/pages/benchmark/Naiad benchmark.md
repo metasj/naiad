@@ -1,6 +1,6 @@
 # Naiad benchmark
 
-How well do wiki tools do the everyday work of a wiki, and what do they need for it? These are sets 1 and 2, last run on 2026-12-25. The tests that need only a screen are on [[Benchmark]], and you can score any device or program with them yourself.
+How well do wiki tools do the everyday work of a wiki, and what do they need for it? These are sets 1 and 2, last run on 2026-12-26. The tests that need only a screen are on [[Benchmark]], and you can score any device or program with them yourself.
 
 A high score on one table does not make a tool the best one. The tools differ in purpose, and the tests leave out most of what people use the larger ones for.
 
@@ -13,8 +13,11 @@ A high score on one table does not make a tool the best one. The tools differ in
 | Naiad basic 1 | 23 of 26 | 17, 21, 23 |
 | Naiad basic 2 | 24 of 26 | 17, 21 |
 | Naiad basic 3 | 26 of 26 | none |
+| Naiad basic 4 | 26 of 26 | none |
+| Naiad basic 5 | 26 of 26 | none |
 | Naiad live | 23 of 26 | 17, 21, 23 |
 | Naiad stage 1 | 24 of 26 | 17, 21 |
+| Naiad, all 16 modules | 26 of 26 | none |
 | SilverBullet | 23 of 26 | 15, 21, 26 |
 | An Otter Wiki | 21 of 26 | 13, 17, 18, 21, 23 |
 | Gollum | 21 of 26 | 11, 16, 18, 23, 25 |
@@ -44,8 +47,11 @@ Each tool takes in a folder of pages and gives them back. Then one word is chang
 | Naiad basic 1 | yes | yes | both kept | second told | 100 | 0.1 s |
 | Naiad basic 2 | yes | yes | both kept | second told | 100 | 0.1 s |
 | Naiad basic 3 | yes | yes | both kept | second told | 100 | 0.1 s |
+| Naiad basic 4 | yes | yes | both kept | second told | 100 | 0.1 s |
+| Naiad basic 5 | yes | yes | both kept | second told | 100 | 0.1 s |
 | Naiad live | yes | yes | both kept | second told | 100 | 0.1 s |
 | Naiad stage 1 | yes | yes | both kept | second told | 100 | 0.1 s |
+| Naiad, all 16 modules | yes | yes | both kept | second told | 100 | 0.1 s |
 | SilverBullet | yes | yes | second told | second told | 100 | 0.7 s |
 | An Otter Wiki | yes | yes | second told | second told | 100 | 21.5 s |
 | Gollum | yes | yes | second told | second told | 100 | 16.9 s |
@@ -61,8 +67,11 @@ In 120 edits, 20 are bad: advertisements put in, or a paragraph taken out. Can a
 | Naiad basic 1 | 100 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 2.7 ms |
 | Naiad basic 2 | 100 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 2.9 ms |
 | Naiad basic 3 | 100 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 2.4 ms |
+| Naiad basic 4 | 100 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 2.2 ms |
+| Naiad basic 5 | 100 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 3.1 ms |
 | Naiad live | 100 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 2.9 ms |
 | Naiad stage 1 | 100 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 3.4 ms |
+| Naiad, all 16 modules | 120 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 2.9 ms |
 | SilverBullet | no list | – | 10 of 10 | 0 of 10 | 122 ms |
 | An Otter Wiki | 101 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 116 ms |
 | Gollum | 120 of 120 | 20 of 20 | 10 of 10 | 10 of 10 | 72 ms |
@@ -78,8 +87,11 @@ Ten pages that others link to get a new name. "By script" means that the tool ha
 | Naiad basic 1 | by script | 10 of 10 | 10 of 10 | 0 of 10 | 2.4 ms |
 | Naiad basic 2 | by script | 10 of 10 | 10 of 10 | 0 of 10 | 2.4 ms |
 | Naiad basic 3 | by script | 10 of 10 | 10 of 10 | 0 of 10 | 2 ms |
+| Naiad basic 4 | by script | 10 of 10 | 10 of 10 | 0 of 10 | 2 ms |
+| Naiad basic 5 | by script | 10 of 10 | 10 of 10 | 0 of 10 | 2.6 ms |
 | Naiad live | by script | 10 of 10 | 10 of 10 | 0 of 10 | 2.5 ms |
 | Naiad stage 1 | by script | 10 of 10 | 10 of 10 | 0 of 10 | 3.1 ms |
+| Naiad, all 16 modules | the tool | 10 of 10 | 10 of 10 | 10 of 10 | 2.4 ms |
 | An Otter Wiki | the tool | 0 of 10 | 10 of 10 | 10 of 10 | 862 ms |
 | Gollum | the tool | 0 of 10 | 0 of 10 | 10 of 10 | 14 ms |
 | MediaWiki | the tool | 10 of 10 | 10 of 10 | 10 of 10 | 45 ms |
@@ -94,8 +106,11 @@ From asking for the page to seeing its text, in the same browser. "Poor line" im
 | Naiad basic 1 | 24 ms | 23 ms | 430 ms | 472 ms | 46 ms | 5 KB |
 | Naiad basic 2 | 22 ms | 17 ms | 422 ms | 441 ms | 155 ms | 5 KB |
 | Naiad basic 3 | 31 ms | 24 ms | 425 ms | 432 ms | 39 ms | 5.2 KB |
+| Naiad basic 4 | 39 ms | 14 ms | 414 ms | 427 ms | 34 ms | 5.2 KB |
+| Naiad basic 5 | 31 ms | 16 ms | 461 ms | 455 ms | 47 ms | 4.7 KB |
 | Naiad live | 23 ms | 15 ms | 416 ms | 431 ms | 32 ms | 10 KB |
 | Naiad stage 1 | 17 ms | 15 ms | 412 ms | 424 ms | 155 ms | 14 KB |
+| Naiad, all 16 modules | 22 ms | 17 ms | 521 ms | 524 ms | 45 ms | 18 KB |
 | SilverBullet | 669 ms | 636 ms | 25.0 s | 3.8 s | 721 ms | 1,349 KB |
 | An Otter Wiki | 88 ms | 89 ms | 3.3 s | 1.9 s | 384 ms | 1,172 KB |
 | Gollum | 154 ms | 157 ms | over 60 s | 3.8 s | 2.4 s | 3,608 KB |
@@ -111,8 +126,11 @@ Two processors and 2 GB of memory. The middle value of the answers; the server's
 | Naiad basic 1 | 96 ms | 0.5 ms | 0.5 ms | 0.6 ms | 1.2 ms | 4,498 | 105 MB |
 | Naiad basic 2 | 107 ms | 0.6 ms | 0.6 ms | 0.7 ms | 1.3 ms | 4,283 | 117 MB |
 | Naiad basic 3 | 97 ms | 0.7 ms | 0.7 ms | 0.7 ms | 1.5 ms | 3,909 | 112 MB |
+| Naiad basic 4 | 119 ms | 0.7 ms | 0.6 ms | 0.7 ms | 1.6 ms | 3,841 | 40 MB |
+| Naiad basic 5 | 96 ms | 0.6 ms | 0.6 ms | 0.7 ms | 1.4 ms | 4,157 | 36 MB |
 | Naiad live | 97 ms | 0.7 ms | 0.6 ms | 0.7 ms | 1.3 ms | 3,669 | 107 MB |
 | Naiad stage 1 | 97 ms | 0.7 ms | 0.6 ms | 0.6 ms | 1.6 ms | 3,332 | 107 MB |
+| Naiad, all 16 modules | 96 ms | 1 ms | 0.9 ms | 0.9 ms | 2 ms | 2,109 | 40 MB |
 | SilverBullet | 214 ms | 0.6 ms | 0.3 ms | 1.1 ms | 6.2 ms | 5,750 | 16 MB |
 | An Otter Wiki | 44.4 s | 566 ms | 569 ms | 436 ms | 281 ms | 4 | 305 MB |
 | Gollum | 1.7 s | 652 ms | 640 ms | 463 ms | 128 ms | 2 | 316 MB |
@@ -128,8 +146,11 @@ A quarter of one processor and 128 MB of memory, about what a very cheap or old 
 | Naiad basic 1 | 257 ms | 0.6 ms | 0.5 ms | 0.7 ms | 1.2 ms | 437 | 53 MB |
 | Naiad basic 2 | 258 ms | 0.7 ms | 0.6 ms | 0.6 ms | 1.3 ms | 441 | 51 MB |
 | Naiad basic 3 | 271 ms | 0.7 ms | 0.7 ms | 0.7 ms | 1.3 ms | 423 | 48 MB |
+| Naiad basic 4 | 273 ms | 0.8 ms | 0.8 ms | 0.8 ms | 1.8 ms | 352 | 45 MB |
+| Naiad basic 5 | 269 ms | 0.7 ms | 0.7 ms | 0.9 ms | 1.5 ms | 356 | 44 MB |
 | Naiad live | 257 ms | 0.7 ms | 0.7 ms | 0.6 ms | 1.3 ms | 350 | 52 MB |
 | Naiad stage 1 | 268 ms | 0.7 ms | 0.7 ms | 0.6 ms | 1.8 ms | 338 | 51 MB |
+| Naiad, all 16 modules | 305 ms | 1.3 ms | 1.2 ms | 0.9 ms | 2.3 ms | 205 | 45 MB |
 | SilverBullet | 799 ms | 0.3 ms | 0.3 ms | 18 ms | 40 ms | 1,190 | 13 MB |
 | An Otter Wiki | 52.9 s | 2.6 s | 2.5 s | 1.9 s | 2.1 s | 1 | 115 MB |
 | Gollum | 6.1 s | 2.6 s | 2.6 s | stopped | stopped | stopped | stopped |
@@ -142,6 +163,7 @@ The same kind of pages, a hundred times as many, on the same two servers. First 
 | Tool | Start | New page | Same page again | Search | Save | Eight readers | Memory |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Naiad basic 3 | 90 ms | 1 ms | 0.7 ms | 0.8 ms | 1.4 ms | 2,854 | 132 MB |
+| Naiad basic 4 | 99 ms | 0.9 ms | 0.7 ms | 0.8 ms | 1.5 ms | 2,920 | 45 MB |
 | Naiad live | 109 ms | 0.9 ms | 0.8 ms | 0.8 ms | 1.3 ms | 2,649 | 139 MB |
 | SilverBullet | 6.4 s | 0.8 ms | 0.6 ms | not ready | 6.8 ms | 4,188 | 649 MB |
 | MediaWiki | 2.4 s | 52 ms | 33 ms | 11 ms | 41 ms | 42 | 236 MB |
@@ -152,6 +174,7 @@ A quarter of a processor and 128 MB:
 | Tool | Start | New page | Same page again | Search | Save | Eight readers | Memory |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Naiad basic 3 | 260 ms | 0.8 ms | 0.8 ms | 1 ms | 1.8 ms | stopped | stopped |
+| Naiad basic 4 | 263 ms | 0.9 ms | 0.8 ms | 0.9 ms | 1.7 ms | 298 | 51 MB |
 | Naiad live | 267 ms | 0.9 ms | 0.9 ms | 0.7 ms | 1.6 ms | stopped | stopped |
 | SilverBullet | – | stopped | stopped | stopped | stopped | stopped | stopped |
 | MediaWiki | 6.4 s | 196 ms | 109 ms | 13 ms | stopped | stopped | stopped |
@@ -159,6 +182,7 @@ A quarter of a processor and 128 MB:
 | Tool | Taking in a million pages | Search ready after a start | Pages found, one word |
 | :--- | ---: | ---: | ---: |
 | Naiad basic 3 | 17 min | at once | 20 of 20 |
+| Naiad basic 4 | 18 min | at once | 20 of 20 |
 | Naiad live | 19 min | at once | 20 of 20 |
 | SilverBullet | 1 min | not in 15 min | 10 of 20 |
 | MediaWiki | 24 min | at once | 20 of 20 |
@@ -173,8 +197,11 @@ Twenty pages of the 10,000 each hold two rare words, a few words apart. "One wor
 | Naiad basic 1 | 20/20 | 20/20 | 5.8 s | 14 MB |
 | Naiad basic 2 | 20/20 | 20/20 | 5.9 s | 13 MB |
 | Naiad basic 3 | 20/20 | 20/20 | 6.1 s | 13 MB |
+| Naiad basic 4 | 20/20 | 20/20 | 6.9 s | 13 MB |
+| Naiad basic 5 | 20/20 | 20/20 | 6.6 s | 13 MB |
 | Naiad live | 20/20 | 20/20 | 8.5 s | 14 MB |
 | Naiad stage 1 | 20/20 | 20/20 | 7.6 s | 15 MB |
+| Naiad, all 16 modules | 20/20 | 20/20 | 8.7 s | 15 MB |
 | SilverBullet | 20/20 | 20/20 | 0.3 s | 61 MB |
 | An Otter Wiki | 20/20 | 0/20 | 2 s | 131 MB |
 | Gollum | 20/20 | 20/20 | 1.5 s | 157 MB |
@@ -186,8 +213,11 @@ Twenty pages of the 10,000 each hold two rare words, a few words apart. "One wor
 - **Naiad basic 1** (13153e90): The first program, reading and editing only.
 - **Naiad basic 2** (c3fdd890): The same, but it keeps and shows what fuller versions write, with a smaller editor.
 - **Naiad basic 3** (e3367cc9): The first sandbox. Shows ordinary Markdown pictures and right-to-left text, and limits wrong passwords.
+- **Naiad basic 4** (2ab843f1): Like basic 3, but its cache is shared by all readers, so it needs less memory.
+- **Naiad basic 5** (8549f7d1): Like basic 4, with the style sheet inside each page and a short version of each page (`?brief`) for slow lines. Not installed.
 - **Naiad live** (99c70db5): What naiad.newpedia.net runs: also tags as categories, comments, suggestions, dated versions.
 - **Naiad stage 1** (f3e807c2): Live plus references, captions, infoboxes, authorship and drafts. Not installed.
+- **Naiad, all 16 modules** (fa655ac9): Basic 5 plus every module, among them undo, rename and a full list of changes. Not installed.
 - **SilverBullet** (3.0.1): The browser draws the pages, so the server's time for a page is only for its text. Each new browser also copies and indexes the whole wiki, which is not timed here: 80 seconds for 6,900 pages in an earlier test.
 - **An Otter Wiki** (2.28.2): No programming interface, so the benchmark fills in the edit form. Set to read `[[Page|words]]` in this order; four worker processes, one on the small server.
 - **Gollum** (6.1.0): Default settings, Kramdown as its Markdown reader.

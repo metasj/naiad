@@ -3,7 +3,7 @@ tags: [naiad]
 ---
 # Naiad v1
 
-The basic Naiad: the smallest program that reads and writes a Naiad wiki. It is kept up to date, and fuller versions build on it. This page describes release basic-4 of 25 December 2026.
+The basic Naiad: the smallest program that reads and writes a Naiad wiki. It is kept up to date, and fuller versions build on it. This page describes release basic-5 of 26 December 2026.
 
 ## What it does
 
@@ -15,6 +15,7 @@ The basic Naiad: the smallest program that reads and writes a Naiad wiki. It is 
 - Has accounts, and tokens for tools and agents. After ten wrong passwords an address has to wait
 - Deletes softly: an admin can bring a page back
 - Imports and exports a folder of Markdown files
+- Gives a page in four short lines for slow lines and small screens: add `?brief` to its address
 
 ## What it leaves to fuller versions
 
@@ -24,21 +25,39 @@ Version 1 keeps what those versions write. It shows an infobox as plain lines an
 
 ## What it needs
 
-The releases of the basic Naiad, on this wiki's 161,184 pages. One machine, two processors for the server, middle values, without the network.
+On this wiki's 161,184 pages. One machine, two processors for the server, middle values, without the network.
 
-| | basic-1 | basic-2 | basic-3 | **basic-4** |
+| | basic-4 | **basic-5** |
+| --- | ---: | ---: |
+| Lines of code, server | 1,380 | **1,438** |
+| Program, one file | 13.4 MB | **13.4 MB** |
+| Memory, just started | 16 MB | **14 MB** |
+| Memory, one reader | 38 MB | **37 MB** |
+| Memory, eight readers at once | up to 57 MB | **up to 55 MB** |
+| Open a page | 0.5 ms | **0.5 ms** |
+| Open [[Scotland]], 1.3 MB | 22 ms | **23 ms** |
+| Search | 4.6 ms | **4.9 ms** |
+| Save a page | 0.8 ms | **0.8 ms** |
+| First page on a slow line, until it shows | 1.5 s | **1.2 s** |
+| Next page on a slow line | 0.4 s | **0.4 s** |
+
+*Measured twice on 26 December 2026. The slow line takes 0.3 seconds for each question and carries 50 KB a second; it was tried with a small wiki.*
+
+The releases before it, measured a day earlier in a slightly different way, so compare them only with each other:
+
+| | basic-1 | basic-2 | basic-3 | basic-4 |
 | --- | ---: | ---: | ---: | ---: |
-| Lines of code, server | 1,280 | 1,309 | 1,373 | **1,380** |
-| Program, one file | 13.6 MB | 13.4 MB | 13.4 MB | **13.4 MB** |
-| Editor to download, compressed | 204 KB | 139 KB | 140 KB | **140 KB** |
-| Memory, just started | 18 MB | 18 MB | 18 MB | **18 MB** |
-| Memory, one reader | 50 MB | 50 MB | 50 MB | **37 MB** |
-| Memory, eight readers at once | up to 169 MB | up to 150 MB | up to 135 MB | **up to 54 MB** |
-| Open a page | 0.9 ms | 0.8 ms | 0.9 ms | **1.0 ms** |
-| Open [[Scotland]], 1.3 MB | 26 ms | 25 ms | 24 ms | **25 ms** |
-| Search | 6.7 ms | 6.9 ms | 6.6 ms | **8.0 ms** |
-| Save a page | 0.8 ms | 0.8 ms | 0.8 ms | **0.8 ms** |
-| Pages a second, eight readers | 1,480 | 1,550 | 1,480 | **1,470** |
+| Lines of code, server | 1,280 | 1,309 | 1,373 | 1,380 |
+| Program, one file | 13.6 MB | 13.4 MB | 13.4 MB | 13.4 MB |
+| Editor to download, compressed | 204 KB | 139 KB | 140 KB | 140 KB |
+| Memory, just started | 18 MB | 18 MB | 18 MB | 18 MB |
+| Memory, one reader | 50 MB | 50 MB | 50 MB | 37 MB |
+| Memory, eight readers at once | up to 169 MB | up to 150 MB | up to 135 MB | up to 54 MB |
+| Open a page | 0.9 ms | 0.8 ms | 0.9 ms | 1.0 ms |
+| Open [[Scotland]], 1.3 MB | 26 ms | 25 ms | 24 ms | 25 ms |
+| Search | 6.7 ms | 6.9 ms | 6.6 ms | 8.0 ms |
+| Save a page | 0.8 ms | 0.8 ms | 0.8 ms | 0.8 ms |
+| Pages a second, eight readers | 1,480 | 1,550 | 1,480 | 1,470 |
 
 *Measured twice on 25 December 2026. Differences of a few tenths of a millisecond mean nothing.*
 
@@ -56,7 +75,7 @@ All four ran on this wiki's 161,181 pages, on one machine, one request at a time
 | Program | 13.4 MB | 13.6 MB | 13.7 MB | 14.7 MB |
 | Lines of code | 1,600 | 1,600 | 3,300 | 5,600 |
 
-*Basic-3 and basic-4 came later and were not timed here. Middle value of 200 pages, 9 searches and 100 saves. Differences of a few tenths of a millisecond, or a few MB, mean nothing.*
+*Basic-3 to basic-5 came later and were not timed here. Middle value of 200 pages, 9 searches and 100 saves. Differences of a few tenths of a millisecond, or a few MB, mean nothing.*
 
 So the versions are about equally fast. What a fuller one costs is code to look after.
 
@@ -87,9 +106,15 @@ SilverBullet was measured for this comparison. Federated Wiki and Obsidian were 
 
 A page like [[Agriculture]] is about 5 KB to download, compressed, with its styles. Reading needs no script. The editor is 136 KB more and loads only when you edit. This server gives all sandboxes together 300 MB of memory; one version starts with about 15 MB. Exported pages open in anything that shows Markdown.
 
-[[Naiad benchmark]] compares Naiad with SilverBullet, An Otter Wiki, Gollum, MediaWiki and a plain folder of files, also on a very small server. [[Benchmark]] lets you score any device or program yourself. There, basic-3 (basic-4 shows pages the same way) shows all 26 things a reader should see. Basic-2 missed two of them.
+[[Naiad benchmark]] compares Naiad with SilverBullet, An Otter Wiki, Gollum, MediaWiki and a plain folder of files, also on a very small server. [[Benchmark]] lets you score any device or program yourself. There, basic-3 and later releases show all 26 things a reader should see. Basic-2 missed two of them.
 
 ## Changes
+
+**basic-5, 26 December 2026**
+
+- The styles come inside the page, so the first page on a slow line shows 0.3 seconds sooner. Later pages are about 1 KB larger
+- `?brief` after a page's address gives its title, first line, last change and source, in 200 to 500 bytes. Try [Wheat](/w/Wheat?brief)
+- First lines in search results have no gaps before commas
 
 **basic-4, 25 December 2026**
 
