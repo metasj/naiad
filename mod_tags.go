@@ -27,6 +27,7 @@ func init() {
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /tags", s.allTags)
+			m.HandleFunc("GET /tags/orphans", s.orphans)
 			m.HandleFunc("GET /list/tag/{key...}", func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, pageURL("tag:"+r.PathValue("key")), http.StatusMovedPermanently)
 			})
@@ -34,7 +35,7 @@ func init() {
 }
 
 // tagData turns the page tag:NAME into a category, and shows the way up from the tags of any other page.
-func tagData(s *Server, r *http.Request, _ *User, page string, d map[string]any) (err error) {
+func tagData(s *Server, r *http.Request, u *User, page string, d map[string]any) (err error) {
 	p, _ := d["P"].(*Page)
 	if p == nil {
 		return
@@ -58,7 +59,15 @@ func tagData(s *Server, r *http.Request, _ *User, page string, d map[string]any)
 			}
 		}
 		l, _ := tags.([]string)
-		d["TagPaths"], err = s.pageTags(l)
+		shown, hidden, err := s.sortTags(l)
+		if err != nil {
+			return err
+		}
+		if u != nil {
+			d["HiddenTags"] = hidden
+		}
+		d["TagPaths"], err = s.pageTags(shown)
+		return err
 	}
 	return
 }
@@ -148,6 +157,49 @@ func indexParents(tx *sql.Tx, id int64, title, text string) error {
 		}
 	}
 	return nil
+}
+
+// Structural tags say how a page came here or what state it is in ("britannica 1801 import"), which
+// few readers look for. A tag is structural when its own page carries the tag "structural". Such tags
+// leave the foot of a page and the list of tags, but their own pages stay, so others can link to them.
+// Pages whose structural tag also has the parent "not an article" need no topic.
+const (
+	structuralTags = `(select child from tagtree where parent='structural')`
+	noArticleTags  = `(select child from tagtree where parent='not an article')`
+)
+
+func (s *Store) sortTags(tags []string) (shown, hidden []string, err error) {
+	for _, t := range tags {
+		var is bool
+		if err = s.r.QueryRow(`select exists(select 1 from tagtree where parent='structural' and child=?)`, fold(t)).Scan(&is); err != nil {
+			return
+		}
+		if is {
+			hidden = append(hidden, fold(t))
+		} else {
+			shown = append(shown, t)
+		}
+	}
+	return
+}
+
+// orphans lists the articles that no topical tag leads to.
+func (s *Server) orphans(w http.ResponseWriter, r *http.Request) {
+	after, _ := strconv.ParseInt(r.FormValue("after"), 10, 64)
+	const n = 300
+	rows, err := s.r.Query(`select p.id, p.title from pages p where p.id>? and p.deleted=0
+		and p.title not like 'tag:%' and p.title not like 'subwiki:%' and p.title not like '%.pdf/%'
+		and not exists(select 1 from tags t where t.page=p.id and (t.tag not in `+structuralTags+` or t.tag in `+noArticleTags+`))
+		order by p.id limit ?`, after, n)
+	l, next, err := scanTitles(rows, err)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if len(l) < n {
+		next = 0
+	}
+	s.html(w, r, "tag-orphans", "Articles without a topic", map[string]any{"L": l, "Next": next})
 }
 
 type Tag struct {
@@ -266,6 +318,7 @@ func (s *Store) pageTags(tags []string) (out []struct {
 		if x.Up, err = s.above(fold(t)); err != nil {
 			return
 		}
+		x.Tag.Name = cleanTitle(t) // as written on the page: France, not france
 		out = append(out, x)
 	}
 	return
@@ -275,8 +328,8 @@ func (s *Server) allTags(w http.ResponseWriter, r *http.Request) {
 	after, _ := strconv.Atoi(r.FormValue("after"))
 	const n = 500
 	var total int
-	s.r.QueryRow(`select count(*) from tagcounts`).Scan(&total)
-	l, err := s.tagRows(`select tag, n from tagcounts order by n desc, tag limit ? offset ?`, n, after)
+	s.r.QueryRow(`select count(*) from tagcounts where tag not in ` + structuralTags).Scan(&total)
+	l, err := s.tagRows(`select tag, n from tagcounts where tag not in `+structuralTags+` order by n desc, tag limit ? offset ?`, n, after)
 	if err != nil {
 		fail(w, err)
 		return

@@ -29,7 +29,7 @@ func TestTags(t *testing.T) {
 			t.Errorf("tag page lacks %s", x)
 		}
 	}
-	if _, b = do("GET", "/w/Wheat", "", ""); !strings.Contains(b, `<a href="/w/tag:grain">grain</a> (2)`) || !strings.Contains(b, `old crops</a> (1)`) ||
+	if _, b = do("GET", "/w/Wheat", "", ""); !strings.Contains(b, `<a href="/w/tag:grain">grain</a> (2)`) || !strings.Contains(b, `Old crops</a> (1)`) ||
 		!strings.Contains(b, `href="/w/tag:nothing" class="new"`) || strings.Contains(b, `href="/w/tag:grain" class="new"`) {
 		t.Error("tags at the foot of a page")
 	}
@@ -43,6 +43,41 @@ func TestTags(t *testing.T) {
 	put("tag:farming", "---\ntags: grain\n---\n") // a circle must not hang
 	if w, _ := do("GET", "/w/tag:grain", "", ""); w.StatusCode != 200 {
 		t.Error("tags in a circle")
+	}
+}
+
+func TestStructuralTags(t *testing.T) {
+	s, do := setup(t)
+	ed := account(t, s, "ed", false)
+	put := func(title, text string) {
+		if w, b := do("PUT", pageURL(title), ed, text, "If-Match", tagRev(s, title)); w.StatusCode != 204 {
+			t.Fatalf("%s: %d %s", title, w.StatusCode, b)
+		}
+	}
+	put("tag:eb-1801", "---\ntags: structural\n---\n")
+	put("tag:redirect", "---\ntags: [structural, not an article]\n---\n")
+	put("Lyon", "---\ntags: [towns, France, EB-1801]\n---\nx\n")
+	put("Lost", "---\ntags: [EB-1801]\n---\nx\n")
+	put("Bare", "x\n")
+	put("Lions", "---\ntags: redirect\n---\nSee [[Lyon]].\n")
+	put("Book.pdf/3", "scan\n")
+	if _, b := do("GET", "/w/Lyon", "", ""); !strings.Contains(b, `">France</a> (1)`) || strings.Contains(b, "eb-1801") || strings.Contains(b, "EB-1801") {
+		t.Error("a reader sees the structural tag, or not the topic")
+	}
+	if _, b := do("GET", "/w/Lyon", ed, ""); !strings.Contains(b, `>eb-1801</a>`) {
+		t.Error("an editor cannot find the structural tag")
+	}
+	if _, b := do("GET", "/tags", "", ""); strings.Contains(b, "eb-1801") || !strings.Contains(b, ">towns<") || !strings.Contains(b, "2 tags.") {
+		t.Error("list of tags")
+	}
+	if _, b := do("GET", "/w/tag:eb-1801", "", ""); !strings.Contains(b, ">Lyon<") {
+		t.Error("the page of a structural tag lists nothing")
+	}
+	_, b := do("GET", "/tags/orphans", "", "")
+	for title, want := range map[string]bool{"Lost": true, "Bare": true, "Lyon": false, "Lions": false, "Book.pdf/3": false, "tag:eb-1801": false} {
+		if strings.Contains(b, ">"+title+"<") != want {
+			t.Errorf("orphans: %s should be there: %v", title, want)
+		}
 	}
 }
 
