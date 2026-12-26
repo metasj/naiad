@@ -296,9 +296,15 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 // ---- Pages
 
 var tpl = template.Must(template.New("").Funcs(template.FuncMap{
-	"url": pageURL, "esc": url.QueryEscape,
+	"url": pageURL, "esc": url.QueryEscape, "css": styles,
 	"date": func(t int64) string { return time.Unix(t, 0).UTC().Format("2006-01-02 15:04") },
 }).ParseFS(static, "static/*.html"))
+
+// styles puts the style sheet into the page itself: a slow line then waits one round trip less.
+func styles() (template.CSS, error) {
+	b, err := static.ReadFile("static/app.css")
+	return template.CSS(b), err
+}
 
 func (s *Server) html(w http.ResponseWriter, r *http.Request, name, title string, data map[string]any) {
 	data["Wiki"], data["Title"], data["User"], data["Path"] = s.name, title, s.user(r), r.URL.Path
@@ -330,6 +336,37 @@ func snippet(text, q string) string {
 	}
 	x := []rune(strings.ToValidUTF8(t[at:min(len(t), at+900)], ""))
 	return string(x[:min(len(x), 240)])
+}
+
+var (
+	sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
+	box        = regexp.MustCompile(`(?ms)^:::\w.*?^:::[ \t]*$`)
+)
+
+// brief gives the first line of a page's own text, passing over notes in italics, pictures, tables and boxes, and its source:
+// the line "source:" at its top, or a line about a publication that comes before the text.
+func brief(text string) (first, source string) {
+	head, body := split(text)
+	if m := sourceLine.FindStringSubmatch(head); m != nil {
+		source = m[1]
+	}
+	for _, p := range strings.Split(box.ReplaceAllString(body, ""), "\n\n") {
+		p = strings.TrimSpace(p)
+		for strings.HasPrefix(p, "#") {
+			_, p, _ = strings.Cut(p, "\n")
+		}
+		note := strings.HasPrefix(p, "*") && !strings.HasPrefix(p, "**") && !strings.HasPrefix(p, "* ") && strings.HasSuffix(p, "*")
+		switch t := snippet(p, ""); {
+		case t == "" || note || strings.HasPrefix(p, "![") || strings.HasPrefix(p, "|"):
+		case strings.HasPrefix(p, "[[") && (strings.Contains(p, "Published ") || strings.Contains(p, "vol. ")):
+			if source == "" {
+				source = t
+			}
+		default:
+			return t, source
+		}
+	}
+	return
 }
 
 func (s *Server) view(w http.ResponseWriter, r *http.Request) {
@@ -415,6 +452,9 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 					_, b := split(p.Text)
 					if m := redirectRe.FindStringSubmatch(b); m != nil && fold(m[1]) != fold(p.Title) {
 						to := pageURL(cleanTitle(m[1])) + "?redirect"
+						if q.Has("brief") {
+							to += "&brief"
+						}
 						if m[2] != "" {
 							to += "#" + slug(m[2])
 						}
@@ -423,6 +463,21 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+		}
+		if q.Has("brief") && missing {
+			http.NotFound(w, r)
+			return
+		}
+		if q.Has("brief") { // title, first line, last change and source, for lines and screens that can take no more
+			var at int64
+			if err := s.r.QueryRow(`select time from revisions where id=?`, rev).Scan(&at); err != nil {
+				fail(w, err)
+				return
+			}
+			first, source := brief(p.Text)
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			fmt.Fprintf(w, "%s\n%s\n%s\n%s\n", p.Title, first, time.Unix(at, 0).UTC().Format("2006-01-02 15:04"), source)
+			return
 		}
 		body, err := s.render(p.Text)
 		if err != nil {

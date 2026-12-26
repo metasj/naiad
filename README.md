@@ -12,7 +12,7 @@ Then open http://127.0.0.1:3000. `-files` is the folder that holds the pictures.
 
 **Left to fuller versions:** tags as categories, comments, infoboxes, navigation boxes, picture upload, drafts. This version keeps what they write; see `FORMAT.md`. Raw HTML in a page is dropped on purpose.
 
-**For agents:** `./naiad token NAME` prints a token. `GET /w/TITLE?raw` returns the text and its version in `ETag`. `PUT /w/TITLE` with `Authorization: Bearer TOKEN`, `If-Match: VERSION` and the new text saves it. Without the version, an existing page is refused, so nothing is overwritten by accident.
+**For agents:** `./naiad token NAME` prints a token. `GET /w/TITLE?raw` returns the text and its version in `ETag`. `PUT /w/TITLE` with `Authorization: Bearer TOKEN`, `If-Match: VERSION` and the new text saves it. Without the version, an existing page is refused, so nothing is overwritten by accident. `GET /w/TITLE?brief` gives four lines of plain text for slow lines and small screens: title, first line, last change (UTC) and source.
 
 **Editor:** `ed/` uses the Atomic Editor component on CodeMirror 6. `ed/blocks.js` shows tables and pictures; an edit in a table cell changes only that cell. The lines between `---` at the top of a page are edited under "Tags and details". No text is rewritten unless someone edits it.
 
