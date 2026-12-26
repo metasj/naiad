@@ -171,3 +171,84 @@ func TestVersionIDs(t *testing.T) {
 		t.Error(n, "ids for 2 versions")
 	}
 }
+
+// Corrections have the date of their text, one second later each time.
+func TestCorrections(t *testing.T) {
+	s, do := setup(t)
+	bob := account(t, s, "bob", false)
+	load := func(want int, l ...string) {
+		t.Helper()
+		if a, _, _, err := s.importHistory(strings.NewReader(strings.Join(l, "\n"))); err != nil || a != want {
+			t.Fatal(a, "versions added, want", want, err)
+		}
+	}
+	line := func(id, to, source, more, text string) string {
+		return `{"id":"` + id + `","title":"War","from":"1770-01-01","to":"` + to + `","source":"` + source + `",` + more + `"text":"` + text + `\n"}`
+	}
+	first := line("raaaaaaaaaa", "1771-08-31", "EB1", "", "ware")
+	file := []string{first, line("rbbbbbbbbbb", "1784-09-18", "EB2", "", "two"), line("rcccccccccc", "1784-09-18", "", `"combines":["raaaaaaaaaa","rbbbbbbbbbb"],`, "both"),
+		line("r0000000001", "1771-08-31T00:00:01", "EB1", `"author":"Claude (cleanup)","comment":"Spelling",`, "war"), line("r0000000002", "1771-08-31T00:00:02", "EB1", "", "war, whole"),
+		line("r0000000003", "1784-09-18T00:00:01", "EB2", "", "two, mended")}
+	load(6, file...)
+	load(0, file...)
+	shows := func(q, want string) {
+		t.Helper()
+		if _, b := do("GET", "/w/War?raw&"+q, "", ""); strings.TrimSpace(b) != want {
+			t.Errorf("%s shows %q, want %q", q, b, want)
+		}
+	}
+	shows("at=1771", "war, whole")
+	shows("at=1771-08-31", "war, whole")
+	shows("", "both") // a corrected part does not cover the text joined from it
+	load(1, line("r0000000004", "1784-09-18T00:00:01", "", `"combines":["r0000000002","r0000000003"],`, "both, mended"))
+	shows("", "both, mended")
+	if _, b := do("GET", "/recent", "", ""); strings.Contains(b, "War") {
+		t.Error("loaded corrections are among the recent edits")
+	}
+	if _, b := do("GET", "/w/War?history", "", ""); !strings.Contains(b, "Claude (cleanup): Spelling") || !strings.Contains(b, "1771 + 2 s") {
+		t.Error(b)
+	}
+
+	// an older text is corrected on the wiki
+	if _, b := do("GET", "/w/War?rev=r0000000002", bob, ""); !strings.Contains(b, `href="/correct/r0000000002"`) {
+		t.Error("no link to correct", b)
+	}
+	if w, _ := do("GET", "/correct/raaaaaaaaaa", bob, ""); w.Header.Get("Location") != "/correct/r0000000002" {
+		t.Error("the newest correction is where to go on")
+	}
+	_, b := do("GET", "/correct/r0000000002", bob, "")
+	if !strings.Contains(b, `action="/correct/r0000000002"`) || !strings.Contains(b, "war, whole") || strings.Contains(b, "data-title") {
+		t.Error(b)
+	}
+	post := func(key, text string) (int, string) {
+		w, _ := do("POST", "/correct/"+key, bob, url.Values{"text": {text}, "comment": {"By hand"}}.Encode(), "Content-Type", "application/x-www-form-urlencoded")
+		return w.StatusCode, w.Header.Get("X-Page")
+	}
+	if c, to := post("r0000000002", "war, by hand"); c != 303 || !strings.HasPrefix(to, "/w/War?rev=r") {
+		t.Error(c, to)
+	}
+	if c, _ := post("r0000000002", "war, too late"); c != 409 {
+		t.Error("a lost correction", c)
+	}
+	shows("at=1771", "war, by hand")
+	shows("", "both, mended")
+	if h, _, _ := s.search("hand", 5); len(h) != 0 {
+		t.Error("an older text is in the search index")
+	}
+	p, _ := s.load("War")
+	l, _ := s.versions(p)
+	if len(l) != 8 || l[4].Asof != "1771-08-31T00:00:03" || l[4].Author != "bob" || l[4].From != "1770-01-01" || l[4].Prev != l[5].ID || l[5].Prev != l[6].ID {
+		t.Errorf("%+v", l)
+	}
+
+	// a file made without knowing of it does not cover it
+	load(0, line("r0000000005", "1771-08-31T00:00:03", "EB1", "", "war, by machine"), line("r0000000006", "1771-08-31T00:00:04", "EB1", "", "war, by machine again"))
+	if len(clashes) != 1 {
+		t.Error(clashes)
+	}
+	clear(clashes)
+	load(1, line("r0000000007", "1771-08-31T00:00:04", "EB1", "", "war, by machine, later"))
+	load(0, first) // the text itself is there already
+	load(1, `{"title":"War","to":"1771-08-31","source":"EB1","text":"no time\n"}`)
+	shows("at=1771", "no time")
+}

@@ -11,10 +11,13 @@ import (
 	"html"
 	"html/template"
 	"io"
+	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -26,11 +29,13 @@ func init() {
 	funcs["keys"] = linkKeys
 	funcs["day"] = func(t int64) string { return time.Unix(t, 0).UTC().Format("2 January 2006") }
 	register(Module{Name: "history", Start: (*Store).dated, View: dateViews,
-		Data: func(s *Server, r *http.Request, _ *User, page string, d map[string]any) error {
+		Data: func(s *Server, r *http.Request, u *User, page string, d map[string]any) error {
 			switch p, _ := d["P"].(*Page); page {
 			case "view":
 				rev, _ := d["Rev"].(int64)
-				d["Version"], d["Asked"] = s.version(rev), r.URL.Query().Has("at") || r.URL.Query().Has("rev")
+				v := s.version(rev)
+				d["Version"], d["Asked"] = v, r.URL.Query().Has("at") || r.URL.Query().Has("rev")
+				d["Correct"] = u != nil && v.Asof != "" && mayCorrect(s, u, p.Title) == nil
 			case "edit":
 				d["Version"] = s.version(p.Rev)
 			}
@@ -40,9 +45,7 @@ func init() {
 			if p.Form.Get("fix") == "" || was == 0 {
 				return nil
 			}
-			// A correction of an old text keeps its historical date and source.
-			_, err := tx.Exec(`update revisions set (asof_from,asof,source,combines,fixes)=(select asof_from,asof,source,combines,id from revisions where id=? and asof is not null) where id=?`, was, p.Rev)
-			return err
+			return keepDate(tx, p.Rev, was)
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
 			// A version's id leads to it wherever its page has gone.
@@ -54,6 +57,8 @@ func init() {
 				}
 				http.Redirect(w, r, pageURL(title)+"?rev="+url.QueryEscape(r.PathValue("key")), http.StatusFound)
 			})
+			m.HandleFunc("GET /correct/{key}", s.correct)
+			m.HandleFunc("POST /correct/{key}", s.correct)
 		},
 		Usage: `  import-history FILE  add dated versions from a .jsonl file; modern edits stay on top
   export-history FILE  write every version of every page to a .jsonl file
@@ -69,6 +74,7 @@ func importFile(s *Server, args []string) error {
 	a, n, under, err := s.importHistory(f)
 	if err == nil {
 		fmt.Printf("%d versions added, %d of them below a newer text, %d already there\n", a, under, n)
+		reportClashes()
 	}
 	return err
 }
@@ -130,11 +136,171 @@ func signedDated(s *Store, rev int64) (name, day string) {
 // A revision has two dates: when it was added (time) and, for a text published
 // long ago, the earliest and latest day it can have appeared (asof_from, asof).
 // Without asof it is an ordinary edit, dated by time.
+//
+// Corrections of a text have its date too, each one second later than the last:
+// 1784-09-18, then 1784-09-18T00:00:01, then 1784-09-18T00:00:02.
 const asofExpr = `coalesce(r.asof, date(r.time,'unixepoch'))`
 
+// sameText finds the versions of one text: a page, a day, a source, and whether it is a combined text.
+const sameText = `r.page=? and substr(r.asof,1,10)=? and coalesce(r.source,'')=? and (r.combines is not null)=?`
+
+func dayOf(asof string) string { return asof[:min(10, len(asof))] }
+
+// nextSecond gives the date for a correction of a text whose latest version has the date asof.
+func nextSecond(asof string) (string, error) {
+	t, err := time.Parse(timeForm, asof)
+	if len(asof) == 10 {
+		t, err = time.Parse(time.DateOnly, asof)
+	}
+	next := t.Add(time.Second).Format(timeForm)
+	if err == nil && dayOf(next) != dayOf(asof) {
+		err = Refused("This text has no room for more corrections.")
+	}
+	return next, err
+}
+
+const timeForm = "2006-01-02T15:04:05"
+
+// keepDate makes the edit rev of the dated text was a correction, which has the same source and date.
+func keepDate(tx *sql.Tx, rev, was int64) error {
+	var page int64
+	var asof, source, last string
+	var joined bool
+	err := tx.QueryRow(`select r.page, coalesce(r.asof,''), coalesce(r.source,''), r.combines is not null from revisions r where id=?`, was).Scan(&page, &asof, &source, &joined)
+	if err != nil || asof == "" {
+		return err
+	}
+	if err = tx.QueryRow(`select max(r.asof) from revisions r where `+sameText+` and r.id<>?`, page, dayOf(asof), source, joined, rev).Scan(&last); err != nil {
+		return err
+	}
+	if last, err = nextSecond(last); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`update revisions set (asof_from,asof,source,combines,fixes)=(select asof_from,?,source,combines,id from revisions where id=?) where id=?`, last, was, rev)
+	return err
+}
+
+// mayCorrect says why someone can't correct the dated texts of a page. A module can replace it.
+var mayCorrect = func(s *Server, u *User, title string) error { return nil }
+
+// correct opens the editor with a dated text that need not be the page's current one, and saves the correction.
+func (s *Server) correct(w http.ResponseWriter, r *http.Request) {
+	var p Page
+	var rev, newest int64
+	err := s.r.QueryRow(`select r.id, p.id, p.title, p.rev from revisions r join pages p on p.id=r.page where r.key=? and r.asof is not null and p.deleted=0`, r.PathValue("key")).Scan(&rev, &p.ID, &p.Title, &p.Rev)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	u := s.user(r)
+	if u == nil && r.Method == "GET" {
+		http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.Path), http.StatusSeeOther)
+		return
+	} else if u == nil {
+		http.Error(w, "Not saved: sign in first, in another tab. Your text is still here.", http.StatusUnauthorized)
+		return
+	}
+	if err = mayCorrect(s, u, p.Title); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	v := s.version(rev)
+	same := []any{p.ID, dayOf(v.Asof), v.Source, len(v.Combines) > 0}
+	if err = s.r.QueryRow(`select r.id from revisions r where `+sameText+` and r.hidden=0 order by r.asof desc, r.id desc limit 1`, same...).Scan(&newest); err != nil {
+		http.Error(w, "An admin has hidden this text.", http.StatusForbidden)
+		return
+	}
+	if r.Method == "GET" {
+		if newest == p.Rev {
+			http.Redirect(w, r, pageURL(p.Title)+"?edit", http.StatusFound)
+			return
+		} else if newest != rev { // go on from what others corrected
+			http.Redirect(w, r, "/correct/"+s.version(newest).Key, http.StatusFound)
+			return
+		}
+		if p.Text, _, err = s.text(rev); err != nil {
+			fail(w, err)
+			return
+		}
+		p.Rev = rev
+		s.html(w, r, "edit", p.Title, map[string]any{"P": &p, "Base": rev, "Action": r.URL.Path, "Keeps": true})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
+	if err = r.ParseForm(); err != nil {
+		http.Error(w, "The page is larger than 8 MB.", http.StatusRequestEntityTooLarge)
+		return
+	}
+	text := strings.ReplaceAll(strings.ToValidUTF8(r.PostFormValue("text"), "\uFFFD"), "\r\n", "\n")
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	key := v.Key
+	err = func() error {
+		tx, err := s.w.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err = tx.QueryRow(`select r.id from revisions r where `+sameText+` and r.hidden=0 order by r.asof desc, r.id desc limit 1`, same...).Scan(&newest); err != nil {
+			return err
+		}
+		if old, _, err := s.text(rev); newest != rev || err != nil {
+			return errors.Join(err, ErrConflict)
+		} else if old == text {
+			return nil
+		}
+		d := Dated{Title: p.Title, Text: text, Comment: r.PostFormValue("comment"), Author: u.Name, Added: time.Now().Unix(), Source: v.Source, Combines: v.Combines}
+		var from sql.NullString
+		if err = tx.QueryRow(`select asof_from, 'r'||lower(hex(randomblob(5))) from revisions where id=?`, rev).Scan(&from, &d.ID); err != nil {
+			return err
+		}
+		d.From = from.String
+		if err = tx.QueryRow(`select max(r.asof) from revisions r where `+sameText, same...).Scan(&d.To); err != nil {
+			return err
+		}
+		if d.To, err = nextSecond(d.To); err != nil {
+			return err
+		}
+		key = d.ID
+		if _, _, err = addDated(tx, d); err != nil {
+			return err
+		}
+		if err = tx.QueryRow(`select id from revisions where key=?`, key).Scan(&p.Rev); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}()
+	switch {
+	case errors.Is(err, ErrConflict):
+		http.Error(w, "Not saved: someone else corrected this text since you opened it. Your text is still here.", http.StatusConflict)
+		return
+	case errors.As(err, new(Refused)):
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	case err != nil:
+		fail(w, err)
+		return
+	}
+	for _, m := range modules {
+		if m.Wrote != nil && key != v.Key {
+			if err := m.Wrote(s, r, u, &p); err != nil {
+				log.Print(err)
+			}
+		}
+	}
+	to := pageURL(p.Title) + "?rev=" + key
+	w.Header().Set("X-Page", to)
+	if r.Header.Get("X-Editor") != "" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
 // rank puts modern edits after every historical text, however old the import,
-// and a combined text after the source texts of its date.
-const rank = `(r.asof is null) desc, r.asof desc, (r.combines is not null) desc, r.id desc`
+// and a combined text after the source texts of its day, corrected or not.
+const rank = `(r.asof is null) desc, substr(r.asof,1,10) desc, (r.combines is not null) desc, r.asof desc, r.id desc`
 
 // Every version gets a lasting id. The trigger stays in the wiki file, so this also happens while the module is left out.
 const keyTrigger = `create trigger if not exists revision_key_new after insert on revisions when new.key is null
@@ -177,15 +343,30 @@ type Dated struct {
 	Combines []string `json:"combines,omitempty"` // ids of the versions put together in this one
 	Title    string   `json:"title"`
 	From     string   `json:"from,omitempty"`
-	To       string   `json:"to,omitempty"`
+	To       string   `json:"to,omitempty"` // a day, with a time for a correction
 	Source   string   `json:"source,omitempty"`
 	Comment  string   `json:"comment,omitempty"`
-	Author   string   `json:"author,omitempty"`
+	Author   string   `json:"author,omitempty"` // of an edit; whoever made a bulk correction, if "added" is missing
 	Added    int64    `json:"added,omitempty"`
 	Text     string   `json:"text"`
 }
 
 var dayRe = regexp.MustCompile(`^\d{4}-\d\d-\d\d$`)
+var timeRe = regexp.MustCompile(`^\d{4}-\d\d-\d\d(T([01]\d|2[0-3]):[0-5]\d:[0-5]\d)?$`)
+
+// clashes are texts that were corrected on the wiki at the same second as in the file being loaded.
+// The rest of the file's corrections of such a text would cover the wiki's, so they stay out.
+var clashes = map[string]bool{}
+
+func reportClashes() {
+	if len(clashes) == 0 {
+		return
+	}
+	fmt.Printf("%d texts have other corrections on the wiki, so those in the file were left out. Export these texts and correct them again:\n", len(clashes))
+	for _, t := range slices.Sorted(maps.Keys(clashes)) {
+		fmt.Println("  " + t)
+	}
+}
 
 // importHistory adds dated revisions. A page shows the newest text by historical
 // date, but a modern edit always stays on top. The same line twice adds nothing.
@@ -210,8 +391,8 @@ func (s *Store) importHistory(r io.Reader) (added, same, under int, err error) {
 		if !validTitle(d.Title) {
 			return added, same, under, fmt.Errorf("entry %d: %q: %w", n, d.Title, ErrTitle)
 		}
-		if d.To != "" && (!dayRe.MatchString(d.To) || d.From != "" && (!dayRe.MatchString(d.From) || d.From > d.To)) {
-			return added, same, under, fmt.Errorf("entry %d, %s: dates must be YYYY-MM-DD, earliest first", n, d.Title)
+		if d.To != "" && (!timeRe.MatchString(d.To) || d.From != "" && (!dayRe.MatchString(d.From) || d.From > d.To)) {
+			return added, same, under, fmt.Errorf("entry %d, %s: dates must be YYYY-MM-DD, earliest first, and the last can have a time, as in 1784-09-18T00:00:01", n, d.Title)
 		}
 		if tx == nil {
 			if tx, err = s.w.Begin(); err != nil {
@@ -243,7 +424,11 @@ func (s *Store) importHistory(r io.Reader) (added, same, under int, err error) {
 
 func addDated(tx *sql.Tx, d Dated) (added, top bool, err error) {
 	d.Text = strings.ReplaceAll(d.Text, "\r\n", "\n")
-	fresh := d.Author == "" && d.Added == 0
+	d.To = strings.TrimSuffix(d.To, "T00:00:00")
+	fresh := d.Added == 0
+	if fresh && d.Author != "" && d.Author != "import" { // loaded in bulk, so not one of the recent edits
+		d.Comment, d.Author = strings.TrimSuffix(d.Author+": "+d.Comment, ": "), ""
+	}
 	if d.Author == "" {
 		d.Author = "import"
 	}
@@ -294,23 +479,44 @@ func addDated(tx *sql.Tx, d Dated) (added, top bool, err error) {
 	}
 	combines := strings.Join(d.Combines, " ")
 	var fixes any
-	rows, err := tx.Query(`select r.id, r.text from revisions r where page=? and asof is ? and source is ? and combines is ? order by r.id`, id, null(d.To), null(d.Source), null(combines))
+	rows, err := tx.Query(`select r.id, r.text, r.asof from revisions r where `+sameText+` order by r.asof, r.id`, id, dayOf(d.To), d.Source, combines != "")
+	if d.To == "" {
+		rows, err = tx.Query(`select r.id, r.text, '' from revisions r where page=? and asof is null and source is ? and combines is ? order by r.id`, id, null(d.Source), null(combines))
+	}
 	if err != nil {
 		return
 	}
+	last, taken := "", false
+	timed := len(d.To) > 10
 	for rows.Next() {
 		var old int64
 		var b []byte
-		rows.Scan(&old, &b)
-		if t, _ := unpack(b); t == d.Text {
+		var asof string
+		if err = rows.Scan(&old, &b, &asof); err != nil {
+			rows.Close()
+			return
+		}
+		// A correction may go back to an older text, so with a time only that or a later one is the same.
+		if t, _ := unpack(b); t == d.Text && (!timed || asof >= d.To) {
 			rows.Close()
 			return false, false, nil
 		}
-		if d.To != "" {
+		if d.To != "" && (!timed || asof < d.To) {
 			fixes = old
 		}
+		last, taken = asof, taken || asof == d.To
 	}
 	rows.Close()
+	if timed && fresh {
+		if text := d.Title + ", " + d.To[:4] + ", " + d.Source; clashes[text] || taken {
+			clashes[text] = true
+			return false, false, nil
+		}
+	} else if last != "" && !timed {
+		if d.To, err = nextSecond(last); err != nil {
+			return
+		}
+	}
 	r, err := tx.Exec(`insert into revisions(page,time,author,comment,size,text,asof_from,asof,source,fixes,combines,key) values(?,?,?,?,?,?,?,?,?,?,?,coalesce(?,'r'||lower(hex(randomblob(5)))))`,
 		id, d.Added, d.Author, d.Comment, len(d.Text), pack(d.Text), null(d.From), null(d.To), null(d.Source), fixes, null(combines), null(d.ID))
 	if err != nil {
@@ -389,6 +595,14 @@ func yearOf(day string) string {
 	return y
 }
 
+// Later says how many seconds after the text itself a correction is dated.
+func (v Version) Later() int {
+	if t, err := time.Parse(timeForm, v.Asof); err == nil {
+		return t.Hour()*3600 + t.Minute()*60 + t.Second()
+	}
+	return 0
+}
+
 func (s *Store) versions(p *Page) (l []Version, err error) {
 	rows, err := s.r.Query(`select r.id,r.time,r.size,r.author,r.comment,r.hidden,coalesce(r.source,''),coalesce(r.asof_from,''),coalesce(r.asof,''),coalesce(r.fixes,0),r.key,coalesce(r.combines,'')
 		from revisions r where page=? order by `+rank+` limit 500`, p.ID)
@@ -404,7 +618,8 @@ func (s *Store) versions(p *Page) (l []Version, err error) {
 		}
 		v.Combines = strings.Fields(combines)
 		v.Current = v.ID == p.Rev
-		if n := len(l); n > 0 {
+		v.Prev = v.Fixes // a correction is compared with the text it corrects
+		if n := len(l); n > 0 && l[n-1].Prev == 0 {
 			l[n-1].Prev = v.ID
 		}
 		l = append(l, v)
@@ -430,7 +645,7 @@ func (s *Store) at(page int64, when string) (int64, error) {
 		return 0, fmt.Errorf("write the date as 1775, 1775-06 or 1775-06-30")
 	}
 	var rev int64
-	err := s.r.QueryRow(`select r.id from revisions r where page=? and hidden=0 and `+asofExpr+`<=? order by `+rank+` limit 1`, page, when).Scan(&rev)
+	err := s.r.QueryRow(`select r.id from revisions r where page=? and hidden=0 and `+asofExpr+`<=? order by `+rank+` limit 1`, page, when+"T99").Scan(&rev)
 	return rev, err
 }
 
