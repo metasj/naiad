@@ -386,8 +386,11 @@ func fail(w http.ResponseWriter, err error) {
 // unspace closes the gaps that links and bold words leave before a comma, a full stop or a bracket.
 var unspace = strings.NewReplacer(" ,", ",", " .", ".", " )", ")")
 
+// unseen are comments, which readers don't see on the page either. Search still finds their words.
+var unseen = regexp.MustCompile(`(?s)<!--.*?-->`)
+
 func snippet(text, q string) string {
-	t := unspace.Replace(strings.Join(strings.Fields(plain(text)), " "))
+	t := unspace.Replace(strings.Join(strings.Fields(plain(unseen.ReplaceAllString(text, " "))), " "))
 	low := strings.ToLower(t)
 	at := 0
 	if len(low) == len(t) {
@@ -414,7 +417,7 @@ func brief(text string) (first, source string) {
 	if m := sourceLine.FindStringSubmatch(head); m != nil {
 		source = m[1]
 	}
-	for _, p := range strings.Split(boxBlock.ReplaceAllString(body, ""), "\n\n") {
+	for _, p := range strings.Split(unseen.ReplaceAllString(boxBlock.ReplaceAllString(body, ""), ""), "\n\n") {
 		p = strings.TrimSpace(p)
 		for strings.HasPrefix(p, "#") {
 			_, p, _ = strings.Cut(p, "\n")
@@ -481,6 +484,14 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		for _, m := range modules {
 			if m.View != nil && m.View(s, w, r, p, rev) {
 				return
+			}
+		}
+	}
+	if u != nil && rev == p.Rev && !q.Has("rev") && !q.Has("history") && !q.Has("brief") {
+		for _, m := range modules {
+			if m.Own != nil && m.Own(s, r, u, p) {
+				missing, rev = false, p.Rev
+				break
 			}
 		}
 	}
@@ -722,7 +733,21 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 		form = r.Form
 	}
 	b, _ := strconv.ParseInt(base, 10, 64)
-	p, _, err := s.save(r.PathValue("title"), strings.ToValidUTF8(text, "\uFFFD"), u.Name, comment, b, form)
+	text = strings.ToValidUTF8(text, "\uFFFD")
+	var p *Page
+	var err error
+	for _, m := range modules {
+		if m.Take == nil {
+			continue
+		}
+		if kept, e := m.Take(s, u, r.PathValue("title"), text, comment, b); kept || e != nil {
+			p, err = &Page{Title: cleanTitle(r.PathValue("title")), Rev: b}, e
+			break
+		}
+	}
+	if p == nil {
+		p, _, err = s.save(r.PathValue("title"), text, u.Name, comment, b, form)
+	}
 	switch {
 	case errors.Is(err, ErrConflict):
 		if h, ok := err.(http.Handler); ok && r.Header.Get("X-Editor") != "" {

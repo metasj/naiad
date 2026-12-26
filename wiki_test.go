@@ -15,6 +15,7 @@ func setup(t *testing.T) (*Server, func(method, path, token, body string, h ...s
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { st.r.Close(); st.w.Close() }) // Windows removes no open file
 	s := &Server{Store: st, name: "Test"}
 	srv := httptest.NewServer(s.handler())
 	t.Cleanup(srv.Close)
@@ -281,5 +282,19 @@ func TestBrief(t *testing.T) {
 		if a, b := brief(x[0]); a != x[1] || b != x[2] {
 			t.Errorf("brief: %q %q, want %q %q", a, b, x[1], x[2])
 		}
+	}
+}
+
+func TestHiddenComments(t *testing.T) {
+	s, do := setup(t)
+	text := "<!-- a secretary\n\nwrote this -->\n\nThe horse <!-- or pony --> is an animal.\n"
+	s.save("Horse", text, "ann", "", 0)
+	for _, q := range []string{"animal", "secretary"} {
+		if _, b := do("GET", "/search?q="+q, "", ""); !strings.Contains(b, "The horse is an animal.") || strings.Contains(b, "wrote this") || strings.Contains(b, "pony") {
+			t.Error(q, b)
+		}
+	}
+	if first, _ := brief(text); first != "The horse is an animal." {
+		t.Error(first)
 	}
 }
