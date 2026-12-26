@@ -1,18 +1,18 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"html/template"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -85,10 +85,7 @@ func heavy(text string) bool {
 var (
 	oneLayout  = make(chan bool, 1) // second processes at a time
 	someAtOnce = make(chan bool, 4) // texts the server itself lays out at a time
-	failed     = struct {
-		sync.Mutex
-		at map[[32]byte]time.Time
-	}{at: map[[32]byte]time.Time{}}
+	failed     sync.Map             // for an hour, the hashes of texts that were too heavy
 )
 
 const (
@@ -99,10 +96,7 @@ const (
 // aside lays out a text in a second process.
 func (s *Server) aside(text string) (template.HTML, error) {
 	key := sha256.Sum256([]byte(text))
-	failed.Lock()
-	t := failed.at[key]
-	failed.Unlock()
-	if time.Since(t) < time.Hour {
+	if _, ok := failed.Load(key); ok {
 		return tooHeavy, nil
 	}
 	ctx, stop := context.WithTimeout(context.Background(), layoutWait)
@@ -117,47 +111,31 @@ func (s *Server) aside(text string) (template.HTML, error) {
 	if err := s.r.QueryRow(`select file from pragma_database_list where name='main'`).Scan(&db); err != nil {
 		return "", err
 	}
-	c := exec.CommandContext(ctx, "/proc/self/exe", "-db", db, "-files", s.files, "layout")
-	c.Env = append(os.Environ(), "GOMEMLIMIT=160MiB", "NAIAD_LAYOUT=1")
-	c.Stdin = strings.NewReader(text)
-	c.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-	out, err := c.StdoutPipe()
+	program, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	if err = c.Start(); err != nil {
-		return "", err
-	}
-	var b bytes.Buffer
-	n, _ := io.Copy(&b, io.LimitReader(out, layoutOutput+1))
-	if n > layoutOutput {
-		c.Process.Kill()
-	}
-	if err = c.Wait(); err == nil {
-		return template.HTML(b.String()), nil
+	c := exec.CommandContext(ctx, program, "-db", db, "-files", s.files, "layout")
+	c.Env = append(os.Environ(), "GOMEMLIMIT="+strconv.Itoa(layoutData-96<<20), "NAIAD_LAYOUT=1")
+	c.Stdin = strings.NewReader(text)
+	out, err := c.Output()
+	if err == nil {
+		return template.HTML(out), nil
 	}
 	log.Print("a page could not be laid out: ", err)
-	if ctx.Err() != nil && n <= layoutOutput {
+	if ctx.Err() != nil {
 		return tooBusy, nil
 	}
-	failed.Lock()
-	if len(failed.at) > 10000 {
-		clear(failed.at)
-	}
-	failed.at[key] = time.Now()
-	failed.Unlock()
+	failed.Store(key, true)
+	time.AfterFunc(time.Hour, func() { failed.Delete(key) })
 	return tooHeavy, nil
 }
 
 // layout is the second process: it reads a text and writes HTML. Its own errors stay out of the log,
 // because running out of memory prints a page of them.
 func layout(db, files string) error {
-	os.WriteFile("/proc/self/oom_score_adj", []byte("1000"), 0) // if memory runs out all the same, this process goes first
-	syscall.Setpriority(syscall.PRIO_PROCESS, 0, 10)
-	for what, most := range map[int]uint64{syscall.RLIMIT_CPU: layoutCPU, syscall.RLIMIT_DATA: layoutData, syscall.RLIMIT_CORE: 0} {
-		if err := syscall.Setrlimit(what, &syscall.Rlimit{Cur: most, Max: most}); err != nil {
-			return err
-		}
+	if err := limits(); err != nil {
+		return err
 	}
 	r, err := openReaders(db, 4, 1)
 	if err != nil {
@@ -168,9 +146,10 @@ func layout(db, files string) error {
 		return err
 	}
 	h, err := (&Server{Store: &Store{r, r}, files: files}).layOut(string(text))
-	if err == nil {
-		_, err = io.WriteString(os.Stdout, string(h))
+	if err != nil || len(h) > layoutOutput {
+		return errors.Join(err, errors.New("no layout"))
 	}
+	_, err = io.WriteString(os.Stdout, string(h))
 	return err
 }
 
