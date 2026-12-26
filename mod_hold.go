@@ -226,10 +226,12 @@ func (s *Store) heldEdits(where string, args ...any) (l []heldEdit, err error) {
 	return l, rows.Err()
 }
 
-// differs fills in what an edit changes in the version it was made on.
+// differs fills in what an edit changes in the version it was made on. That number came with the edit,
+// so it only counts if it is a version of this page that everybody can read.
 func (s *Store) differs(h *heldEdit) {
 	old := ""
-	if h.Base != 0 {
+	var ok bool
+	if s.r.QueryRow(`select exists(select 1 from revisions r join pages p on p.id=r.page where r.id=? and r.hidden=0 and p.deleted=0 and p.title=?)`, h.Base, h.Title).Scan(&ok); ok {
 		old, _, _ = s.text(h.Base)
 	}
 	if h.Before, h.After = len(old), len(h.Text); h.Before+h.After >= 1<<20 {

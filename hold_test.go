@@ -205,3 +205,21 @@ func TestHold(t *testing.T) {
 		t.Error("not watched")
 	}
 }
+
+// The version an edit names as its base can be any number, also that of a text only admins may read.
+func TestHeldBase(t *testing.T) {
+	s, _ := setup(t)
+	s.save("Plough", "one\n", "Old", "", 0)
+	a, _, _ := s.save("Other", "PRIVATE\n", "Old", "", 0)
+	s.w.Exec(`update pages set deleted=1 where id=?`, a.ID)
+	p, _ := s.find("Plough")
+	b, _, _ := s.save("Plough", "one\n\nPRIVATE\n", "Old", "", p.Rev)
+	s.save("Plough", "one\n\ntwo\n", "Old", "", b.Rev)
+	s.w.Exec(`update revisions set hidden=1 where id=?`, b.Rev)
+	for _, base := range []int64{a.Rev, b.Rev} {
+		h := heldEdit{Title: "Plough", Base: base, Text: "x\n"}
+		if s.differs(&h); strings.Contains(h.Removed, "PRIVATE") {
+			t.Error("reviewers see a hidden text", base)
+		}
+	}
+}
