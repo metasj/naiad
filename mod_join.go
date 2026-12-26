@@ -442,19 +442,19 @@ func (s *Server) below(page, rev int64) (id int64, err error) {
 }
 
 // change gives what version rev changed on version was (0 for a new page): the sizes in bytes and the lines taken out and put in.
-// Of a huge page it gives only the sizes.
+// Of a huge page it gives only the sizes, and so it does where one of the two is hidden.
 func (s *Server) change(was, rev int64) (before, after int, removed, added string, err error) {
-	now, _, err := s.text(rev)
+	now, secret, err := s.text(rev)
 	if err != nil {
 		return
 	}
-	old := ""
+	old, oldSecret := "", false
 	if was != 0 {
-		if old, _, err = s.text(was); err != nil {
+		if old, oldSecret, err = s.text(was); err != nil {
 			return
 		}
 	}
-	if before, after = len(old), len(now); before+after >= 1<<20 {
+	if before, after = len(old), len(now); before+after >= 1<<20 || secret || oldSecret {
 		return
 	}
 	var del, add strings.Builder
