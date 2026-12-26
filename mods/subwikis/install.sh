@@ -23,17 +23,16 @@ for f in "$FROM"/charters/*.md; do
 done
 cp "$FROM"/*.jsonl.gz "$WORK/"
 chown -R naiad: "$WORK"
-KEEP=/srv/naiad/backup/before-subwikis-$(date +%Y%m%d-%H%M%S).db
+. "$HERE/deploy/keep.sh"
 wiki() { runuser -u naiad -- /usr/local/bin/naiad -db "$DB" "$@"; }
 systemctl stop naiad
-wiki backup "$KEEP" || { systemctl start naiad; echo "No backup could be made, so nothing was moved."; exit 1; }
+keep before-subwikis || { systemctl start naiad; echo "No backup could be made, so nothing was moved."; exit 1; }
 echo "Moving the texts. This takes a few minutes, and the wiki is off meanwhile."
 if wiki import "$WORK/charters" && wiki subwikis "$WORK"/*.jsonl.gz; then
     systemctl start naiad
-    echo "Done. The wiki as it was before the move is in $KEEP"
+    echo "Done. The wiki as it was before the move is in the backup $KEEP"
 else
-    rm -f "$DB-wal" "$DB-shm"
-    install -o naiad -g naiad -m 644 "$KEEP" "$DB"
+    putback
     systemctl start naiad
     echo "Moving failed. The wiki is back as it was before the move."
     exit 1
