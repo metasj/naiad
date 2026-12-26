@@ -83,6 +83,7 @@ SupplementaryGroups=naiad
 ExecStart=/usr/local/bin/naiad-sandbox
 Restart=always
 MemoryMax=300M
+OOMPolicy=continue
 CPUWeight=20
 NoNewPrivileges=yes
 ProtectSystem=strict

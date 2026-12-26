@@ -28,11 +28,11 @@ const (
 	plainText   = 100 << 10 // up to here, and with few marks, a text is laid out by the server itself
 	plainMarks  = 8000
 	plainCells  = 100000
-	plainOutput = 8 << 20
+	plainOutput = 2 << 20
 
 	layoutCPU    = 5         // seconds
-	layoutData   = 256 << 20 // bytes the second process may ask for
-	layoutOutput = 16 << 20
+	layoutData   = 192 << 20 // bytes the second process may ask for; it gets to hold about half
+	layoutOutput = 4 << 20
 	layoutWait   = 20 * time.Second
 )
 
@@ -118,7 +118,7 @@ func (s *Server) aside(text string) (template.HTML, error) {
 		return "", err
 	}
 	c := exec.CommandContext(ctx, "/proc/self/exe", "-db", db, "-files", s.files, "layout")
-	c.Env = append(os.Environ(), "GOMEMLIMIT=160MiB", "NAIAD_LAYOUT=1")
+	c.Env = append(os.Environ(), "GOMEMLIMIT=96MiB", "NAIAD_LAYOUT=1")
 	c.Stdin = strings.NewReader(text)
 	c.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	out, err := c.StdoutPipe()
