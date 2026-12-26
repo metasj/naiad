@@ -12,4 +12,4 @@ Everyone can sign up and save at once. What differs is who sees the result. Need
 
 For programs: `GET /review?json`, and `POST /review` with `do=yes` or `no` and `id`, or for moderators `do=clean` or `refuse` with one `name` or more, `do=watch` and `do=unwatch`.
 
-Not held yet, and closed to uncertain accounts until an edit of theirs is approved: comments and their translations, pictures, error reports, undoing. With the module `drafts`, others can still read an account's unfinished drafts. Held edits are kept 30 days. The numbers are at the top of `mod_hold.go`.
+Not held yet, and closed to uncertain accounts until an edit of theirs is approved: comments and their translations, pictures, error reports, undoing. With the module `drafts`, others can still read an account's unfinished drafts. Held edits are kept 30 days, and 100 MB of them at most: beyond that the oldest ones of messy accounts go first. The numbers are at the top of `mod_hold.go`.
