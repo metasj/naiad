@@ -36,6 +36,7 @@ const (
 	newSends    = 30             // saves, comments and uploads an hour, while new
 	newPages    = 5              // new pages an hour, while new
 	newFiles    = 5              // uploads an hour, while new
+	newBytes    = 300 << 10      // the most that one save or preview may hold, while new
 	newLinks    = 3              // links to other sites added by one edit, while new
 	perAddress  = 3              // accounts a day from one address
 	perDay      = 300            // accounts a day in all
@@ -109,6 +110,9 @@ func joinGuard(s *Server, r *http.Request, u *User) error {
 	blocked, fresh := accountState(s.r, u.Name)
 	if blocked {
 		return Refused("An admin has blocked this account, so it can only read.")
+	}
+	if fresh && r.URL.Path != "/upload" && (r.ContentLength < 0 || r.ContentLength > newBytes) {
+		return Refused("A new account can send pages of up to " + strconv.Itoa(newBytes>>10) + " KB. Your text is still here: make it shorter, or ask an admin to lift the limits.")
 	}
 	if !fresh || r.URL.Path == "/preview" || r.URL.Path == "/exists" || strings.HasPrefix(r.URL.Path, "/draft/") {
 		return nil
