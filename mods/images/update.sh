@@ -5,6 +5,7 @@ set -eu
 UNIT=/etc/systemd/system/naiad-backup.service
 [ -f "$UNIT" ] || exit 0
 grep -q ' -t files ' "$UNIT" && exit 0
+grep -q naiad-backup "$UNIT" && exit 0
 cat >> "$UNIT" <<'U'
 ExecStart=/bin/sh -c 'mkdir -p files && find /srv/naiad/files -maxdepth 1 -type f ! -name ".*" -exec cp -pu -t files -- {} +'
 U
