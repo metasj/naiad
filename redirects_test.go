@@ -61,12 +61,12 @@ func TestRedirects(t *testing.T) {
 		}
 	}
 	if x := export(); strings.Count(x, "\n") != 8 || !strings.Contains(x, "\nSmall petal\tBluebell\t\tbroader\n") || !strings.Contains(x, "Bells, blue\tBluebell\n") || !strings.Contains(x, "Blue flower garden\tBluebell\tIn Gardens\n") ||
-		!strings.Contains(x, "Viola tricolor\tPansy\n") || !strings.Contains(x, "Johnny-Jump-Up\tPansy\n") {
+		!strings.Contains(x, "Viola tricolor\tHeartsease\n") || !strings.Contains(x, "Johnny-Jump-Up\tHeartsease\n") {
 		t.Error("export:\n" + x)
 	}
 	_, b := do("GET", "/w/Pansy", "", "")
 	for _, want := range []string{`<a href="/w/Bluebell">blue bell</a>`, `<a href="/w/Bluebell#Other">bells</a>`, `<a href="/w/Bluebell#In_Gardens">`, `<a href="/w/Pansy">Viola`,
-		`<a href="/w/Nothing" class="new">`, "Also found under: Johnny-Jump-Up · Viola tricolor"} {
+		`<a href="/w/Nothing" class="new">`} {
 		if !strings.Contains(b, want) {
 			t.Errorf("no %s in\n%s", want, b)
 		}
@@ -74,6 +74,9 @@ func TestRedirects(t *testing.T) {
 	if _, b = do("GET", "/w/Bluebell", "", ""); !strings.Contains(b, "Also found under: Bells, blue · Blue bell</div>") ||
 		!strings.Contains(b, "Also covers: Blue flower garden (In Gardens) · Lost corner (No such part) · Petal · Small petal</div>") {
 		t.Error("foot of the page: ", b)
+	}
+	if _, b = do("GET", "/w/Heartsease?redirect", "", ""); !strings.Contains(b, "Also found under: Johnny-Jump-Up · Viola tricolor") {
+		t.Error("foot of a redirect page: ", b)
 	}
 	goes := func(from, to string) {
 		t.Helper()
@@ -101,6 +104,17 @@ func TestRedirects(t *testing.T) {
 	goes("/w/Blue_bell", "/w/Hyacinthoides?redirect#Species")
 	goes("/w/Blue_flower_garden", "/w/Hyacinthoides?redirect#In_Gardens")
 
+	// One edit must not move the names of an article for good.
+	turned, _ := s.load("Bluebell")
+	if _, _, err := s.save("Bluebell", p.Text, "ann", "", turned.Rev); err != nil {
+		t.Fatal(err)
+	}
+	goes("/w/Blue_bell", "/w/Bluebell?redirect")
+	goes("/w/Petal", "/w/Bluebell?redirect")
+	p, _ = s.load("Bluebell")
+	s.save("Bluebell", turned.Text, "ann", "", p.Rev)
+	goes("/w/Petal", "/w/Hyacinthoides?redirect#Species")
+
 	// A page wins, and the row comes back when the page is gone.
 	page("Blue bell", "# Blue bell\n\nA boat.\n")
 	if _, b = do("GET", "/w/Pansy", "", ""); !strings.Contains(b, `<a href="/w/blue_bell">blue bell</a>`) {
@@ -111,12 +125,18 @@ func TestRedirects(t *testing.T) {
 	if _, b = do("GET", "/w/Pansy", "", ""); !strings.Contains(b, `<a href="/w/Hyacinthoides#Species">blue bell</a>`) {
 		t.Error("the row did not come back")
 	}
-	// No page any more at the end: the titles are missing ones again.
+	// No page any more at the end: the redirect page is the last one there is, and without it the titles are missing ones again.
 	p, _ = s.load("Hyacinthoides")
 	s.setDeleted(p, true)
-	if _, b = do("GET", "/w/Pansy", "", ""); !strings.Contains(b, `<a href="/w/blue_bell" class="new">`) {
+	if _, b = do("GET", "/w/Pansy", "", ""); !strings.Contains(b, `<a href="/w/Bluebell">blue bell</a>`) {
 		t.Error("a link leads to a deleted page")
 	}
+	q, _ := s.load("Bluebell")
+	s.setDeleted(q, true)
+	if _, b = do("GET", "/w/Pansy", "", ""); !strings.Contains(b, `<a href="/w/blue_bell" class="new">`) {
+		t.Error("a link leads to nothing and does not say so")
+	}
+	s.setDeleted(q, false)
 	s.setDeleted(p, false)
 
 	// Loading again replaces the list; another list keeps out of it.
