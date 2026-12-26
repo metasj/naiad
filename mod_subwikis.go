@@ -14,11 +14,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -507,6 +509,7 @@ func sortFiles(s *Server, files []string) error {
 	if len(files) == 0 {
 		return errors.New("name at least one file")
 	}
+	signal.Ignore(syscall.SIGPIPE) // nobody has to stay and watch
 	charters, err := subwikis(s.r)
 	if err != nil {
 		return err
