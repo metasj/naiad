@@ -22,4 +22,16 @@ Then open http://127.0.0.1:3000. `-files` is the folder that holds the pictures.
 
 **Modules:** features beyond reading and editing are modules in `mods/`, and each can be left out. See [mods/README.md](mods/README.md).
 
-**Build:** `(cd ed && npm ci)`, then `sh build.sh`, or `sh build.sh NAME...` with only some modules. Test with `go test -tags sqlite_fts5 .`
+**Branches:** each has its own readme.
+
+| Branch | Holds |
+| --- | --- |
+| `main` | the basic version, kept as small and fast as it can be |
+| `modules` | `main` plus the places where a module can connect |
+| `mod/NAME` | `modules` plus one feature, such as `mod/refs` or `mod/tags` |
+| `all` | every module together |
+| `sandbox` | `main` plus a small program that hosts a version for everyone to try, with a fresh start every day |
+
+**To add a feature,** start a branch `mod/NAME` from `modules`, not from `main`. Read [FORMAT.md](FORMAT.md) for what every Naiad must leave alone, then `mods/README.md` in that branch; `mod/refs` is a short example. A fix for the basic version goes to `main` and is merged from there into the others.
+
+**Build:** you need Go 1.27, Node and a C compiler. `(cd ed && npm ci)`, then `sh build.sh`, or `sh build.sh NAME...` with only some modules. Test with `go test -tags sqlite_fts5 .`
