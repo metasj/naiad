@@ -3,6 +3,7 @@
 package main
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,11 +84,35 @@ func TestSubwikis(t *testing.T) {
 	for _, x := range []struct {
 		title, who string
 		code       int
-	}{{"Britannica/Wheat", ann, 403}, {"Britannica/New", bob, 403}, {"Before_1800/Wheat", bob, 204}} {
+	}{{"Britannica/Wheat", bob, 204}, {"Britannica/New", bob, 403}, {"Before_1800/Wheat", bob, 204}} {
 		w, _ := do("GET", "/w/"+x.title+"?raw", "", "")
 		rev := strings.Trim(w.Header.Get("ETag"), `"`)
 		if w, b := do("PUT", "/w/"+x.title, x.who, "# Changed\n", "If-Match", rev); w.StatusCode != x.code {
 			t.Error(x.title, w.StatusCode, b)
 		}
 	}
+
+	// that was a correction, which keeps its date; curators can be named
+	p, _ = s.load("Britannica/Wheat")
+	if l, _ := s.versions(p); len(l) != 3 || l[0].Asof != "1784-09-18T00:00:01" || l[0].Source != "EB2" || l[0].Author != "bob" || !l[0].Current {
+		t.Errorf("%+v", l)
+	}
+	do("PUT", "/w/subwiki:Britannica", ann, "---\nkind: source\ncurators: [ann, Cy]\n---\nTexts as published.\n", "If-Match", strings.Trim(etag(do, "subwiki:Britannica"), `"`))
+	for path, codes := range map[string][2]int{"/w/Britannica/Wheat?edit": {200, 403}, "/correct/raaaaaaaaaa": {200, 403}} {
+		for i, who := range []string{ann, bob} {
+			if w, b := do("GET", path, who, ""); w.StatusCode != codes[i] {
+				t.Error(path, i, w.StatusCode, b)
+			} else if i == 0 && !strings.Contains(b, "keeps its date and source") {
+				t.Error(path, "does not say that the date stays")
+			}
+		}
+	}
+	if w, _ := do("PUT", "/w/Britannica/Wheat", bob, "# Again\n", "If-Match", strings.Trim(etag(do, "Britannica/Wheat"), `"`)); w.StatusCode != 403 {
+		t.Error("not a curator", w.StatusCode)
+	}
+}
+
+func etag(do func(method, path, token, body string, h ...string) (*http.Response, string), title string) string {
+	w, _ := do("GET", "/w/"+title+"?raw", "", "")
+	return w.Header.Get("ETag")
 }

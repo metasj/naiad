@@ -2,7 +2,7 @@
 
 A subwiki is a group of pages under one name, with its own rules. `Britannica/Wheat` is the page Wheat of the subwiki Britannica. Everything is in ordinary pages, so a Naiad without this module still opens them all.
 
-**Charter.** The page `subwiki:Britannica` makes the subwiki. Its first paragraph is shown wherever the subwiki is listed, and its history dates the rules. With `kind: source` at the top, the texts stay as they were loaded: only the commands `import-history` and `subwikis` add to them, while comments stay open. Only admins change a charter.
+**Charter.** The page `subwiki:Britannica` makes the subwiki. Its first paragraph is shown wherever the subwiki is listed, and its history dates the rules. With `kind: source` at the top, its pages hold texts published elsewhere. New pages come only from the commands `import-history` and `subwikis`, and keep the titles of their source. Every edit is a correction of the transcription: it keeps the date and source of the text, one second later than the version it corrects (see the module history). `curators: ann, bob` lets only these editors and admins correct; without that line every editor can. Comments stay open. Only admins change a charter.
 
 **Topics.** Pages with the same title in different subwikis are about one topic. `/w/Wheat` shows them side by side, or opens the page when there is only one. If the wiki has a page Wheat outside the subwikis, that page is shown and names the others.
 

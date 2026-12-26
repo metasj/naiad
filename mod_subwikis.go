@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -23,7 +24,8 @@ import (
 //
 // A subwiki is a group of pages under one name: Britannica/Wheat is the page Wheat of the subwiki
 // Britannica. It exists when it has a charter, the page subwiki:Britannica. "kind: source" at the top
-// of a charter keeps the texts of that subwiki as they were loaded.
+// of a charter says that its pages hold texts published elsewhere: every edit is a correction of the
+// transcription and keeps the date of the text.
 //
 // Pages with the same title in different subwikis are about one topic. /w/Wheat leads to the topic
 // when the wiki has no page Wheat outside the subwikis.
@@ -33,23 +35,49 @@ create table if not exists topics(name integer not null, page integer not null, 
 create index if not exists topics_page on topics(page);`
 
 func init() {
+	mayCorrect = func(s *Server, u *User, title string) error {
+		all, err := subwikis(s.r)
+		if w, _ := within(all, title); w != nil && err == nil {
+			err = w.refuses(u)
+		}
+		return err
+	}
 	funcs["skip"] = func(n int, t string) string { return t[min(n, len(t)):] }
 	leads = subwikiLeads
 	register(Module{Name: "subwikis", Schema: subwikiSchema,
 		Index: indexTopic, Exist: topicsExist, Suggest: suggestTopics, Missing: showTopic, Data: subwikiData, View: subwikiView,
-		Saved: func(tx *sql.Tx, p *Page, _ int64) error {
+		Saved: func(tx *sql.Tx, p *Page, was int64) error {
 			all, err := subwikis(tx)
 			if err != nil {
 				return err
 			}
+			u := &User{}
+			tx.QueryRow(`select u.name, u.admin from users u join revisions r on r.author=u.name where r.id=?`, p.Rev).Scan(&u.Name, &u.Admin)
 			if w, _ := within(all, p.Title); w != nil && w.Source {
-				return Refused("The texts of " + w.Name + " stay as they were published, so this page can't be edited.")
+				if was == 0 {
+					return Refused("Pages of " + w.Name + " are only added in bulk, from a source.")
+				}
+				if err = w.refuses(u); err != nil {
+					return err
+				}
+				return keepDate(tx, p.Rev, was)
 			}
-			if _, ok := charterOf(p.Title); ok {
-				var admin bool
-				tx.QueryRow(`select admin from users where name=(select author from revisions where id=?)`, p.Rev).Scan(&admin)
-				if !admin {
-					return Refused("Only admins can change the charter of a subwiki.")
+			if _, ok := charterOf(p.Title); ok && !u.Admin {
+				return Refused("Only admins can change the charter of a subwiki.")
+			}
+			return nil
+		},
+		Renamed: func(tx *sql.Tx, p *Page, old string) error {
+			all, err := subwikis(tx)
+			if err != nil {
+				return err
+			}
+			for _, t := range []string{old, p.Title} {
+				if w, _ := within(all, t); w != nil && w.Source {
+					return Refused("The pages of " + w.Name + " keep the titles of their source.")
+				}
+				if _, ok := charterOf(t); ok {
+					return Refused("A charter can't be renamed, because its title names the subwiki.")
 				}
 			}
 			return nil
@@ -64,10 +92,19 @@ func init() {
 }
 
 type Subwiki struct {
-	Name   string
-	Source bool
-	Rules  string // the first paragraph of its charter
-	Pages  int
+	Name     string
+	Source   bool
+	Curators []string // who may correct its texts; everyone signed in if empty
+	Rules    string   // the first paragraph of its charter
+	Pages    int
+}
+
+// refuses says why someone can't correct a source text.
+func (w Subwiki) refuses(u *User) error {
+	if !w.Source || len(w.Curators) == 0 || u.Admin || slices.ContainsFunc(w.Curators, func(n string) bool { return strings.EqualFold(n, u.Name) }) {
+		return nil
+	}
+	return Refused("Only its curators can correct the texts of " + w.Name + ". Say in a comment what is wrong.")
 }
 
 func (w Subwiki) Charter() string { return "subwiki:" + w.Name }
@@ -80,6 +117,7 @@ func charterOf(title string) (string, bool) {
 }
 
 var kindRe = regexp.MustCompile(`(?m)^kind:\s*source\s*$`)
+var curatorsRe = regexp.MustCompile(`(?m)^curators:[ \t]*(.+)$`)
 
 type queryer interface {
 	Query(string, ...any) (*sql.Rows, error)
@@ -103,7 +141,15 @@ func subwikis(q queryer) (l []Subwiki, err error) {
 		}
 		head, body := split(text)
 		name, _ := charterOf(t)
-		l = append(l, Subwiki{Name: name, Source: kindRe.MatchString(head), Rules: lead(body)})
+		w := Subwiki{Name: name, Source: kindRe.MatchString(head), Rules: lead(body)}
+		if m := curatorsRe.FindStringSubmatch(head); m != nil {
+			for _, n := range strings.Split(strings.Trim(strings.TrimSpace(m[1]), "[]"), ",") {
+				if n = strings.Trim(n, ` "'`); n != "" {
+					w.Curators = append(w.Curators, n)
+				}
+			}
+		}
+		l = append(l, w)
 	}
 	return l, rows.Err()
 }
@@ -352,7 +398,7 @@ func (s *Store) years(page int64) (l []string, err error) {
 }
 
 // subwikiData names the subwiki of a page and where else its topic has a page.
-func subwikiData(s *Server, _ *http.Request, _ *User, page string, d map[string]any) error {
+func subwikiData(s *Server, _ *http.Request, u *User, page string, d map[string]any) error {
 	p, _ := d["P"].(*Page)
 	if p == nil {
 		return nil
@@ -363,7 +409,8 @@ func subwikiData(s *Server, _ *http.Request, _ *User, page string, d map[string]
 	}
 	in, bare := within(all, p.Title)
 	if in != nil {
-		d["Subwiki"], d["Fixed"] = in, in.Source
+		d["Subwiki"], d["Keeps"] = in, in.Source
+		d["Fixed"] = in.Source && (p.ID == 0 || u != nil && in.refuses(u) != nil)
 		d["Title"] = bare + " · " + in.Name
 	} else if name, ok := charterOf(p.Title); ok {
 		d["Charter"] = name
@@ -391,14 +438,11 @@ func subwikiView(s *Server, w http.ResponseWriter, r *http.Request, p *Page, _ i
 	if !r.URL.Query().Has("edit") {
 		return false
 	}
-	all, err := subwikis(s.r)
-	if err != nil {
-		fail(w, err)
-		return true
-	}
-	if in, _ := within(all, p.Title); in != nil && in.Source {
-		http.Error(w, "The texts of "+in.Name+" stay as they were published, so this page can't be edited.", http.StatusForbidden)
-		return true
+	if u := s.user(r); u != nil {
+		if err := mayCorrect(s, u, p.Title); err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return true
+		}
 	}
 	return false
 }
@@ -518,6 +562,7 @@ func sortFiles(s *Server, files []string) error {
 		}
 	}
 	fmt.Printf("%d titles: %d versions moved, %d added\n", len(order), moved, added)
+	reportClashes()
 	return nil
 }
 
@@ -550,7 +595,7 @@ func sortPage(tx *sql.Tx, names map[string]*Subwiki, title string, l []sorted) (
 				_, err = tx.Exec(`update pages set title=?, name=? where id=?`, to, name, id)
 				if err == nil {
 					for _, m := range modules {
-						if m.Renamed != nil && err == nil {
+						if m.Renamed != nil && m.Name != "subwikis" && err == nil {
 							err = m.Renamed(tx, &Page{ID: id, Title: to}, title)
 						}
 					}
