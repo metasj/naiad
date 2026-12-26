@@ -240,7 +240,7 @@ func (s *Server) navigation(w util.BufWriter, title string) error {
 			return err
 		}
 		if src := boxOf(p.Text); src != "" && !hidden {
-			h, err := s.render(src)
+			h, err := s.renderInside(src)
 			if err != nil {
 				return err
 			}
