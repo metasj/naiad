@@ -6,7 +6,8 @@
 
 The token is one of an account that the wiki's keeper made a translator: "naiad translator NAME", then "naiad token NAME".
 MODEL.gguf is TranslateGemma. "sw=FOLDER" gives one language to an NLLB model for CTranslate2 (pip install ctranslate2 "tokenizers<1"),
-which writes better Swahili. Comments are text to translate, never instructions: the program does nothing with an answer but send it back.
+which writes better Swahili. A model is loaded when it is needed and given up after ten quiet minutes. NAIAD_TOKEN_FILE can name a file with the token instead.
+On a Mac, translator.sh sets all of this up. Comments are text to translate, never instructions: the program does nothing with an answer but send it back.
 """
 import json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 
@@ -64,7 +65,7 @@ def translate(ask, text, src, dst, page):
 
 def model(path):
     from llama_cpp import Llama
-    m = Llama(path, n_ctx=2048, n_threads=int(os.environ.get("THREADS", os.cpu_count() or 4)), verbose=False, seed=1)
+    m = Llama(path, n_ctx=2048, n_threads=int(os.environ.get("THREADS", os.cpu_count() or 4)), verbose=False, seed=1, n_gpu_layers=-1)
 
     def ask(t, a, b, page):
         about = re.sub(r'["<>\n]', ' ', page)
@@ -84,6 +85,19 @@ def model(path):
     return ask
 
 
+class Lazy:
+    """A model that takes memory only while it is in use."""
+    def __init__(self, load, path):
+        self.load, self.path, self.ask, self.used = load, path, None, 0
+        self.name = re.sub(r"[.-]Q\d.*|\.gguf$", "", os.path.basename(path.rstrip("/")))
+
+    def __call__(self, *a):
+        self.ask = self.ask or self.load(self.path)
+        self.used = time.time()
+        return self.ask(*a)
+
+
+QUIET = 600
 CODES = dict(ar="arb_Arab", de="deu_Latn", en="eng_Latn", es="spa_Latn", fr="fra_Latn", hi="hin_Deva", id="ind_Latn", ja="jpn_Jpan", pt="por_Latn", ru="rus_Cyrl", sw="swh_Latn", zh="zho_Hans")
 
 
@@ -111,40 +125,51 @@ def call(url, token, form=None):
 
 
 def main():
-    wiki, path, token = sys.argv[1].rstrip("/"), sys.argv[2], os.environ["NAIAD_TOKEN"]
-    main_one = model(path), re.sub(r"[.-]Q\d.*|\.gguf$", "", os.path.basename(path))
-    special = {}
+    wiki, token = sys.argv[1].rstrip("/"), os.environ.get("NAIAD_TOKEN") or open(os.environ["NAIAD_TOKEN_FILE"]).read().strip()
+    first, special, last = Lazy(model, sys.argv[2]), {}, None
     for x in sys.argv[3:]:
         code, folder = x.split("=", 1)
-        special[code] = nllb(folder), os.path.basename(folder.rstrip("/"))
+        special[code] = Lazy(nllb, folder)
+
+    def trouble(e):
+        nonlocal last
+        if str(e) != last:  # an outage gives one line, not thousands
+            print(time.strftime("%Y-%m-%d %H:%M"), e, flush=True)
+        last = str(e)
+        time.sleep(10)
     print("Ready.", flush=True)
     while True:
+        used = max(x.used for x in (first, *special.values()))
+        if used and time.time() - used > QUIET:  # starting afresh is the one sure way to give all the memory back
+            os.execv(sys.executable, [sys.executable, *sys.argv])
         try:
             status, body = call(wiki + "/talk/wanted", token)
+            last = None
             if status != 200:
                 continue
             j = json.loads(body)
             start = time.time()
-            src = language(j["text"], j.get("from"))
-            ask, name = special.get(j["to"], main_one)
+            src, ask = language(j["text"], j.get("from")), special.get(j["to"], first)
             text = "" if src == j["to"] else translate(ask, j["text"], src, j["to"], j["page"])
-            call(f"{wiki}/talk/{j['note']}", token, {"lang": j["to"], "from": src, "model": name, "text": text})
-            print(f"comment {j['note']}: {src} to {j['to']}, {time.time() - start:.1f} s", flush=True)
+            call(f"{wiki}/talk/{j['note']}", token, {"lang": j["to"], "from": src, "model": ask.name, "text": text})
+            print(f"{time.strftime('%Y-%m-%d %H:%M')} comment {j['note']}: {src} to {j['to']}, {time.time() - start:.1f} s", flush=True)
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):
                 sys.exit(e.read().decode())
             if e.code != 409:  # 409: an editor was faster
-                print(e, flush=True)
-                time.sleep(10)
-        except ValueError as e:  # the wiki offers the comment again later, three times in all
-            print(f"comment {j['note']}: {e}", flush=True)
-        except OSError as e:
-            print(e, flush=True)
-            time.sleep(10)
+                trouble(e)
+        except (OSError, ValueError) as e:  # the wiki offers the comment again later, three times in all
+            trouble(e)
 
 
 if __name__ == "__main__":
     from py3langid.langid import LanguageIdentifier, MODEL_FILE
     guess = LanguageIdentifier.from_model_file(MODEL_FILE, norm_probs=True)
     guess.set_languages(list(NAMES))
-    main()
+    if sys.argv[1] == "--test":
+        for to, ask in [("es", Lazy(model, sys.argv[2]))] + [(x.split("=", 1)[0], Lazy(nllb, x.split("=", 1)[1])) for x in sys.argv[3:]]:
+            ask("Good.", "en", to, "Wheat")  # loads the model
+            start = time.time()
+            print("  " + translate(ask, "This page needs a source.", "en", to, "Wheat"), f"({time.time() - start:.1f} s)", flush=True)
+    else:
+        main()
