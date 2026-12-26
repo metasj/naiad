@@ -57,6 +57,9 @@ func draftData(s *Server, _ *http.Request, u *User, page string, d map[string]an
 	switch page {
 	case "edit":
 		p := d["P"].(*Page)
+		if d["Action"] != nil { // another text than the page's own, so its draft doesn't belong here
+			return
+		}
 		if m, e := s.mine(u.Name, p.Title); e == nil && !m.Gone {
 			d["Mine"], d["Base"], p.Text = m, m.Base, m.Text
 		}
