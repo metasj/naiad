@@ -275,13 +275,10 @@ type Topic struct {
 func (s *Store) topics(names []string) (map[string]*Topic, error) {
 	out := map[string]*Topic{}
 	for len(names) > 0 {
-		n := min(len(names), 500)
-		args := make([]any, n)
-		for i, x := range names[:n] {
-			args[i] = x
-		}
+		n := min(len(names), 512)
+		in, args := listed(names[:n])
 		names = names[n:]
-		rows, err := s.r.Query(`select n.name, p.title, exists(select 1 from pages q where q.name=n.id and q.deleted=0) from names n join topics t on t.name=n.id join pages p on p.id=t.page where p.deleted=0 and n.name in (?`+strings.Repeat(",?", n-1)+`) order by p.title`, args...)
+		rows, err := s.r.Query(`select n.name, p.title, exists(select 1 from pages q where q.name=n.id and q.deleted=0) from names n join topics t on t.name=n.id join pages p on p.id=t.page where p.deleted=0 and n.name in (`+in+`) order by p.title`, args...)
 		if err != nil {
 			return nil, err
 		}
