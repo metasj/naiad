@@ -91,7 +91,7 @@ func pageID(t *testing.T, s *Server) (id int64) {
 func TestWhoLarge(t *testing.T) {
 	s, _ := setup(t)
 	var b strings.Builder
-	for i := 0; b.Len() < 2<<20; i++ {
+	for i := 0; b.Len() < mostText-1000; i++ {
 		fmt.Fprintf(&b, "Paragraph %d says that field number %d was ploughed on day %d by hand.\n\n", i, i*7%1000, i%365)
 	}
 	text := b.String()
