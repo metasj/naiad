@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -220,6 +221,16 @@ func TestHeldBase(t *testing.T) {
 		h := heldEdit{Title: "Plough", Base: base, Text: "x\n"}
 		if s.differs(&h); strings.Contains(h.Removed, "PRIVATE") {
 			t.Error("reviewers see a hidden text", base)
+		}
+	}
+}
+
+func TestHoldGuard(t *testing.T) {
+	s, _ := setup(t)
+	s.setClass("Eve", uncertain, "test")
+	for path, want := range map[string]bool{"/note": false, "/talk/7": false, "/talk/lang": true, "/w/Plough": true} {
+		if err := holdGuard(s, httptest.NewRequest("POST", path, nil), &User{Name: "Eve"}); (err == nil) != want {
+			t.Error(path, err)
 		}
 	}
 }
