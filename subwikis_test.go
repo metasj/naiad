@@ -116,3 +116,24 @@ func etag(do func(method, path, token, body string, h ...string) (*http.Response
 	w, _ := do("GET", "/w/"+title+"?raw", "", "")
 	return w.Header.Get("ETag")
 }
+
+// A charter that changes while the wiki runs counts from the next view on.
+func TestCharterChanges(t *testing.T) {
+	s, _ := setup(t)
+	account(t, s, "adm", true)
+	s.save("subwiki:Atlas", "---\nkind: source\n---\nOld maps.", "adm", "", 0)
+	for _, x := range []struct {
+		text, rules string
+		source      bool
+	}{{"", "Old maps.", true}, {"New rules.", "New rules.", false}} {
+		if x.text != "" {
+			p, _ := s.load("subwiki:Atlas")
+			s.save("subwiki:Atlas", x.text, "adm", "", p.Rev)
+		}
+		for range 2 { // the second time from what was kept
+			if l, err := s.subwikis(); err != nil || len(l) != 1 || l[0].Rules != x.rules || l[0].Source != x.source {
+				t.Error(l, err)
+			}
+		}
+	}
+}

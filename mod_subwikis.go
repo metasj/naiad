@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -40,7 +41,7 @@ create index if not exists topics_page on topics(page);`
 
 func init() {
 	mayCorrect = func(s *Server, u *User, title string) error {
-		all, err := subwikis(s.r)
+		all, err := s.subwikis()
 		if w, _ := within(all, title); w != nil && err == nil {
 			err = w.refuses(u)
 		}
@@ -128,7 +129,7 @@ type queryer interface {
 }
 
 func subwikis(q queryer) (l []Subwiki, err error) {
-	rows, err := q.Query(`select p.title, r.text from names n join pages p on p.name=n.id join revisions r on r.id=p.rev where n.name>'subwiki:' and n.name<'subwiki;' and p.deleted=0 order by n.name`)
+	rows, err := q.Query(`select p.title, r.text from names n join pages p on p.name=n.id join revisions r on r.id=p.rev where ` + charters)
 	if err != nil {
 		return
 	}
@@ -139,23 +140,72 @@ func subwikis(q queryer) (l []Subwiki, err error) {
 		if err = rows.Scan(&t, &b); err != nil {
 			return
 		}
-		text, err := unpack(b)
+		w, err := readCharter(t, b)
 		if err != nil {
 			return nil, err
-		}
-		head, body := split(text)
-		name, _ := charterOf(t)
-		w := Subwiki{Name: name, Source: kindRe.MatchString(head), Rules: lead(body)}
-		if m := curatorsRe.FindStringSubmatch(head); m != nil {
-			for _, n := range strings.Split(strings.Trim(strings.TrimSpace(m[1]), "[]"), ",") {
-				if n = strings.Trim(n, ` "'`); n != "" {
-					w.Curators = append(w.Curators, n)
-				}
-			}
 		}
 		l = append(l, w)
 	}
 	return l, rows.Err()
+}
+
+const charters = `n.name>'subwiki:' and n.name<'subwiki;' and p.deleted=0 order by n.name`
+
+func readCharter(title string, packed []byte) (w Subwiki, err error) {
+	text, err := unpack(packed)
+	if err != nil {
+		return
+	}
+	head, body := split(text)
+	name, _ := charterOf(title)
+	w = Subwiki{Name: name, Source: kindRe.MatchString(head), Rules: lead(body)}
+	if m := curatorsRe.FindStringSubmatch(head); m != nil {
+		for _, n := range strings.Split(strings.Trim(strings.TrimSpace(m[1]), "[]"), ",") {
+			if n = strings.Trim(n, ` "'`); n != "" {
+				w.Curators = append(w.Curators, n)
+			}
+		}
+	}
+	return
+}
+
+// charterCache keeps the charters that were read last, for each open wiki. Every view needs them. The
+// titles and versions are still asked for each time, because a command can change the file meanwhile.
+var charterCache sync.Map // *sql.DB to *keptCharters
+
+type keptCharters struct {
+	key string
+	l   []Subwiki
+}
+
+// subwikis is subwikis(s.r), but it reads the charters only when one of them has changed.
+func (s *Store) subwikis() ([]Subwiki, error) {
+	rows, err := s.r.Query(`select p.title, p.rev from names n join pages p on p.name=n.id where ` + charters)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var key strings.Builder
+	for rows.Next() {
+		var t string
+		var rev int64
+		if err = rows.Scan(&t, &rev); err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(&key, "%d %s\n", rev, t)
+	}
+	if err = rows.Err(); err != nil || key.Len() == 0 {
+		return nil, err
+	}
+	rows.Close()
+	if x, ok := charterCache.Load(s.r); ok && x.(*keptCharters).key == key.String() {
+		return slices.Clone(x.(*keptCharters).l), nil
+	}
+	l, err := subwikis(s.r)
+	if err == nil {
+		charterCache.Store(s.r, &keptCharters{key.String(), slices.Clone(l)})
+	}
+	return l, err
 }
 
 // within finds the subwiki of a page, and the page's title inside it.
@@ -259,14 +309,21 @@ func topicsExist(s *Store, names []string, have map[string]bool) error {
 
 // subwikiLeads leads a link to the page of the same subwiki, then to a page outside all of them, then to
 // the topic, or straight to its page where there is only one.
-func subwikiLeads(s *Server, names []string, _ map[string]bool) (map[string]string, error) {
+func subwikiLeads(s *Server, names []string) (map[string]bool, map[string]string, error) {
+	exist, err := s.exist(names, "subwikis")
+	if err != nil {
+		return nil, nil, err
+	}
 	to, err := s.topics(names)
 	if err != nil || len(to) == 0 {
-		return nil, err
+		return exist, nil, err
 	}
-	all, err := subwikis(s.r)
+	for n := range to {
+		exist[n] = true
+	}
+	all, err := s.subwikis()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	home, _ := within(all, s.page)
 	out := map[string]string{}
@@ -280,7 +337,7 @@ func subwikiLeads(s *Server, names []string, _ map[string]bool) (map[string]stri
 			}
 		}
 	}
-	return out, nil
+	return exist, out, nil
 }
 
 func suggestTopics(s *Store, start string) (out []string, err error) {
@@ -356,7 +413,7 @@ func showTopic(s *Server, w http.ResponseWriter, r *http.Request, title string) 
 	if q.Has("raw") {
 		return false
 	}
-	all, err := subwikis(s.r)
+	all, err := s.subwikis()
 	if err != nil {
 		fail(w, err)
 		return true
@@ -407,7 +464,7 @@ func subwikiData(s *Server, _ *http.Request, u *User, page string, d map[string]
 	if p == nil {
 		return nil
 	}
-	all, err := subwikis(s.r)
+	all, err := s.subwikis()
 	if err != nil {
 		return err
 	}
@@ -452,7 +509,7 @@ func subwikiView(s *Server, w http.ResponseWriter, r *http.Request, p *Page, _ i
 }
 
 func (s *Server) listSubwikis(w http.ResponseWriter, r *http.Request) {
-	l, err := subwikis(s.r)
+	l, err := s.subwikis()
 	type row struct {
 		Subwiki
 		About template.HTML
@@ -510,7 +567,7 @@ func sortFiles(s *Server, files []string) error {
 		return errors.New("name at least one file")
 	}
 	signal.Ignore(syscall.SIGPIPE) // nobody has to stay and watch
-	charters, err := subwikis(s.r)
+	charters, err := s.subwikis()
 	if err != nil {
 		return err
 	}
