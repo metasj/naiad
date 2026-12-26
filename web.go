@@ -502,6 +502,9 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		for rows.Next() {
 			var x row
 			rows.Scan(&x.ID, &x.Time, &x.Size, &x.Author, &x.Comment, &x.Hidden)
+			if x.Hidden && (u == nil || !u.Admin) {
+				x.Author, x.Comment = "", ""
+			}
 			l = append(l, x)
 		}
 		rows.Close()
