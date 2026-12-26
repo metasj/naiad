@@ -284,3 +284,17 @@ func TestBrief(t *testing.T) {
 		}
 	}
 }
+
+func TestHiddenComments(t *testing.T) {
+	s, do := setup(t)
+	text := "<!-- a secretary\n\nwrote this -->\n\nThe horse <!-- or pony --> is an animal.\n"
+	s.save("Horse", text, "ann", "", 0)
+	for _, q := range []string{"animal", "secretary"} {
+		if _, b := do("GET", "/search?q="+q, "", ""); !strings.Contains(b, "The horse is an animal.") || strings.Contains(b, "wrote this") || strings.Contains(b, "pony") {
+			t.Error(q, b)
+		}
+	}
+	if first, _ := brief(text); first != "The horse is an animal." {
+		t.Error(first)
+	}
+}
