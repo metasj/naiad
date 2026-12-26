@@ -36,6 +36,7 @@ func TestJoin(t *testing.T) {
 	if c != 303 {
 		t.Fatal(c, ann)
 	}
+	s.w.Exec(`insert into standing values('Ann','','',0)`) // the module hold would keep doubtful edits instead
 	save := func(title, who, text string) int {
 		w, _ := do("GET", "/w/"+title+"?raw", "", "")
 		w, _ = do("PUT", "/w/"+title, who, text, "If-Match", strings.Trim(w.Header.Get("ETag"), `"`))
