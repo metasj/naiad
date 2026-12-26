@@ -255,3 +255,35 @@ func TestCorrections(t *testing.T) {
 	load(1, `{"title":"War","to":"1771-08-31","source":"EB1","text":"no time\n"}`)
 	shows("at=1771", "no time")
 }
+
+func TestEarlierPictures(t *testing.T) {
+	s, do := setup(t)
+	line := func(to, text string) string {
+		return `{"title":"Eye","from":"1768-12-01","to":"` + to + `","source":"EB","text":"` + text + `"}` + "\n"
+	}
+	if _, _, _, err := s.importHistory(strings.NewReader(
+		line("1771-08-31", `Old eye.\n\n![[iris.jpg|440]]\n*[[iris|The *iris*]]* ([[Plate I]], fig. 2)\n\n![[lens.png]]\n\n![[iris.jpg]]`) +
+			line("1779-01-01", "Newer eye, no pictures.") + line("1797-01-01", "Newest eye."))); err != nil {
+		t.Fatal(err)
+	}
+	_, b := do("GET", "/w/Eye", "", "")
+	for _, x := range []string{"Newest eye.", "text of 1771</a>", "all 2 pictures", "Pictures from the text of 1771", "lens.png", "fig. 2"} {
+		if !strings.Contains(b, x) {
+			t.Error("missing", x)
+		}
+	}
+	if strings.Contains(b, "Old eye") {
+		t.Error("the older text shows")
+	}
+	for _, q := range []string{"?at=1771", "?at=1779", "?history"} {
+		if _, b = do("GET", "/w/Eye"+q, "", ""); strings.Contains(b, `class="earlier"`) {
+			t.Error("only the current version shows earlier pictures", q)
+		}
+	}
+	if _, _, _, err := s.importHistory(strings.NewReader(line("1801-01-01", `Last eye.\n\n![[own.jpg]]`))); err != nil {
+		t.Fatal(err)
+	}
+	if _, b = do("GET", "/w/Eye", "", ""); strings.Contains(b, `class="earlier"`) || !strings.Contains(b, "own.jpg") {
+		t.Error("a text with its own pictures needs no others")
+	}
+}

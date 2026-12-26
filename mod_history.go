@@ -37,6 +37,13 @@ func init() {
 				v := s.version(rev)
 				d["Version"], d["Asked"] = v, r.URL.Query().Has("at") || r.URL.Query().Has("rev")
 				d["Correct"] = u != nil && v.Asof != "" && mayCorrect(s, u, p.Title) == nil
+				if v.Asof != "" && rev == p.Rev {
+					e, err := s.earlier(p)
+					if err != nil {
+						return err
+					}
+					d["Earlier"] = e
+				}
 			case "edit":
 				d["Version"] = s.version(p.Rev)
 			}
@@ -109,6 +116,71 @@ func dateViews(s *Server, w http.ResponseWriter, r *http.Request, p *Page, _ int
 		return false
 	}
 	return true
+}
+
+// Earlier holds the pictures of an older text, for a page whose current text has none: a later edition
+// that comes on top of an illustrated one would otherwise hide them.
+type Earlier struct {
+	Version
+	First, All template.HTML
+	Count      int
+}
+
+var pictureLine = regexp.MustCompile(`(?m)^!\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\][ \t]*(?:\n{1,2}\*(.+)\*(.*))?$`)
+
+// earlier finds the newest dated text of the page that has pictures.
+func (s *Server) earlier(p *Page) (*Earlier, error) {
+	if hasPicture(p.Text) {
+		return nil, nil
+	}
+	rows, err := s.r.Query(`select r.id, r.text from revisions r where r.page=? and r.hidden=0 and r.asof is not null and r.id<>? order by `+rank, p.ID, p.Rev)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var b []byte
+		if err = rows.Scan(&id, &b); err != nil {
+			return nil, err
+		}
+		text, err := unpack(b)
+		if err != nil {
+			return nil, err
+		}
+		var l []string
+		seen := map[string]bool{}
+		for _, m := range pictureLine.FindAllStringSubmatch(text, -1) {
+			if !imageRe.MatchString(m[1]) || seen[m[1]] {
+				continue
+			}
+			seen[m[1]] = true
+			x := "![[" + m[1] + "|220]]\n\n"
+			if m[2] != "" {
+				x += "*" + m[2] + strings.ReplaceAll(m[3], "*", "") + "*\n\n"
+			}
+			l = append(l, x)
+		}
+		if len(l) == 0 {
+			continue
+		}
+		rows.Close()
+		e := &Earlier{Version: s.version(id), Count: len(l)}
+		if e.First, err = s.on(p.Title).render(l[0]); err == nil && len(l) > 1 {
+			e.All, err = s.on(p.Title).render(strings.Join(l, ""))
+		}
+		return e, err
+	}
+	return nil, rows.Err()
+}
+
+func hasPicture(text string) bool {
+	for _, m := range pictureLine.FindAllStringSubmatch(text, -1) {
+		if imageRe.MatchString(m[1]) {
+			return true
+		}
+	}
+	return false
 }
 
 // pickDated finds the version for ?rev=ID or ?at=DATE.

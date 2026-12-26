@@ -6,4 +6,6 @@ Every version has the date it was added and, for an old text, the dates between 
 
 On the wiki, any version but the current one has a link "Correct this text", which opens the editor with that text (`/correct/ID`). When the current text is an old one, the editor asks whether a save corrects it, which keeps its date, or is a new version of today. Tools add `?fix=1` to `PUT` to correct.
 
+**Pictures of an older text.** Where the current text of a page is an old one without pictures, the page shows those of the newest earlier text that has them, with its date: the first beside the text, all of them below. Nothing is written into the text, and they go when it gets pictures of its own.
+
 The dates and sources are extra columns of `revisions`. Without this module the wiki shows the same current text, and history lists versions in the order they were added.
