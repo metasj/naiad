@@ -201,11 +201,7 @@ var boxMark = regexp.MustCompile(`^:::\s*[a-z]`)
 func (s *Server) render(text string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
 	_, body := split(text)
 	names := linksOf(body)
-	exist, err := s.exist(names)
-	if err != nil {
-		return "", err
-	}
-	to, err := leads(s, names, exist)
+	exist, to, err := leads(s, names)
 	if err != nil {
 		return "", err
 	}
@@ -517,7 +513,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 					_, b := split(p.Text)
 					if m := redirectRe.FindStringSubmatch(b); m != nil && fold(m[1]) != fold(p.Title) {
 						to := pageURL(cleanTitle(m[1])) + "?redirect"
-						if l, _ := leads(s.on(p.Title), []string{fold(m[1])}, map[string]bool{}); l[fold(m[1])] != "" {
+						if _, l, _ := leads(s.on(p.Title), []string{fold(m[1])}); l[fold(m[1])] != "" {
 							to = pageURL(l[fold(m[1])]) + "?redirect"
 						}
 						if q.Has("brief") {
