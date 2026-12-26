@@ -46,6 +46,19 @@ func init() {
 			return []goldmark.Option{goldmark.WithParserOptions(parser.WithASTTransformers(util.Prioritized(figures{}, 500))),
 				goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(figureRenderer{}, 199)))}
 		},
+		Missing: func(s *Server, w http.ResponseWriter, r *http.Request, title string) bool {
+			// The page about a picture can be named without the ending. In a subwiki it then lies there.
+			stem := imageRe.ReplaceAllString(title, "")
+			if stem == title || stem == "" || r.URL.RawQuery != "" || r.Method != "GET" && r.Method != "HEAD" {
+				return false
+			}
+			have, err := s.exist([]string{fold(stem)})
+			if err != nil || !have[fold(stem)] {
+				return false
+			}
+			http.Redirect(w, r, pageURL(stem), http.StatusFound)
+			return true
+		},
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /images", s.images)
 			m.HandleFunc("POST /upload", s.upload)
@@ -592,6 +605,10 @@ func (s *Server) picture(w util.BufWriter, target string, px int, side string, e
 		return
 	}
 	src := "/f/" + url.PathEscape(filepath.Base(path))
+	about := s.page[strings.LastIndex(s.page, "/")+1:]
+	if stem := imageRe.ReplaceAllString(target, ""); fold(about) == fold(target) || fold(about) == fold(stem) {
+		href = esc(src) // on the picture's own page, to the full size
+	}
 	if px == 0 && side != "" {
 		px = 260
 	}
