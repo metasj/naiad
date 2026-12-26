@@ -109,6 +109,13 @@ func dateViews(s *Server, w http.ResponseWriter, r *http.Request, p *Page, _ int
 			fail(w, err)
 			return true
 		}
+		if u := s.user(r); u == nil || !u.Admin {
+			for i := range l {
+				if l[i].Hidden { // a name or a comment can be what had to be hidden
+					l[i].Author, l[i].Comment = "", ""
+				}
+			}
+		}
 		s.html(w, r, "history", p.Title, map[string]any{"P": p, "Rows": l})
 	case q.Has("diff"):
 		s.diff(w, r, p, s.user(r))
