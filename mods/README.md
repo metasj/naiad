@@ -13,4 +13,4 @@ Naiad's basic version reads and edits Markdown pages. Everything else is a modul
 - `editor.js` is bundled into the editor and fills in `ed/hooks.js`. `ed/popup.js` has the small dialog.
 - `editor.css` is imported by `editor.js`.
 - `style.css` and `page.js` are added to every page.
-- `*.html` holds whole pages (`{{define "NAME.html"}}`) and pieces for the slots `sections` and `nav` (top line), `top`, `after`, `footer` and `end` (a page), `edit` and `save` (the editor), `history`, `recent`, and `foot` (every page), as in `{{define "NAME/nav"}}`. A page defined under a basic name, such as `history.html`, takes its place.
+- `*.html` holds whole pages (`{{define "NAME.html"}}`) and pieces for the slots `sections` and `nav` (top line), `top`, `after`, `footer` and `end` (a page), `edit` and `save` (the editor), `login` (the sign-in page), `history`, `recent`, and `foot` (every page), as in `{{define "NAME/nav"}}`. A page defined under a basic name, such as `history.html`, takes its place.
