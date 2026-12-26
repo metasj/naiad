@@ -3,7 +3,7 @@ tags: [naiad]
 ---
 # Naiad v1
 
-The basic Naiad: the smallest program that reads and writes a Naiad wiki. It is kept up to date, and fuller versions build on it. This page describes release basic-5 of 26 December 2026.
+Naiad Light, called basic until 26 December 2026: the smallest program that reads and writes a Naiad wiki. It is kept up to date, and fuller versions build on it. This page describes release basic-5 of 26 December 2026.
 
 ## What it does
 

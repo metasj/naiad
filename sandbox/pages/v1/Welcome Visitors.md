@@ -1,6 +1,6 @@
 # Welcome to Naiad v1
 
-Naiad is a small, fast wiki of Markdown pages, with an editor that shows a page as it will look. **Version 1 is the basic one:** reading, editing, links, search and history, in one program and one file.
+Naiad is a small, fast wiki of Markdown pages, with an editor that shows a page as it will look. **Version 1 is Naiad Light:** reading, editing, links, search and history, in one program and one file.
 
 [[Naiad v1|More about this version]]: what it does, what changed, and how it compares.
 
