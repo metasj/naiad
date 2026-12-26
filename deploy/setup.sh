@@ -17,6 +17,7 @@ User=naiad
 WorkingDirectory=/srv/naiad
 ExecStart=/usr/local/bin/naiad -db /srv/naiad/wiki.db -files /srv/naiad/files serve
 Restart=always
+MemoryMax=600M
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
