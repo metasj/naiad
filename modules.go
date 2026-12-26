@@ -31,6 +31,7 @@ type Module struct {
 	Missing  func(s *Server, w http.ResponseWriter, r *http.Request, title string) bool       // answers /w/TITLE when there is no such page
 	Suggest  func(s *Store, start string) ([]string, error)                                   // more titles for the search box and for links
 	Data     func(s *Server, r *http.Request, u *User, page string, d map[string]any) error   // adds to what a template gets
+	Guard    func(s *Server, r *http.Request, u *User) error                                  // why someone may not send this just now; u is nil without an account
 	Routes   func(s *Server, m *http.ServeMux)
 	Usage    string                                          // its lines in the list of commands
 	Commands map[string]func(s *Server, args []string) error // commands beside serve, import and the others
