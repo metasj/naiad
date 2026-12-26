@@ -174,7 +174,7 @@ func TestTooBig(t *testing.T) {
 		head []byte
 		want bool
 	}{{c(5000, 8000, color.YCbCrModel), sof(0xC0), false}, {c(5000, 8001, color.YCbCrModel), sof(0xC0), true},
-		{c(5000, 4000, color.YCbCrModel), sof(0xC2), false}, {c(5000, 4001, color.YCbCrModel), sof(0xC2), true},
+		{c(4000, 3333, color.YCbCrModel), sof(0xC2), false}, {c(4000, 3334, color.YCbCrModel), sof(0xC2), true},
 		{c(5000, 8000, color.NRGBAModel), nil, false}, {c(5000, 4001, color.NRGBA64Model), nil, true}} {
 		if tooBig(x.c, x.head) != x.want {
 			t.Error(i, x.c.Width, x.c.Height)

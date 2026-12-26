@@ -111,8 +111,8 @@ func (s *Server) original(name string) (string, dims, bool) {
 	return "", dims{}, false
 }
 
-// tooBig tells whether reading a picture would take too much memory, about 300 MB. Two kinds take
-// twice as much or more for each pixel: 16 bits a color, and JPEGs that sharpen as they load.
+// tooBig tells whether reading a picture would take too much memory, more than about 200 MB. Two
+// kinds take more for each pixel: 16 bits a color, and progressive JPEGs, which sharpen as they load.
 func tooBig(c image.Config, head []byte) bool {
 	n := c.Width * c.Height
 	switch c.ColorModel {
@@ -120,7 +120,7 @@ func tooBig(c image.Config, head []byte) bool {
 		n *= 2
 	default:
 		if progressive(head) {
-			n *= 2
+			n *= 3
 		}
 	}
 	return n > pixelsMost
@@ -212,6 +212,8 @@ func (s *Server) thumb(path string, d dims, want int) (string, error) {
 		return place(want), nil
 	}
 	defer debug.FreeOSMemory() // a large picture leaves a lot behind
+	// Go lets as much waste pile up as there is in use. Next to a large picture that is too much.
+	defer debug.SetGCPercent(debug.SetGCPercent(10))
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -402,7 +404,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, errImage.Error(), http.StatusUnsupportedMediaType)
 		return
 	case tooBig(c, b):
-		http.Error(w, "The image has too many pixels: at most 40 million, or 20 million for a progressive JPEG or 16-bit colors. Please make it smaller first.", http.StatusRequestEntityTooLarge)
+		http.Error(w, "The image has too many pixels: at most 40 million, 20 million with 16-bit colors, 13 million in a progressive JPEG. Please make it smaller first.", http.StatusRequestEntityTooLarge)
 		return
 	}
 	name := h.Filename
