@@ -375,10 +375,15 @@ func (s *Store) dropRedirects(files []int64) (n int64, err error) {
 		}
 		k, _ := r.RowsAffected()
 		n += k
+		s.settle()
 	}
 	_, err = s.w.Exec(`delete from redirect_files where id in ` + inFiles(files))
 	return
 }
+
+// settle moves what was written into the wiki file. Without it, edits that wait for each step of a load keep
+// SQLite from starting its log again, and the log grows to several GB.
+func (s *Store) settle() { s.w.Exec(`pragma wal_checkpoint(truncate)`) }
 
 const redirectStep = 20000 // rows changed at once
 
@@ -533,6 +538,7 @@ func (s *Store) loadRedirects(path string, say io.Writer) error {
 		if err = tx.Commit(); err != nil {
 			return err
 		}
+		s.settle()
 		progress(read.n, 2*st.Size())
 	}
 	if err = lines.Err(); err != nil {
@@ -657,6 +663,7 @@ func (s *Store) checkRedirects(file int64, refuse func(why, title, to, section s
 		if err = tx.Commit(); err != nil {
 			return kept, err
 		}
+		s.settle()
 		seen += len(l)
 		progress(seen)
 	}
