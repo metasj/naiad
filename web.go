@@ -372,8 +372,11 @@ func fail(w http.ResponseWriter, err error) {
 	http.Error(w, "Something went wrong on the server.", http.StatusInternalServerError)
 }
 
+// unspace closes the gaps that links and bold words leave before a comma, a full stop or a bracket.
+var unspace = strings.NewReplacer(" ,", ",", " .", ".", " )", ")")
+
 func snippet(text, q string) string {
-	t := strings.Join(strings.Fields(plain(text)), " ")
+	t := unspace.Replace(strings.Join(strings.Fields(plain(text)), " "))
 	low := strings.ToLower(t)
 	at := 0
 	if len(low) == len(t) {
