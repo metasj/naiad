@@ -46,11 +46,6 @@ type Server struct {
 // on gives a server that shows the text of one page.
 func (s *Server) on(title string) *Server { c := *s; c.page = title; return &c }
 
-// Refused is an error that tells an editor why they may not do something.
-type Refused string
-
-func (e Refused) Error() string { return string(e) }
-
 func copyAll(w io.Writer, r io.Reader) error { _, err := io.Copy(w, r); return err }
 
 func pageURL(title string) string {
@@ -160,7 +155,7 @@ func (h *headingIDs) Generate(v []byte, _ ast.NodeKind) []byte {
 func (h *headingIDs) Put([]byte) {}
 
 // In a table row the | inside [[Page|words]] must not end the cell.
-var rowLink = regexp.MustCompile(`(\[\[[^\]|\n]*[^\\\]|\n])\|([^\]\n]*\]\])`)
+var rowLink = regexp.MustCompile(`(\[\[[^\[\]|\n]*[^\[\\\]|\n])\|([^\[\]\n]*\]\])`)
 
 func tables(s string) string {
 	lines := strings.Split(s, "\n")
@@ -199,6 +194,26 @@ var boxMark = regexp.MustCompile(`^:::\s*[a-z]`)
 
 // render turns Markdown into HTML. More options can be given, made from the text and what goldmark gets to read.
 func (s *Server) render(text string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
+	if heavy(text) {
+		if len(more) > 0 {
+			return tooHeavy, nil
+		}
+		return s.aside(text)
+	}
+	someAtOnce <- true
+	defer func() { <-someAtOnce }()
+	return s.layOut(text, more...)
+}
+
+// renderInside is render for a text shown inside another one, which is being laid out already.
+func (s *Server) renderInside(text string) (template.HTML, error) {
+	if heavy(text) {
+		return s.aside(text)
+	}
+	return s.layOut(text)
+}
+
+func (s *Server) layOut(text string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
 	_, body := split(text)
 	names := linksOf(body)
 	exist, to, err := leads(s, names)
@@ -881,6 +896,8 @@ func (s *Server) handler() http.Handler {
 					return
 				}
 			}
+			s.bounded(w, r, func() { m.ServeHTTP(w, r) })
+			return
 		}
 		m.ServeHTTP(w, r)
 	})

@@ -12,6 +12,8 @@ Then open http://127.0.0.1:3000. `-files` is the folder that holds the pictures.
 
 **In it:** reading, visual editing (text, links, tables and pictures shown in place, with a button for the Markdown), title completion after `[[`, preview, history, merging of edits made at the same time, linked pages, tags, redirect pages (`tags: redirect`), marked links to missing pages, search, recent changes, accounts (ten wrong passwords from an address, then a wait), soft deletion that admins can undo, hidden versions, backup, import and export of a folder of Markdown files.
 
+**Limits:** a page can hold 2 MB, 20,000 links and 500 tags. Pages above 100 KB, and tables or markup that take much work, are laid out by a second process with its own limits on time and memory, one at a time; if it fails, readers get a link to the plain text. This needs Linux.
+
 **Left to fuller versions:** tags as categories, comments, infoboxes, navigation boxes, picture upload, drafts. This version keeps what they write; see `FORMAT.md`. Raw HTML in a page is dropped on purpose.
 
 **For agents:** `./naiad token NAME` prints a token. `GET /w/TITLE?raw` returns the text and its version in `ETag`. `PUT /w/TITLE` with `Authorization: Bearer TOKEN`, `If-Match: VERSION` and the new text saves it. Without the version, an existing page is refused, so nothing is overwritten by accident. `GET /w/TITLE?brief` gives four lines of plain text for slow lines and small screens: title, first line, last change (UTC) and source.
