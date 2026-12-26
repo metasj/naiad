@@ -2,7 +2,12 @@
 
 package main
 
-import "testing"
+import (
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestClean(t *testing.T) {
 	st, err := open(t.TempDir()+"/w.db", 8)
@@ -52,5 +57,55 @@ func TestClean(t *testing.T) {
 	}
 	if s.clean("ann", &User{Name: "mod"}, &c) != nil || s.clean("nobody", nil, &c) == nil {
 		t.Error("who can be cleaned")
+	}
+}
+
+func TestPatrolPage(t *testing.T) {
+	st, err := open(t.TempDir()+"/w.db", 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Store: st, name: "Test"}
+	h := s.handler()
+	now := time.Now().Unix()
+	for _, n := range []string{"boss", "mod", "bad", "ann"} {
+		st.w.Exec(`insert into users values(?,'x',?)`, n, n == "boss")
+	}
+	st.w.Exec(`insert into joined values('mod',?,'moderator'),('bad',?,'')`, now, now)
+	keys := map[string]string{"": ""}
+	for _, n := range []string{"boss", "mod", "bad", "ann"} {
+		keys[n], _ = s.newSession(n, time.Hour)
+	}
+	ask := func(who, method, form string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "/patrol", strings.NewReader(form))
+		if who != "" {
+			r.Header.Set("Authorization", "Bearer "+keys[who])
+		}
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	st.save("A", "good\n", "ann", "", 0)
+	st.save("B", "<script>rubbish</script>\n", "bad", "", 0)
+	for _, who := range []string{"", "ann", "bad"} {
+		if ask(who, "GET", "").Code != 403 || ask(who, "POST", "do=clean&name=ann&page=1").Code != 403 {
+			t.Errorf("%q may use patrol", who)
+		}
+	}
+	for _, who := range []string{"mod", "boss"} {
+		b := ask(who, "GET", "").Body.String()
+		if i, j := strings.Index(b, `value="bad"`), strings.Index(b, `value="ann"`); i < 0 || j < i || strings.Contains(b, "<script>rub") {
+			t.Errorf("%s sees %s", who, b)
+		}
+	}
+	if b := ask("mod", "POST", "do=slow&minutes=5&share=6&page=1").Body.String(); !strings.Contains(b, "slowed down for 5 more min") {
+		t.Error(b)
+	}
+	if b := ask("mod", "POST", "do=slow&minutes=0&page=1").Body.String(); strings.Contains(b, "more min") {
+		t.Error("still slow")
+	}
+	if b := ask("mod", "POST", "do=clean&name=bad&page=1").Body.String(); !strings.Contains(b, "Blocked bad. Edits taken out: 1.") || strings.Contains(b, `value="bad"`) {
+		t.Error(b)
 	}
 }
