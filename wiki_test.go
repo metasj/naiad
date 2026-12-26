@@ -15,6 +15,7 @@ func setup(t *testing.T) (*Server, func(method, path, token, body string, h ...s
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { st.r.Close(); st.w.Close() }) // Windows removes no open file
 	s := &Server{Store: st, name: "Test"}
 	srv := httptest.NewServer(s.handler())
 	t.Cleanup(srv.Close)
