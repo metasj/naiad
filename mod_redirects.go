@@ -29,7 +29,8 @@ import (
 // target is a name, not a page, so one row leads to the topic in every subwiki, and to pages that
 // come later. broader is 1 where the target treats more than the title says, in a section or as a whole:
 // "Cask staves" to "Cask". Otherwise the two are names of one thing. A page always wins over a row with its title. Rows lead straight to a page, never to
-// another row; follow goes on for a few steps in case a page was deleted meanwhile.
+// another row; redirects goes on for a few steps in case a page was deleted meanwhile, or became a redirect.
+// Edits never change rows: a page that is turned into a redirect and back has all its names again.
 
 const redirectSchema = `
 create table if not exists redirects(name integer primary key, target integer not null, section text not null default '',
@@ -42,16 +43,6 @@ const redirectSteps = 5
 func init() {
 	register(Module{Name: "redirects", Schema: redirectSchema, Exist: redirectsExist, Follow: followRedirects, Missing: openRedirect,
 		Suggest: suggestRedirects, Data: redirectData,
-		Index: func(tx *sql.Tx, page int64, title, text string) error {
-			if !strings.Contains(text, "redirect") {
-				return nil
-			}
-			to, section := redirectOf(text)
-			if to == "" || fold(to) == fold(title) {
-				return nil
-			}
-			return repoint(tx, fold(title), fold(to), section, section != "")
-		},
 		Usage: `  redirects load FILE ...   take in lists of "title TAB target TAB section TAB broader"; the last two may be left out
                             loading a file again replaces what it brought
   redirects drop NAME       take out what the file NAME brought
@@ -85,6 +76,10 @@ func (s *Store) redirects(names []string) (map[string]redirect, error) {
 		if err != nil {
 			return nil, err
 		}
+		stubs, err := s.stubs(ask)
+		if err != nil {
+			return nil, err
+		}
 		names = nil
 		for first, x := range at {
 			r, ok := rows[x.To]
@@ -95,7 +90,17 @@ func (s *Store) redirects(names []string) (map[string]redirect, error) {
 			if x.Section != "" {
 				r.Section = x.Section
 			}
-			if real[r.To] {
+			r.Broader = r.Broader || x.Broader
+			found := real[r.To]
+			if stubs[r.To] {
+				if to, section, broader, why := s.endOf(first, r.To, r.Section, r.Broader, true); why == "" {
+					r = redirect{To: to, Section: section, Broader: broader}
+					if p, err := s.find(to); err == nil && !p.Deleted {
+						r.Title = p.Title
+					}
+				}
+			}
+			if found {
 				out[first] = r
 				delete(at, first)
 			} else {
@@ -295,25 +300,6 @@ func redirectData(s *Server, _ *http.Request, _ *User, _ string, d map[string]an
 	}
 	d["Names"], d["Parts"] = l[:broader], l[broader:]
 	return nil
-}
-
-// repoint moves what leads to one name on to another, so that no row leads to a redirect.
-func repoint(tx *sql.Tx, from, to, section string, broader bool) error {
-	var a int64
-	if err := tx.QueryRow(`select n.id from names n where name=? and exists(select 1 from redirects where target=n.id)`, from).Scan(&a); err == sql.ErrNoRows {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	b, err := nameID(tx, to)
-	if err != nil {
-		return err
-	}
-	if _, err = tx.Exec(`delete from redirects where name=? and target=?`, b, a); err != nil {
-		return err
-	}
-	_, err = tx.Exec(`update redirects set target=?, section=case when section='' then ? else section end, broader=max(broader,?) where target=?`, b, section, broader, a)
-	return err
 }
 
 // ---- The lists
@@ -648,8 +634,10 @@ func (s *Store) checkRedirects(file int64, refuse func(why, title, to, section s
 			to, section, broader, why := x.to, x.section, x.broader, ""
 			if real[x.name] {
 				why = "a page has this title"
-			} else if !real[to] || stubs[to] {
-				to, section, broader, why = s.endOf(x.name, to, section, broader)
+			} else if !real[to] {
+				to, section, broader, why = s.endOf(x.name, to, section, broader, false)
+			} else if stubs[to] { // read through each time, since an edit can turn it back into an article
+				_, _, _, why = s.endOf(x.name, to, section, broader, true)
 			}
 			if why != "" {
 				refuse(why, shownTitle(x.name, x.title), x.to, x.section)
@@ -681,9 +669,6 @@ func (s *Store) checkRedirects(file int64, refuse func(why, title, to, section s
 				if _, err = tx.Exec(`update redirects set target=?, section=?, broader=? where name=?`, b, section, broader, x.id); err != nil {
 					return kept, err
 				}
-			}
-			if err = repoint(tx, x.name, to, section, broader); err != nil { // rows from when this title had a page
-				return kept, err
 			}
 			kept++
 		}
@@ -719,8 +704,9 @@ func (s *Store) stubs(names []string) (map[string]bool, error) {
 	return out, nil
 }
 
-// endOf goes on from a title that is itself a redirect, in the list or as a page, to the one with the article.
-func (s *Store) endOf(from, to, section string, broader bool) (string, string, bool, string) {
+// endOf goes on from a title that is itself a redirect in a list to the one with a page, and with pages also
+// from redirect pages to the article.
+func (s *Store) endOf(from, to, section string, broader, pages bool) (string, string, bool, string) {
 	const nowhere = "the target has no page"
 	for range redirectSteps {
 		if to == from {
@@ -731,7 +717,7 @@ func (s *Store) endOf(from, to, section string, broader bool) (string, string, b
 			return to, section, broader, err.Error()
 		} else if real[to] {
 			p, err := s.load(to)
-			if err != nil || p.Deleted { // a topic of the subwikis
+			if err != nil || p.Deleted || !pages { // a topic of the subwikis
 				return to, section, broader, ""
 			}
 			if next, part = redirectOf(p.Text); next == "" || fold(next) == to {

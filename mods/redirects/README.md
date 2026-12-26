@@ -17,10 +17,10 @@ The third part is a heading of the target page. The fourth is the word `broader`
 
 The wiki can be read and edited during a load. Lines that can't be used go to `plurals.tsv.refused`, each with the reason: the title has a page, the target has none, the title is in a list already, and so on. Keep one file for each way of finding redirects, so that it can be checked or taken out by itself.
 
-**No double redirects.** Links in a page go straight to the article, and so does the address of a redirect. The load follows a target that is itself a redirect, in a list or as a page, to its end. When a page is renamed or merged into another, what led to it leads on to the new title.
+**No double redirects.** Links in a page go straight to the article, and so does the address of a redirect. The load follows a target that is itself in a list to its end. Where the target is a redirect page, for instance after a rename or a merge, the wiki looks through it each time. So an edit never changes a list: an article that someone turns into a redirect, and that is then restored, has all its names again.
 
 **A page always wins** over a line with the same title. A single redirect made by an editor is still an ordinary page tagged `redirect`, with its history. To change a title of the list on the wiki, open it with `?edit` and save a page.
 
-Titles that lead to a page are named at its foot and offered in the search box and after `[[`. Whether a wiki without this module opens the same file: yes, and the titles in the list are then missing pages.
+Titles that a list leads straight to a page are named at its foot and offered in the search box and after `[[`. Whether a wiki without this module opens the same file: yes, and the titles in the list are then missing pages.
 
 "Linked from" names pages that link to the title itself, not those that link to a title in the list. The Markdown export holds pages only; `redirects export` writes the list.
