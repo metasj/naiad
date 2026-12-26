@@ -62,10 +62,7 @@ const readers = 8 // connections that read at the same time
 // open opens the wiki file. The cache is for all connections together, so that many readers at once
 // do not need more memory than one.
 func open(path string, cacheMB int) (*Store, error) {
-	dsn := func(extra string, cache int) string {
-		return fmt.Sprintf("file:%s?_journal_mode=WAL&_synchronous=NORMAL&_busy_timeout=10000&_cache_size=-%d%s", path, cache*1024, extra)
-	}
-	w, err := sql.Open("sqlite3", dsn("&_txlock=immediate", max(2, cacheMB/4)))
+	w, err := sql.Open("sqlite3", dsn(path, "&_txlock=immediate", max(2, cacheMB/4)))
 	if err != nil {
 		return nil, err
 	}
@@ -73,13 +70,21 @@ func open(path string, cacheMB int) (*Store, error) {
 	if _, err = w.Exec(schema); err != nil {
 		return nil, err
 	}
-	r, err := sql.Open("sqlite3", dsn("&_query_only=true&_stmt_cache_size=40", max(1, cacheMB*3/4/readers)))
-	if err != nil {
-		return nil, err
+	r, err := openReaders(path, cacheMB*3/4, readers)
+	return &Store{r, w}, err
+}
+
+func dsn(path, extra string, cache int) string {
+	return fmt.Sprintf("file:%s?_journal_mode=WAL&_synchronous=NORMAL&_busy_timeout=10000&_cache_size=-%d%s", path, cache*1024, extra)
+}
+
+func openReaders(path string, cacheMB, n int) (*sql.DB, error) {
+	r, err := sql.Open("sqlite3", dsn(path, "&_query_only=true&_stmt_cache_size=40", max(1, cacheMB/n)))
+	if err == nil {
+		r.SetMaxOpenConns(n)
+		r.SetMaxIdleConns(n)
 	}
-	r.SetMaxOpenConns(readers)
-	r.SetMaxIdleConns(readers)
-	return &Store{r, w}, nil
+	return r, err
 }
 
 func fold(t string) string { return strings.ToLower(cleanTitle(t)) }
@@ -161,7 +166,7 @@ func (s *Store) exist(names []string) (map[string]bool, error) {
 var (
 	linkRe  = regexp.MustCompile(`\[\[([^\]|#\n\\]+)`)
 	tagLine = regexp.MustCompile(`(?m)^tags:[ \t]*(.*(?:\n[ \t]*- .*)*)`)
-	markup  = regexp.MustCompile(`\[\[[^\]|\n]*\||[\[\]*_#|]+`)
+	markup  = regexp.MustCompile(`\[\[[^\[\]|\n]*\||[\[\]*_#|]+`)
 )
 
 func split(text string) (head, body string) {
@@ -251,6 +256,9 @@ func (s *Store) save(title, text, author, comment string, base int64) (*Page, bo
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
+	if err := tooLarge(text); err != nil {
+		return nil, false, err
+	}
 	tx, err := s.w.Begin()
 	if err != nil {
 		return nil, false, err
@@ -300,6 +308,9 @@ func (s *Store) save(title, text, author, comment string, base int64) (*Page, bo
 				return nil, false, err
 			}
 			text, merged = b.String(), true
+			if err = tooLarge(text); err != nil {
+				return nil, false, err
+			}
 			if text != "" && !strings.HasSuffix(text, "\n") {
 				text += "\n"
 			}

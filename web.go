@@ -7,6 +7,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -136,7 +137,7 @@ func (h *headingIDs) Generate(v []byte, _ ast.NodeKind) []byte {
 func (h *headingIDs) Put([]byte) {}
 
 // In a table row the | inside [[Page|words]] must not end the cell.
-var rowLink = regexp.MustCompile(`(\[\[[^\]|\n]*[^\\\]|\n])\|([^\]\n]*\]\])`)
+var rowLink = regexp.MustCompile(`(\[\[[^\[\]|\n]*[^\[\\\]|\n])\|([^\[\]\n]*\]\])`)
 
 func tables(s string) string {
 	lines := strings.Split(s, "\n")
@@ -173,7 +174,17 @@ func boxes(s string) string {
 
 var boxRe = regexp.MustCompile(`^:::\s*[a-z]`)
 
+// render turns Markdown into HTML.
 func (s *Server) render(text string) (template.HTML, error) {
+	if heavy(text) {
+		return s.aside(text)
+	}
+	someAtOnce <- true
+	defer func() { <-someAtOnce }()
+	return s.layOut(text)
+}
+
+func (s *Server) layOut(text string) (template.HTML, error) {
 	_, body := split(text)
 	exist, err := s.exist(linksOf(body))
 	if err != nil {
@@ -637,6 +648,8 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusConflict)
 	case err == ErrTitle || err == ErrDeleted:
 		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.As(err, new(Refused)):
+		http.Error(w, err.Error(), http.StatusForbidden)
 	case err != nil:
 		fail(w, err)
 	default:
@@ -764,12 +777,19 @@ func (s *Server) handler() http.Handler {
 		w.Header().Set("Cache-Control", "max-age=3600")
 		fs.ServeHTTP(w, r)
 	})
+	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" || r.Method == "HEAD" {
+			m.ServeHTTP(w, r)
+			return
+		}
+		s.bounded(w, r, func() { m.ServeHTTP(w, r) })
+	})
 	cross := http.NewCrossOriginProtection()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
-		cross.Handler(m).ServeHTTP(w, r)
+		cross.Handler(guarded).ServeHTTP(w, r)
 	})
 }
