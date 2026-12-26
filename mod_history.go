@@ -26,6 +26,7 @@ func init() {
 	newest = rank
 	pick = pickDated
 	signed = signedDated
+	dated = func(s *Store, rev int64) string { return dayOf(s.version(rev).Asof) }
 	funcs["keys"] = linkKeys
 	funcs["day"] = func(t int64) string { return time.Unix(t, 0).UTC().Format("2 January 2006") }
 	register(Module{Name: "history", Start: (*Store).dated, View: dateViews,
