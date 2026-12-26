@@ -2,13 +2,20 @@
 //
 //	sandbox -dir FOLDER
 //
-// FOLDER/v1 holds the program (naiad), its wiki (wiki.db) and one line about it (about.txt).
+// FOLDER/v1 holds the program (naiad), its own pages (own) and one line about it (about.txt).
+// Its wiki is made from FOLDER/base/pages.db and those pages when this program starts, every day at
+// resetHour, and when edits have filled much space. Nothing written there is kept.
+//
+// Everyone can sign in, as guest or as admin. The wikis have secret passwords, new each time, and the
+// sign-in form takes the names as passwords. No page of a wiki can change a password.
+//
 // Its pages are at /sandbox/v1/TITLE and the rest of it at /sandbox/v1/-/. The programs run
 // unchanged: they believe they are at / and this one translates their addresses.
 package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"html/template"
@@ -24,6 +31,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -35,6 +43,33 @@ type version struct {
 	home        string // the page shown there: "/w/Welcome_Visitors"
 	html, js    *strings.Replacer
 	proxy       *httputil.ReverseProxy
+
+	mu   sync.Mutex
+	pass map[string]string // the wiki's own passwords of the shared accounts
+}
+
+const (
+	resetHour = 11        // UTC, which is 3 in the night in Los Angeles, 4 in summer
+	maxGrowth = 300 << 20 // bytes of edits, then the wiki is made anew at once
+	maxBody   = 1 << 20   // bytes in one request
+)
+
+const notice = `</nav><p style="margin:0;padding:5px 16px;border-bottom:1px solid;font:14px/1.5 system-ui,sans-serif"><b>Sandbox.</b> Try anything: sign in as <b>guest</b> (password guest) or <b>admin</b> (password admin). Changes are not kept. This wiki is recreated from scratch every day at 11:00 UTC, or sooner.</p>`
+
+// secret puts the wiki's own password into the form of someone who signs in to a shared account.
+func (v *version) secret(form string) string {
+	f, err := url.ParseQuery(form)
+	if err != nil {
+		return form
+	}
+	name := strings.ToLower(strings.TrimSpace(f.Get("name")))
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if p := v.pass[name]; p != "" && f.Get("password") == name {
+		f.Set("name", name)
+		f.Set("password", p)
+	}
+	return f.Encode()
 }
 
 // out turns an address inside a program into the one that browsers see.
@@ -81,6 +116,7 @@ func newVersion(name, about, home, addr string) *version {
 			}
 		}
 	}
+	h = append(h, `</nav>`, notice)
 	v.html, v.js = strings.NewReplacer(h...), strings.NewReplacer(j...)
 	to := &url.URL{Scheme: "http", Host: addr}
 	cookie := "naiad-" + name
@@ -94,6 +130,13 @@ func newVersion(name, about, home, addr string) *version {
 			r.Out.Header.Set("X-Forwarded-Proto", r.In.Header.Get("X-Forwarded-Proto"))
 			r.Out.Header["X-Forwarded-For"] = r.In.Header["X-Forwarded-For"] // the version counts wrong passwords by address
 			r.Out.Header.Del("Accept-Encoding")
+			r.Out.Header.Del("Authorization")
+			if r.In.Method == "POST" && r.Out.URL.Path == "/login" {
+				b, _ := io.ReadAll(r.In.Body)
+				f := v.secret(string(b))
+				r.Out.Body, r.Out.ContentLength = io.NopCloser(strings.NewReader(f)), int64(len(f))
+				r.Out.Header.Set("Content-Length", strconv.Itoa(len(f)))
+			}
 			// A version gets its own sign-in only, never that of the live wiki.
 			r.Out.Header.Del("Cookie")
 			if c, err := r.In.Cookie(cookie); err == nil {
@@ -133,6 +176,10 @@ func newVersion(name, about, home, addr string) *version {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if errors.As(err, new(*http.MaxBytesError)) {
+				http.Error(w, "The sandbox takes 1 MB at a time.", http.StatusRequestEntityTooLarge)
+				return
+			}
 			log.Print(name, ": ", err)
 			http.Error(w, "This version is not answering. It starts again by itself.", http.StatusBadGateway)
 		},
@@ -140,15 +187,120 @@ func newVersion(name, about, home, addr string) *version {
 	return v
 }
 
-// run keeps the program of a version going.
-func run(dir, addr, title string) {
+// make builds the wiki of a version from scratch in dir/next.
+func (v *version) make(dir string) (map[string]string, error) {
+	next := filepath.Join(dir, "next")
+	if err := errors.Join(os.RemoveAll(next), os.Mkdir(next, 0o750)); err != nil {
+		return nil, err
+	}
+	in, err := os.Open(filepath.Join(dir, "..", "base", "pages.db"))
+	if err != nil {
+		return nil, err
+	}
+	defer in.Close()
+	out, err := os.Create(filepath.Join(next, "wiki.db"))
+	if err != nil {
+		return nil, err
+	}
+	_, err = io.Copy(out, in)
+	if err = errors.Join(err, out.Close()); err != nil {
+		return nil, err
+	}
+	naiad := func(args ...string) (string, error) {
+		c := exec.Command("./naiad", append([]string{"-db", "next/wiki.db", "-cache", "16"}, args...)...)
+		c.Dir, c.Stderr = dir, os.Stderr
+		b, err := c.Output()
+		return strings.TrimSpace(string(b)), err
+	}
+	_, e1 := naiad("import", "own")
+	guest, e2 := naiad("user", "guest")
+	admin, e3 := naiad("user", "admin", "admin")
+	return map[string]string{"guest": guest, "admin": admin}, errors.Join(e1, e2, e3)
+}
+
+// swap puts the wiki that was made into place, while the program is off.
+func (v *version) swap(dir string, pass map[string]string) error {
+	now := filepath.Join(dir, "now")
+	if err := errors.Join(os.RemoveAll(now), os.Rename(filepath.Join(dir, "next"), now)); err != nil {
+		return err
+	}
+	v.mu.Lock()
+	v.pass = pass
+	v.mu.Unlock()
+	return nil
+}
+
+func size(folder string) (n int64) {
+	l, _ := os.ReadDir(folder)
+	for _, f := range l {
+		if i, err := f.Info(); err == nil {
+			n += i.Size()
+		}
+	}
+	return
+}
+
+func nextReset(t time.Time) time.Time {
+	t = t.UTC()
+	r := time.Date(t.Year(), t.Month(), t.Day(), resetHour, 0, 0, 0, time.UTC)
+	if !r.After(t) {
+		r = r.AddDate(0, 0, 1)
+	}
+	return r
+}
+
+// run keeps the program of a version going and makes its wiki anew when it is time.
+func (v *version) run(dir, addr string) {
+	var pass map[string]string // of a wiki that is made and waits in dir/next
+	var err error
 	for {
-		c := exec.Command("./naiad", "-db", "wiki.db", "-files", "files", "-cache", "16", "-name", title, "-addr", addr, "serve")
+		if pass, err = v.make(dir); err == nil {
+			err = v.swap(dir, pass)
+		}
+		if err == nil {
+			break
+		}
+		log.Print(dir, ": the wiki could not be made: ", err)
+		time.Sleep(time.Minute)
+	}
+	clean, reset := size(filepath.Join(dir, "now")), nextReset(time.Now())
+	for {
+		c := exec.Command("./naiad", "-db", "now/wiki.db", "-files", "files", "-cache", "16", "-name", "Naiad "+v.Name, "-addr", addr, "serve")
 		c.Dir, c.Stdout, c.Stderr = dir, os.Stdout, os.Stderr
-		log.Print(dir, " ended: ", c.Run())
-		time.Sleep(3 * time.Second)
+		ended := make(chan error, 1)
+		if err := c.Start(); err != nil {
+			ended <- err
+		} else {
+			go func() { ended <- c.Wait() }()
+		}
+		for on := true; on; {
+			select {
+			case err := <-ended:
+				log.Print(dir, " ended: ", err)
+				time.Sleep(3 * time.Second)
+				on = false
+			case <-time.After(checkEvery):
+				if time.Now().Before(reset) && size(filepath.Join(dir, "now")) < clean+maxGrowth {
+					continue
+				}
+				if pass, err = v.make(dir); err != nil { // the old one goes on
+					log.Print(dir, ": the wiki could not be made anew: ", err)
+					reset = time.Now().Add(time.Hour)
+					continue
+				}
+				c.Process.Kill()
+				<-ended
+				if err = v.swap(dir, pass); err != nil {
+					log.Fatal(err) // systemd starts everything again
+				}
+				reset, on = nextReset(time.Now()), false
+				log.Print(dir, ": made anew")
+			}
+		}
 	}
 }
+
+var checkEvery = 20 * time.Second
 
 func freeAddr() string {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -161,7 +313,7 @@ func freeAddr() string {
 
 var index = template.Must(template.New("").Parse(`<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Naiad versions</title>
 <style>:root{color-scheme:light dark}body{max-width:44rem;margin:0 auto;padding:16px;font:17px/1.55 Georgia,serif}</style>
-<h1>Naiad versions</h1><p>Each has its own copy of the pages. Edits made here do not reach the live wiki.</p><ul>{{range .}}<li><a href="{{.Name}}/">{{.Name}}</a> {{.About}}</li>{{end}}</ul>`))
+<h1>Naiad versions</h1><p>Each has its own copy of the pages. Everyone can sign in and edit, as guest or as admin. Changes are not kept: each wiki is recreated from scratch every day.</p><ul>{{range .}}<li><a href="{{.Name}}/">{{.Name}}</a> {{.About}}</li>{{end}}</ul>`))
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
 
@@ -186,6 +338,7 @@ func handler(l []*version) http.Handler {
 		case !page:
 			http.Redirect(w, r, v.base, http.StatusMovedPermanently)
 		default:
+			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 			v.proxy.ServeHTTP(w, r)
 		}
 	})
@@ -209,8 +362,9 @@ func main() {
 			home = []byte("index")
 		}
 		a := freeAddr()
-		l = append(l, newVersion(name, strings.TrimSpace(string(about)), strings.TrimSpace(string(home)), a))
-		go run(d, a, "Naiad "+name)
+		v := newVersion(name, strings.TrimSpace(string(about)), strings.TrimSpace(string(home)), a)
+		l = append(l, v)
+		go v.run(d, a)
 	}
 	fmt.Println(len(l), "versions")
 	log.Fatal((&http.Server{Addr: *addr, Handler: handler(l), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}).ListenAndServe())

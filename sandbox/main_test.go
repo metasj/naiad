@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAddresses(t *testing.T) {
@@ -56,5 +57,49 @@ func TestAddresses(t *testing.T) {
 	}
 	if c := get("/sandbox/v9/").Code; c != 404 {
 		t.Error("unknown version: ", c)
+	}
+}
+
+func TestSharedAccounts(t *testing.T) {
+	var got, auth string
+	in := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, auth = r.PostFormValue("name")+" "+r.PostFormValue("password"), r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, "<nav></nav><main>")
+	}))
+	defer in.Close()
+	v := newVersion("v1", "", "Welcome_Visitors", strings.TrimPrefix(in.URL, "http://"))
+	v.pass = map[string]string{"guest": "s1", "admin": "s2"}
+	h := handler([]*version{v})
+	post := func(path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Authorization", "Bearer live")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	for form, want := range map[string]string{"name=guest&password=guest": "guest s1", "name=Admin+&password=admin": "admin s2", "name=admin&password=guest": "admin guest", "name=bob&password=bob": "bob bob"} {
+		if post("/sandbox/v1/-/login", form); got != want {
+			t.Errorf("%s: %q, want %q", form, got, want)
+		}
+	}
+	if post("/sandbox/v1/Bee", "name=guest&password=guest"); got != "guest guest" || auth != "" {
+		t.Error("a password was given away: ", got, auth)
+	}
+	if b := post("/sandbox/v1/Bee", "x=1").Body.String(); !strings.Contains(b, "Changes are not kept") {
+		t.Error("no notice: ", b)
+	}
+	if c := post("/sandbox/v1/Bee", strings.Repeat("x", maxBody+1)).Code; c == 200 {
+		t.Error("a large text was taken")
+	}
+}
+
+func TestNextReset(t *testing.T) {
+	for in, want := range map[string]string{"2026-12-31T10:59:59Z": "2026-12-31T11:00:00Z", "2026-12-31T11:00:00Z": "2027-01-01T11:00:00Z", "2026-12-30T20:00:00-08:00": "2026-12-31T11:00:00Z"} {
+		x, _ := time.Parse(time.RFC3339, in)
+		if g := nextReset(x).Format(time.RFC3339); g != want {
+			t.Error(in, g)
+		}
 	}
 }

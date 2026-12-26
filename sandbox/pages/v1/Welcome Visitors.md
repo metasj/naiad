@@ -4,7 +4,7 @@ Naiad is a small, fast wiki of Markdown pages, with an editor that shows a page 
 
 [[Naiad v1|More about this version]]: what it does, what changed, and how it compares.
 
-This wiki is for trying it out. Sign in to edit; nothing here reaches the live wiki.
+This wiki is for trying it out. Everyone can sign in and change anything, as **guest** (password guest) or as **admin** (password admin), who can also hide and delete. Changes are not kept: the wiki is recreated from scratch every day, and nothing here reaches the live wiki.
 
 ## Start here
 

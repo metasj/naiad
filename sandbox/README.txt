@@ -6,21 +6,18 @@ As root on the wiki's server, in this folder:
 
 The first run loads 161,000 pages (Britannica, first and second editions, the Encyclopédie, and a few samples).
 Then /sandbox/ lists the versions and /sandbox/v1/ is the basic Naiad. The live wiki is not changed.
-If v1 is already there from the file naiad-sandbox-with-pages.tgz, it is updated and its edits stay.
-It replaces a v1 made with the earliest file naiad-sandbox-v1.tgz, and removes that copy of the live wiki.
 
-No accounts are copied. To make a sign-in, which prints its password here:
-
-  sh add.sh account v1 YOURNAME
+Everyone can sign in, as guest (password guest) or admin (password admin), and every page says so. Nobody can change
+these passwords from the web. Changes are not kept: the wiki is made anew from the packed pages every day at 11:00 UTC
+(3 in the night in Los Angeles, 4 in summer), when the service starts, and when edits have filled 300 MB.
+The live wiki's accounts, sign-ins, pages and pictures are out of reach from here.
 
 Later:
-  the same first command with a newer program keeps the edits made in v1 and takes seconds; pages that are new
-  in this folder's pages-all and pages-v1 are put on top (older texts stay in their history)
-  add "fresh" at the end to start again from the packed pages, without edits or accounts
+  the same command with a newer program or other pages takes seconds
   another version: sh add.sh v2 PROGRAM "a line about it"; its own pages go in a folder pages-v2
 
 It adds two lines to /etc/caddy/Caddyfile (a copy is kept in Caddyfile.before-sandbox) and one service, naiad-sandbox.
-It needs 3 GB of free disk space the first time and 1 GB after that, and stops without changes if there is less.
+It needs 3.5 GB of free disk space the first time and 1.5 GB after that, and stops without changes if there is less.
 If a version doesn't answer, everything goes back to how it was.
 To take it all away:
   systemctl disable --now naiad-sandbox; rm -r /srv/naiad-sandbox
