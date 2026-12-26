@@ -15,10 +15,13 @@ answers() {
     done
     return 1
 }
+echo "1 of 3: backing up the wiki. The site is away until step 3, usually under a minute."
 systemctl stop naiad
 keep before-update || { systemctl start naiad; echo "No backup could be made, so nothing was changed."; exit 1; }
+echo "2 of 3: installing the program"
 cp /usr/local/bin/naiad "$OLD"
 systemctl reset-failed naiad 2>/dev/null || true
+echo "3 of 3: starting it"
 if sh "$HERE/deploy/setup.sh" "$ADDRESS" >/dev/null && answers; then
     for f in "$HERE"/mods/*/update.sh; do [ ! -f "$f" ] || sh "$f"; done
     echo "Updated. The wiki as it was is in the backup $KEEP"
