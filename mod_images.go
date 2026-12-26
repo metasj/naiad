@@ -11,6 +11,7 @@ import (
 	"html/template"
 	"image"
 	"image/color"
+	"image/draw"
 	_ "image/gif"
 	"image/jpeg"
 	"image/png"
@@ -19,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,7 +32,6 @@ import (
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
 	"go.abhg.dev/goldmark/wikilink"
-	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 )
 
@@ -64,7 +65,11 @@ const (
 
 var widths = []int{240, 480, 960, 1440}
 
-type dims struct{ w, h, turn int }
+// dims is what a page needs to know of a picture. One that is big gets no smaller copies.
+type dims struct {
+	w, h, turn int
+	big        bool
+}
 
 var (
 	known    sync.Map // path of a file -> dims
@@ -92,11 +97,11 @@ func (s *Server) original(name string) (string, dims, bool) {
 			if err != nil {
 				return p, dims{}, true
 			}
-			d := dims{c.Width, c.Height, 1}
 			f.Seek(0, 0)
 			head := make([]byte, 128<<10)
 			n, _ := io.ReadFull(f, head)
-			if d.turn = orientation(head[:n]); d.turn > 4 {
+			d := dims{c.Width, c.Height, orientation(head[:n]), tooBig(c, head[:n])}
+			if d.turn > 4 {
 				d.w, d.h = d.h, d.w
 			}
 			known.Store(p, d)
@@ -104,6 +109,33 @@ func (s *Server) original(name string) (string, dims, bool) {
 		}
 	}
 	return "", dims{}, false
+}
+
+// tooBig tells whether reading a picture would take too much memory, about 300 MB. Two kinds take
+// twice as much or more for each pixel: 16 bits a color, and JPEGs that sharpen as they load.
+func tooBig(c image.Config, head []byte) bool {
+	n := c.Width * c.Height
+	switch c.ColorModel {
+	case color.RGBA64Model, color.NRGBA64Model:
+		n *= 2
+	default:
+		if progressive(head) {
+			n *= 2
+		}
+	}
+	return n > pixelsMost
+}
+
+func progressive(b []byte) bool {
+	if len(b) < 4 || b[0] != 0xFF || b[1] != 0xD8 {
+		return false
+	}
+	for p := 2; p+4 <= len(b) && b[p] == 0xFF; p += 2 + int(binary.BigEndian.Uint16(b[p+2:])) {
+		if k := b[p+1]; k >= 0xC0 && k <= 0xC2 {
+			return k == 0xC2
+		}
+	}
+	return true // not found near the start: expect the worse
 }
 
 // orientation reads from a camera's JPEG which way up it is (1 to 8, 1 is upright).
@@ -165,17 +197,21 @@ func (t turned) At(x, y int) color.Color {
 	return t.Image.At(b.Min.X+x, b.Min.Y+y)
 }
 
-// thumb gives the path of a copy of the wanted width, and makes it if it is not there yet.
+// thumb gives the path of a copy of the wanted width. The first time, it reads the picture once
+// and makes the copies of all widths, each from the one before.
 func (s *Server) thumb(path string, d dims, want int) (string, error) {
-	out := filepath.Join(s.files, "thumb", strconv.Itoa(want), filepath.Base(path))
-	if _, err := os.Stat(out); err == nil {
-		return out, nil
+	place := func(w int) string {
+		return filepath.Join(s.files, "thumb", strconv.Itoa(w), filepath.Base(path))
+	}
+	if _, err := os.Stat(place(want)); err == nil {
+		return place(want), nil
 	}
 	resizing.Lock() // one at a time, so that a small server keeps enough memory
 	defer resizing.Unlock()
-	if _, err := os.Stat(out); err == nil {
-		return out, nil
+	if _, err := os.Stat(place(want)); err == nil {
+		return place(want), nil
 	}
+	defer debug.FreeOSMemory() // a large picture leaves a lot behind
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -185,21 +221,76 @@ func (s *Server) thumb(path string, d dims, want int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if d.turn > 1 {
-		src = turned{src, d.turn, d.w, d.h}
+	for i := len(widths) - 1; i >= 0; i-- {
+		w := widths[i]
+		if w >= d.w {
+			continue
+		}
+		h := max(1, d.h*w/d.w)
+		var dst *image.RGBA
+		if d.turn > 4 {
+			dst = shrink(src, h, w)
+		} else {
+			dst = shrink(src, w, h)
+		}
+		src = dst
+		var out image.Image = dst
+		if d.turn > 1 {
+			out = turned{dst, d.turn, w, h}
+		}
+		var b bytes.Buffer
+		if strings.HasSuffix(strings.ToLower(path), ".png") || !dst.Opaque() {
+			err = png.Encode(&b, out)
+		} else {
+			err = jpeg.Encode(&b, out, &jpeg.Options{Quality: 82})
+		}
+		if err == nil {
+			err = writeNew(place(w), b.Bytes())
+		}
+		if err != nil {
+			return "", err
+		}
 	}
-	dst := image.NewRGBA(image.Rect(0, 0, want, max(1, d.h*want/d.w)))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
-	var b bytes.Buffer
-	if strings.HasSuffix(strings.ToLower(path), ".png") || !dst.Opaque() {
-		err = png.Encode(&b, dst)
-	} else {
-		err = jpeg.Encode(&b, dst, &jpeg.Options{Quality: 82})
+	return place(want), nil
+}
+
+// shrink makes a smaller copy in which each pixel is the average of the area it stands for. It
+// holds one row of the picture at a time; the usual scalers hold a table many times its size.
+func shrink(src image.Image, w, h int) *image.RGBA {
+	b := src.Bounds()
+	W, H := b.Dx(), b.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	row := image.NewRGBA(image.Rect(0, 0, W, 1))
+	line, sum := make([]uint64, 4*w), make([]uint64, 4*w)
+	area := uint64(W) * uint64(H)
+	for y, j, room := 0, 0, H; y < H; y++ {
+		draw.Draw(row, row.Bounds(), src, image.Pt(b.Min.X, b.Min.Y+y), draw.Src)
+		clear(line)
+		for x, i, room := 0, 0, W; x < W; x++ { // room is what is left to fill of pixel i
+			p, in := row.Pix[4*x:4*x+4], min(w, room)
+			for k, v := range p {
+				line[i+k] += uint64(v) * uint64(in)
+			}
+			if room -= in; room == 0 && i+4 < len(line) {
+				i, room = i+4, W-(w-in)
+				for k, v := range p {
+					line[i+k] += uint64(v) * uint64(w-in)
+				}
+			}
+		}
+		in := min(h, room)
+		for k, v := range line {
+			sum[k] += v * uint64(in)
+		}
+		if room -= in; room == 0 {
+			for k, v := range sum {
+				dst.Pix[j*dst.Stride+k] = uint8((v + area/2) / area)
+				sum[k] = line[k] * uint64(h-in)
+			}
+			j, room = j+1, H-(h-in)
+		}
 	}
-	if err != nil {
-		return "", err
-	}
-	return out, writeNew(out, b.Bytes())
+	return dst
 }
 
 // writeNew puts a whole file in place at once, so that nobody reads half of it.
@@ -239,7 +330,7 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request) {
 		}
 		cache = "no-store"
 	}
-	if want, _ := strconv.Atoi(r.FormValue("w")); want > 0 && want < d.w && d.w*d.h <= pixelsMost && !strings.HasSuffix(strings.ToLower(path), ".gif") {
+	if want, _ := strconv.Atoi(r.FormValue("w")); want > 0 && want < d.w && !d.big && !strings.HasSuffix(strings.ToLower(path), ".gif") {
 		for _, x := range widths {
 			if x == want {
 				if t, err := s.thumb(path, d, want); err == nil {
@@ -284,6 +375,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, uploadMost)
+	r.ParseMultipartForm(1 << 20) // the rest waits on disk; FormFile gives the error, if any
 	in, h, err := r.FormFile("file")
 	if err != nil {
 		var big *http.MaxBytesError
@@ -296,8 +388,11 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer in.Close()
 	defer r.MultipartForm.RemoveAll()
-	b, err := io.ReadAll(in)
-	if err != nil {
+	resizing.Lock() // one at a time, as for the smaller copies
+	defer resizing.Unlock()
+	defer debug.FreeOSMemory()
+	b := make([]byte, h.Size)
+	if _, err := io.ReadFull(in, b); err != nil {
 		fail(w, err)
 		return
 	}
@@ -306,8 +401,8 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	case err != nil || kinds[kind] == "":
 		http.Error(w, errImage.Error(), http.StatusUnsupportedMediaType)
 		return
-	case c.Width*c.Height > pixelsMost:
-		http.Error(w, "The image has more than 40 million pixels. Please make it smaller first.", http.StatusRequestEntityTooLarge)
+	case tooBig(c, b):
+		http.Error(w, "The image has too many pixels: at most 40 million, or 20 million for a progressive JPEG or 16-bit colors. Please make it smaller first.", http.StatusRequestEntityTooLarge)
 		return
 	}
 	name := h.Filename
@@ -328,8 +423,6 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		name = "image"
 	}
 	title := name + kinds[kind]
-	resizing.Lock()
-	defer resizing.Unlock()
 	for i := 2; ; i++ {
 		old, err := os.ReadFile(filepath.Join(s.files, title))
 		if err == nil && bytes.Equal(old, b) {
@@ -515,7 +608,7 @@ func (s *Server) picture(w util.BufWriter, target string, px int, side string, e
 	fmt.Fprintf(w, ` width="%d" height="%d"`, show, max(1, d.h*show/d.w))
 	var set []string
 	one := src
-	if !strings.HasSuffix(strings.ToLower(path), ".gif") && d.w*d.h <= pixelsMost {
+	if !strings.HasSuffix(strings.ToLower(path), ".gif") && !d.big {
 		for _, x := range widths {
 			if x < d.w {
 				u := src + "?w=" + strconv.Itoa(x)
