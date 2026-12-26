@@ -99,13 +99,35 @@ func TestPatrolPage(t *testing.T) {
 			t.Errorf("%s sees %s", who, b)
 		}
 	}
+	for i := range 5 { // as many new pages as a new account may make; an old edit is not shown among those of the last day
+		p, _, _ := st.save("Bad "+string(rune('a'+i)), "x\n", "bad", "", 0)
+		if i == 0 {
+			st.w.Exec(`update revisions set time=? where id=?`, now-7*24*3600, p.Rev)
+		}
+	}
+	seen := func(limit int, since int64) (out string) {
+		a := watched{Name: "bad"}
+		if err := s.latest(&a, 0, since, limit); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range a.Latest {
+			out += e.Title + ";"
+		}
+		return out
+	}
+	if l := seen(3, now-3600); l != "B;Bad b;Bad c;" {
+		t.Error("shown for the last day:", l)
+	}
+	if l := seen(6, 0); strings.Count(l, ";") != 6 {
+		t.Error("not six edits:", l)
+	}
 	if b := ask("mod", "POST", "do=slow&minutes=5&share=6&page=1").Body.String(); !strings.Contains(b, "slowed down for 5 more min") {
 		t.Error(b)
 	}
 	if b := ask("mod", "POST", "do=slow&minutes=0&page=1").Body.String(); strings.Contains(b, "more min") {
 		t.Error("still slow")
 	}
-	if b := ask("mod", "POST", "do=clean&name=bad&page=1").Body.String(); !strings.Contains(b, "Blocked bad. Edits taken out: 1.") || strings.Contains(b, `value="bad"`) {
+	if b := ask("mod", "POST", "do=clean&name=bad&page=1").Body.String(); !strings.Contains(b, "Blocked bad. Edits taken out: 6.") || strings.Contains(b, `value="bad"`) {
 		t.Error(b)
 	}
 }

@@ -217,7 +217,7 @@ func minutesTo(t time.Time) int {
 
 func (s *Server) latest(a *watched, after, since int64, limit int) error {
 	rows, err := s.r.Query(`select r.id, p.title, r.comment, r.page
-		from revisions r join pages p on p.id=r.page where r.author=? and r.author<>'import' and r.hidden=0 and r.id>? order by r.time, r.id limit 3`, a.Name, after)
+		from revisions r join pages p on p.id=r.page where r.author=? and r.author<>'import' and r.hidden=0 and r.id>? and r.time>=? order by r.time, r.id limit ?`, a.Name, after, since, limit)
 	if err != nil {
 		return err
 	}
