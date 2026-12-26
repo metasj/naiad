@@ -50,8 +50,11 @@ var (
 	pick       = basicPick   // finds the version that ?rev= asks for
 	newest     = "r.id desc" // puts the versions r of a page in order, the current one first
 	signed     = basicSigned // says who wrote a version
+	dated      = basicDated  // gives the date of a text published long ago; "" for an ordinary one
 	leads      = basicLeads  // finds the links of s.page that lead to another title than they say, and may mark more in exist
 )
+
+func basicDated(s *Store, rev int64) string { return "" }
 
 func basicLeads(s *Server, names []string, exist map[string]bool) (map[string]string, error) {
 	return nil, nil
@@ -75,6 +78,8 @@ func loadPages() *template.Template {
 		}
 		return template.HTML(b.String()), nil
 	}
+	css, _ := asset("app.css") // in the page itself: a slow line then waits one round trip less
+	funcs["css"] = func() template.CSS { return template.CSS(css) }
 	t = template.Must(template.New("").Funcs(funcs).ParseFS(static, "static/*.html"))
 	for _, m := range modules {
 		if l, _ := fs.Glob(static, "mods/"+m.Name+"/*.html"); len(l) > 0 {
