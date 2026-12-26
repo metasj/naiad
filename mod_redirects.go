@@ -721,9 +721,14 @@ func (s *Store) endOf(from, to, section string) (string, string, string) {
 
 var headingLine = regexp.MustCompile(`(?m)^ {0,3}#{1,6}[ \t]+(.+?)[ \t#]*$`)
 
-// headings gives the headings of a page by their place in its address, in small letters. A topic has none of its own: nil.
+// headings gives the headings of a page by their place in its address, in small letters; nil for a topic with several pages.
 func (s *Store) headings(title string) map[string]string {
 	p, err := s.load(title)
+	if err != nil {
+		if _, to, e := leads(&Server{Store: s}, []string{title}); e == nil && to[title] != "" { // a topic with one page
+			p, err = s.load(to[title])
+		}
+	}
 	if err != nil || p.Deleted {
 		return nil
 	}
