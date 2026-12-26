@@ -46,15 +46,6 @@ func init() {
 		}}})
 }
 
-func (s *Server) moderates(u *User) bool {
-	if u == nil || u.Admin {
-		return u != nil
-	}
-	var state string
-	s.r.QueryRow(`select state from joined where name=?`, u.Name).Scan(&state)
-	return state == "moderator"
-}
-
 // brake holds the limits a moderator has set. They end by themselves, and with the program.
 var brake struct {
 	sync.Mutex
@@ -74,7 +65,7 @@ func patrolGuard(s *Server, r *http.Request, u *User) error {
 		}
 		return nil
 	}
-	if u.Admin || r.URL.Path == "/logout" || r.URL.Path == "/login" || r.URL.Path == "/exists" {
+	if u.Admin || r.URL.Path == "/logout" || r.URL.Path == "/login" || r.URL.Path == "/exists" || r.URL.Path == "/welcome" {
 		return nil
 	}
 	brake.Lock()
@@ -104,6 +95,7 @@ type watched struct {
 	Edits  int           `json:"edits"`
 	Pages  int           `json:"new_pages"`
 	New    bool          `json:"-"`
+	Note   string        `json:"note,omitempty"` // what else a moderator may want to know
 	Latest []watchedEdit `json:"latest"`
 }
 type watchedEdit struct {
@@ -173,8 +165,9 @@ func (s *Server) patrol(w http.ResponseWriter, r *http.Request) {
 	}
 	var last int64
 	s.r.QueryRow(`select coalesce(max(id),0) from revisions`).Scan(&last)
+	made, waiting := s.justMade()
 	brake.Lock()
-	d := map[string]any{"accounts": l, "last": last, "slow": time.Now().Before(brake.slow), "closed": time.Now().Before(brake.closed)}
+	d := map[string]any{"made": made, "waiting": waiting, "accounts": l, "last": last, "slow": time.Now().Before(brake.slow), "closed": time.Now().Before(brake.closed)}
 	brake.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(d)
@@ -201,11 +194,18 @@ func (s *Server) patrolPage(w http.ResponseWriter, r *http.Request, said string,
 	brake.Lock()
 	d := map[string]any{"L": l, "Said": said, "Left": left, "Slow": minutesTo(brake.slow), "Closed": minutesTo(brake.closed), "Share": brake.share}
 	brake.Unlock()
+	d["Made"], d["Waiting"] = s.justMade()
 	if more {
 		d["More"] = skip + patrolRows
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	s.html(w, r, "patrol", "Patrol", d)
+}
+
+// justMade counts the accounts made in the last ten minutes, and those of them that have not edited yet.
+func (s *Server) justMade() (made, waiting int) {
+	s.r.QueryRow(`select count(*), coalesce(sum(not exists(select 1 from revisions where author=j.name and author<>'import')),0) from joined j where made>?`, time.Now().Add(-10*time.Minute).Unix()).Scan(&made, &waiting)
+	return
 }
 
 func minutesTo(t time.Time) int {
@@ -216,6 +216,7 @@ func minutesTo(t time.Time) int {
 }
 
 func (s *Server) latest(a *watched, after, since int64, limit int) error {
+	a.Note = noted(s, a.Name)
 	rows, err := s.r.Query(`select r.id, p.title, r.comment, r.page
 		from revisions r join pages p on p.id=r.page where r.author=? and r.author<>'import' and r.hidden=0 and r.id>? and r.time>=? order by r.time, r.id limit ?`, a.Name, after, since, limit)
 	if err != nil {
@@ -230,51 +231,13 @@ func (s *Server) latest(a *watched, after, since int64, limit int) error {
 		if err != nil {
 			return err
 		}
-		now, _, err := s.text(e.ID)
-		if err != nil {
+		if e.Before, e.After, e.Removed, e.Added, err = s.change(was, e.ID); err != nil {
 			return err
 		}
-		old := ""
-		if was != 0 {
-			if old, _, err = s.text(was); err != nil {
-				return err
-			}
-		}
-		e.Before, e.After = len(old), len(now)
-		if len(old)+len(now) < 1<<20 { // a huge page is suspicious by its size alone
-			var del, add strings.Builder
-			edits(strings.SplitAfter(old, "\n"), strings.SplitAfter(now, "\n"), func(op byte, l []string) {
-				switch op {
-				case '-':
-					del.WriteString(strings.Join(l, ""))
-				case '+':
-					add.WriteString(strings.Join(l, ""))
-				}
-			})
-			e.Removed, e.Added = shorten(del.String(), 700), shorten(add.String(), 700)
-		}
+		e.Removed, e.Added = shorten(e.Removed, 700), shorten(e.Added, 700)
 		a.Latest = append(a.Latest, e)
 	}
 	return rows.Err()
-}
-
-// below gives the version that rev was made on: the next one in the page's own order, where dated texts have their place. 0 if there is none.
-func (s *Server) below(page, rev int64) (id int64, err error) {
-	rows, err := s.r.Query(`select r.id from revisions r where r.page=? order by `+newest, page)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		rows.Scan(&id)
-		if id == rev {
-			if id = 0; rows.Next() {
-				rows.Scan(&id)
-			}
-			return id, rows.Err()
-		}
-	}
-	return 0, rows.Err()
 }
 
 type cleaned struct {
