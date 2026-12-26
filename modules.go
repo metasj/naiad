@@ -31,6 +31,7 @@ type Module struct {
 	Missing  func(s *Server, w http.ResponseWriter, r *http.Request, title string) bool       // answers /w/TITLE when there is no such page
 	Suggest  func(s *Store, start string) ([]string, error)                                   // more titles for the search box and for links
 	Data     func(s *Server, r *http.Request, u *User, page string, d map[string]any) error   // adds to what a template gets
+	Guard    func(s *Server, r *http.Request, u *User) error                                  // why someone may not send this just now; u is nil without an account
 	Routes   func(s *Server, m *http.ServeMux)
 	Usage    string                                          // its lines in the list of commands
 	Commands map[string]func(s *Server, args []string) error // commands beside serve, import and the others
@@ -49,8 +50,11 @@ var (
 	pick       = basicPick   // finds the version that ?rev= asks for
 	newest     = "r.id desc" // puts the versions r of a page in order, the current one first
 	signed     = basicSigned // says who wrote a version
+	dated      = basicDated  // gives the date of a text published long ago; "" for an ordinary one
 	leads      = basicLeads  // finds the links of s.page that lead to another title than they say, and may mark more in exist
 )
+
+func basicDated(s *Store, rev int64) string { return "" }
 
 func basicLeads(s *Server, names []string, exist map[string]bool) (map[string]string, error) {
 	return nil, nil
@@ -74,6 +78,8 @@ func loadPages() *template.Template {
 		}
 		return template.HTML(b.String()), nil
 	}
+	css, _ := asset("app.css") // in the page itself: a slow line then waits one round trip less
+	funcs["css"] = func() template.CSS { return template.CSS(css) }
 	t = template.Must(template.New("").Funcs(funcs).ParseFS(static, "static/*.html"))
 	for _, m := range modules {
 		if l, _ := fs.Glob(static, "mods/"+m.Name+"/*.html"); len(l) > 0 {
