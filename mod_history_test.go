@@ -39,6 +39,9 @@ func TestDatedHistory(t *testing.T) {
 		t.Fatal("an older text must go below", a, u)
 	}
 	p := cur("second zebra")
+	if d := dated(s, p.Rev); d != "1780-12-31" {
+		t.Error("date of the text: ", d)
+	}
 	if _, n, _ := in(first + "\n" + second); n != 2 {
 		t.Fatal("the same file twice must add nothing")
 	}
