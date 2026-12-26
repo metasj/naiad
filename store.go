@@ -73,7 +73,7 @@ func open(path string, cacheMB int) (*Store, error) {
 	if _, err = w.Exec(schema); err != nil {
 		return nil, err
 	}
-	r, err := sql.Open("sqlite3", dsn("&_query_only=true", max(1, cacheMB*3/4/readers)))
+	r, err := sql.Open("sqlite3", dsn("&_query_only=true&_stmt_cache_size=40", max(1, cacheMB*3/4/readers)))
 	if err != nil {
 		return nil, err
 	}
@@ -122,17 +122,28 @@ func (s *Store) load(title string) (*Page, error) {
 	return p, err
 }
 
+// listed gives the marks and values for "in (...)". It repeats the last name to reach 8, 16, 32 and so on,
+// so that there are only a few different queries, which the connections keep.
+func listed(names []string) (string, []any) {
+	n := 8
+	for n < len(names) {
+		n *= 2
+	}
+	args := make([]any, n)
+	for i := range args {
+		args[i] = names[min(i, len(names)-1)]
+	}
+	return "?" + strings.Repeat(",?", n-1), args
+}
+
 // exist says which of the linked names have a page, with one query.
 func (s *Store) exist(names []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	for len(names) > 0 {
-		n := min(len(names), 500)
-		args := make([]any, n)
-		for i, x := range names[:n] {
-			args[i] = x
-		}
+		n := min(len(names), 512)
+		in, args := listed(names[:n])
 		names = names[n:]
-		rows, err := s.r.Query(`select n.name from names n where n.name in (?`+strings.Repeat(",?", n-1)+`)
+		rows, err := s.r.Query(`select n.name from names n where n.name in (`+in+`)
 			and exists(select 1 from pages p where p.name=n.id and p.deleted=0)`, args...)
 		if err != nil {
 			return nil, err
