@@ -22,9 +22,8 @@ Then open http://127.0.0.1:3000. `-files` is the folder that holds the pictures.
 
 **Put it online:** `sh deploy/setup.sh wiki.example.org` on a fresh Ubuntu server.
 
-<<<<<<< HEAD
 **Modules:** features beyond reading and editing are modules in `mods/`, and each can be left out. See [mods/README.md](mods/README.md).
-=======
+
 **Flavors:** each holds everything in the one before it, and all of them open the same wiki file.
 
 | Flavor | Adds |
@@ -34,8 +33,7 @@ Then open http://127.0.0.1:3000. `-files` is the folder that holds the pictures.
 | **Stream** | tools for bulk work: dated texts loaded and exported by file, subwikis, a tag tree, suggestions with drafts made in batches, error reports for scripts |
 | **Rapids** | planned: parallel work and networks of agents |
 
-Light is this branch. Spring and Stream are built from `all`, with `sh build.sh spring` or `sh build.sh stream`.
->>>>>>> main
+Light is the branch `main`. Spring and Stream are built from `all`, with `sh build.sh spring` or `sh build.sh stream`.
 
 **Branches:** each has its own readme.
 
