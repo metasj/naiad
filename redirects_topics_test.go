@@ -29,7 +29,7 @@ func TestRedirectsToTopics(t *testing.T) {
 		t.Error(string(b))
 	}
 	for path, want := range map[string]string{"/w/Old/Bell": `<a href="/w/Old/Bluebell">`, "/w/New/Bell": `<a href="/w/New/Bluebell#Uses">`, "/w/Bell": `<a href="/w/bluebell">`,
-		"/w/New/Bluebell": "Also found under: Blue bell · Bluebell glue (Uses)", "/w/New/Rope": "Also found under: Bow (Tying) · Cord · Knot (Knots)"} {
+		"/w/New/Bluebell": "Also found under: Blue bell</div>\n<div>Also covers: Bluebell glue (Uses)", "/w/New/Rope": "Also covers: Bow (Tying) · Knot (Knots)"} {
 		if _, b := do("GET", path, "", ""); !strings.Contains(b, want) {
 			t.Errorf("%s: no %s in\n%s", path, want, b)
 		}
