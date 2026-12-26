@@ -390,7 +390,7 @@ func snippet(text, q string) string {
 
 var (
 	sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
-	box        = regexp.MustCompile(`(?ms)^:::\w.*?^:::[ \t]*$`)
+	boxBlock   = regexp.MustCompile(`(?ms)^:::\w.*?^:::[ \t]*$`)
 )
 
 // brief gives the first line of a page's own text, passing over notes in italics, pictures, tables and boxes, and its source:
@@ -400,7 +400,7 @@ func brief(text string) (first, source string) {
 	if m := sourceLine.FindStringSubmatch(head); m != nil {
 		source = m[1]
 	}
-	for _, p := range strings.Split(box.ReplaceAllString(body, ""), "\n\n") {
+	for _, p := range strings.Split(boxBlock.ReplaceAllString(body, ""), "\n\n") {
 		p = strings.TrimSpace(p)
 		for strings.HasPrefix(p, "#") {
 			_, p, _ = strings.Cut(p, "\n")
