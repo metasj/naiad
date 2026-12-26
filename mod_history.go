@@ -11,6 +11,7 @@ import (
 	"html"
 	"html/template"
 	"io"
+	"log"
 	"maps"
 	"net/http"
 	"net/url"
@@ -265,6 +266,9 @@ func (s *Server) correct(w http.ResponseWriter, r *http.Request) {
 		if _, _, err = addDated(tx, d); err != nil {
 			return err
 		}
+		if err = tx.QueryRow(`select id from revisions where key=?`, key).Scan(&p.Rev); err != nil {
+			return err
+		}
 		return tx.Commit()
 	}()
 	switch {
@@ -277,6 +281,13 @@ func (s *Server) correct(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		fail(w, err)
 		return
+	}
+	for _, m := range modules {
+		if m.Wrote != nil && key != v.Key {
+			if err := m.Wrote(s, r, u, &p); err != nil {
+				log.Print(err)
+			}
+		}
 	}
 	to := pageURL(p.Title) + "?rev=" + key
 	w.Header().Set("X-Page", to)
