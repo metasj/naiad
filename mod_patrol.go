@@ -248,14 +248,14 @@ func (s *Server) clean(name string, u *User, c *cleaned) error {
 	if _, err := s.w.Exec(`insert into joined(name,state) values(?,'blocked') on conflict(name) do update set state='blocked'`, name); err != nil {
 		return err
 	}
-	rows, err := s.r.Query(`select page, min(id) from revisions where author=? and author<>'import' and hidden=0 group by page`, name)
+	rows, err := s.r.Query(`select distinct page from revisions where author=? and author<>'import' and hidden=0`, name)
 	if err != nil {
 		return err
 	}
-	var work [][2]int64
+	var work []int64
 	for rows.Next() {
-		var x [2]int64
-		rows.Scan(&x[0], &x[1])
+		var x int64
+		rows.Scan(&x)
 		work = append(work, x)
 	}
 	rows.Close()
@@ -269,14 +269,14 @@ func (s *Server) clean(name string, u *User, c *cleaned) error {
 	return nil
 }
 
-func (s *Server) cleanPages(name string, u *User, work [][2]int64, c *cleaned) error {
+func (s *Server) cleanPages(name string, u *User, work []int64, c *cleaned) error {
 	tx, err := s.w.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	for _, x := range work {
-		if err = cleanPage(tx, name, u, x[0], x[1], c); err != nil {
+		if err = cleanPage(tx, name, u, x, c); err != nil {
 			return err
 		}
 	}
@@ -285,75 +285,120 @@ func (s *Server) cleanPages(name string, u *User, work [][2]int64, c *cleaned) e
 
 // cleanPage writes the page again without the versions by name: the text before the first of them,
 // with what everybody else changed since then put on top, step by step.
-func cleanPage(tx *sql.Tx, name string, u *User, page, first int64, c *cleaned) error {
+func cleanPage(tx *sql.Tx, name string, u *User, page int64, c *cleaned) error {
 	p := &Page{ID: page}
 	if err := tx.QueryRow(`select rev, title, deleted from pages where id=?`, page).Scan(&p.Rev, &p.Title, &p.Deleted); err != nil {
 		return err
 	}
+	// The module history gives versions a date (asof). They have an order of their own, below all undated ones.
+	var dates bool
+	if err := tx.QueryRow(`select count(*) from pragma_table_info('revisions') where name='asof'`).Scan(&dates); err != nil {
+		return err
+	}
+	plain := ""
+	if dates {
+		if ok, err := cleanDated(tx, name, p, c); err != nil {
+			return err
+		} else if !ok {
+			c.Left = append(c.Left, p.Title)
+			return nil
+		}
+		plain = " and r.asof is null"
+	}
+	var first int64
+	if err := tx.QueryRow(`select coalesce(min(r.id),0) from revisions r where r.page=? and r.author=? and r.hidden=0`+plain, page, name).Scan(&first); err != nil || first == 0 {
+		return err
+	}
 	type step struct {
-		id   int64
-		bad  bool
-		text string
+		id  int64
+		bad bool
 	}
 	var l []step
-	rows, err := tx.Query(`select id, author=? or hidden, text from revisions where page=? and id>=coalesce((select max(id) from revisions where page=? and id<?),0) order by id`, name, page, page, first)
+	rows, err := tx.Query(`select r.id, r.author=? or r.hidden from revisions r where r.page=? and r.id>=coalesce((select max(r.id) from revisions r where r.page=? and r.id<?`+plain+`),0)`+plain+` order by r.id`, name, page, page, first)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var x step
-		var b []byte
-		if err = rows.Scan(&x.id, &x.bad, &b); err == nil {
-			x.text, err = unpack(b)
-		}
-		if err != nil {
+		if err = rows.Scan(&x.id, &x.bad); err != nil {
 			rows.Close()
 			return err
 		}
 		l = append(l, x)
 	}
 	rows.Close()
-	undone := 0
-	others := false
-	for i, x := range l {
+	undone, others := 0, false
+	for _, x := range l {
 		if x.id >= first && x.bad {
 			undone++
-		} else if i > 0 {
+		} else if x.id > first {
 			others = true
 		}
 	}
 	hide := func() error {
-		_, err := tx.Exec(`update revisions set hidden=1 where page=? and author=? and id>=?`, page, name, first)
+		_, err := tx.Exec(`update revisions as r set hidden=1 where r.page=? and r.author=? and r.id>=?`+plain, page, name, first)
 		c.Undone += undone
 		return err
 	}
-	if l[0].id == first { // this account made the page
-		if others {
-			c.Left = append(c.Left, p.Title)
-			return nil
-		}
-		if _, err = tx.Exec(`update pages set deleted=1 where id=?`, page); err == nil {
-			if err = unindex(tx, page); err == nil {
-				err = hide()
+	if l[0].id == first { // no undated version is older
+		var below int64
+		if dates {
+			if err = tx.QueryRow(`select coalesce((select r.id from revisions r where r.page=? and r.hidden=0 and r.asof is not null order by `+newest+` limit 1),0)`, page).Scan(&below); err != nil {
+				return err
 			}
 		}
-		c.Deleted++
+		switch {
+		case below != 0 && !others: // the dated text holds again
+			if err = hide(); err == nil {
+				c.Restored++
+				err = goBack(tx, p, below)
+			}
+			return err
+		case below != 0:
+			l = append([]step{{below, false}}, l...)
+		case others:
+			c.Left = append(c.Left, p.Title)
+			return nil
+		default: // this account made the page
+			if _, err = tx.Exec(`update pages set deleted=1 where id=?`, page); err == nil {
+				if err = unindex(tx, page); err == nil {
+					err = hide()
+				}
+			}
+			c.Deleted++
+			return err
+		}
+	}
+	// One text after the other, because a long page can have hundreds of versions.
+	text, err := textOf(tx, l[0].id)
+	if err != nil {
 		return err
 	}
-	text, now := l[0].text, l[len(l)-1].text
 	for i := 1; i < len(l); i++ {
 		if l[i].bad {
 			continue
 		}
-		if text == l[i-1].text || text == l[i].text {
-			text = l[i].text
-		} else if text, err = merge(l[i].id, l[i-1].text, text, l[i].text); err != nil {
+		before, err := textOf(tx, l[i-1].id)
+		if err != nil {
+			return err
+		}
+		after, err := textOf(tx, l[i].id)
+		if err != nil {
+			return err
+		}
+		if text == before || text == after {
+			text = after
+		} else if text, err = merge(l[i].id, before, text, after); err != nil {
 			c.Left = append(c.Left, p.Title)
 			return nil
 		}
 	}
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		text += "\n"
+	}
+	now, err := textOf(tx, l[len(l)-1].id)
+	if err != nil {
+		return err
 	}
 	if text != now || l[len(l)-1].bad {
 		if err = putBack(tx, p, text, u.Name, "Took out edits by a blocked account"); err != nil {
@@ -362,6 +407,59 @@ func cleanPage(tx *sql.Tx, name string, u *User, page, first int64, c *cleaned) 
 		c.Restored++
 	}
 	return hide()
+}
+
+func textOf(tx *sql.Tx, rev int64) (string, error) {
+	var b []byte
+	if err := tx.QueryRow(`select text from revisions where id=?`, rev).Scan(&b); err != nil {
+		return "", err
+	}
+	return unpack(b)
+}
+
+// cleanDated hides the corrections by name of texts that have a date. The text before them holds again.
+// It says no, and changes nothing, if somebody else has corrected one of these texts since.
+func cleanDated(tx *sql.Tx, name string, p *Page, c *cleaned) (bool, error) {
+	const mine = `from revisions r where r.page=? and r.author=? and r.hidden=0 and r.asof is not null`
+	var n int
+	var built bool
+	if err := tx.QueryRow(`select count(*) `+mine, p.ID, name).Scan(&n); err != nil || n == 0 {
+		return err == nil, err
+	}
+	if err := tx.QueryRow(`select exists(select 1 from revisions r join revisions x on x.page=r.page and substr(x.asof,1,10)=substr(r.asof,1,10)
+		and coalesce(x.source,'')=coalesce(r.source,'') and (x.combines is null)=(r.combines is null) and x.asof>r.asof and x.author<>r.author and x.hidden=0
+		where r.page=? and r.author=? and r.hidden=0 and r.asof is not null)`, p.ID, name).Scan(&built); err != nil || built {
+		return false, err
+	}
+	if _, err := tx.Exec(`update revisions set hidden=1 where id in (select r.id `+mine+`)`, p.ID, name); err != nil {
+		return false, err
+	}
+	c.Undone += n
+	var best int64
+	if err := tx.QueryRow(`select r.id from revisions r where r.page=? and r.hidden=0 order by `+newest+` limit 1`, p.ID).Scan(&best); err != nil {
+		return false, err
+	}
+	if best == p.Rev {
+		return true, nil
+	}
+	c.Restored++
+	return true, goBack(tx, p, best)
+}
+
+// goBack makes an older version the current one again.
+func goBack(tx *sql.Tx, p *Page, rev int64) error {
+	text, err := textOf(tx, rev)
+	if err != nil {
+		return err
+	}
+	p.Rev, p.Text = rev, text
+	if _, err = tx.Exec(`update pages set rev=? where id=?`, rev, p.ID); err != nil || p.Deleted {
+		return err
+	}
+	if err = unindex(tx, p.ID); err != nil {
+		return err
+	}
+	return index(tx, p.ID, p.Title, text)
 }
 
 // putBack adds a version of p, as save does.
