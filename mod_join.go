@@ -35,6 +35,7 @@ const (
 	newEdits    = 10             // and has made this many edits
 	newSends    = 30             // saves, comments and uploads an hour, while new
 	newPages    = 5              // new pages an hour, while new
+	newFiles    = 5              // uploads an hour, while new
 	newLinks    = 3              // links to other sites added by one edit, while new
 	perAddress  = 3              // accounts a day from one address
 	perDay      = 300            // accounts a day in all
@@ -115,10 +116,13 @@ func joinGuard(s *Server, r *http.Request, u *User) error {
 	if sends.add(u.Name) > newSends {
 		return Refused("Not saved: a new account can save and comment " + strconv.Itoa(newSends) + " times an hour. Your text is still here, so try again later.")
 	}
+	if r.URL.Path == "/upload" && sends.add(u.Name+" files") > newFiles {
+		return Refused("A new account can upload " + strconv.Itoa(newFiles) + " pictures an hour. Please try again later.")
+	}
 	return nil
 }
 
-var outside = regexp.MustCompile(`(?i)\bhttps?://[^\s)\]>"]+`)
+var elsewhere = regexp.MustCompile(`(?i)\bhttps?://[^\s)\]>"]+`)
 
 func joinSaved(tx *sql.Tx, p *Page, was int64) error {
 	var author, now string
@@ -142,7 +146,7 @@ func joinSaved(tx *sql.Tx, p *Page, was int64) error {
 		if err != nil {
 			return err
 		}
-		for _, l := range outside.FindAllString(old, -1) {
+		for _, l := range elsewhere.FindAllString(old, -1) {
 			had[l] = true
 		}
 	} else {
@@ -155,7 +159,7 @@ func joinSaved(tx *sql.Tx, p *Page, was int64) error {
 		}
 	}
 	added := 0
-	for _, l := range outside.FindAllString(now, -1) {
+	for _, l := range elsewhere.FindAllString(now, -1) {
 		if !had[l] {
 			had[l] = true
 			added++
