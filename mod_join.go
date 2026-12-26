@@ -43,6 +43,12 @@ const (
 	minPassword = 8
 )
 
+// Things a module can do in place of the basic version.
+var (
+	afterJoin = func(next string) string { return next }          // where a new account goes first; next is the page it came from
+	noted     = func(s *Server, name string) string { return "" } // what moderators should know about an account
+)
+
 func init() {
 	register(Module{Name: "join", Schema: joinSchema, Guard: joinGuard, Saved: joinSaved,
 		Routes: func(s *Server, m *http.ServeMux) {
@@ -114,7 +120,7 @@ func joinGuard(s *Server, r *http.Request, u *User) error {
 	if fresh && r.URL.Path != "/upload" && (r.ContentLength < 0 || r.ContentLength > newBytes) {
 		return Refused("A new account can send pages of up to " + strconv.Itoa(newBytes>>10) + " KB. Your text is still here: make it shorter, or ask an admin to lift the limits.")
 	}
-	if !fresh || r.URL.Path == "/preview" || r.URL.Path == "/exists" || strings.HasPrefix(r.URL.Path, "/draft/") {
+	if !fresh || r.URL.Path == "/preview" || r.URL.Path == "/exists" || r.URL.Path == "/welcome" || strings.HasPrefix(r.URL.Path, "/draft/") {
 		return nil
 	}
 	if sends.add(u.Name) > newSends {
@@ -126,6 +132,8 @@ func joinGuard(s *Server, r *http.Request, u *User) error {
 	return nil
 }
 
+var vouched sync.Map // names of new accounts with an edit that others have just approved, so that the limits below don't hold for it
+
 var elsewhere = regexp.MustCompile(`(?i)\bhttps?://[^\s)\]>"]+`)
 
 func joinSaved(tx *sql.Tx, p *Page, was int64) error {
@@ -135,6 +143,9 @@ func joinSaved(tx *sql.Tx, p *Page, was int64) error {
 		return err
 	}
 	if _, fresh := accountState(tx, author); !fresh {
+		return nil
+	}
+	if _, ok := vouched.Load(author); ok {
 		return nil
 	}
 	now, err := unpack(b)
@@ -313,7 +324,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: "naiad", Value: t, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: r.Header.Get("X-Forwarded-Proto") == "https", MaxAge: 60 * 24 * 3600})
-	http.Redirect(w, r, next, http.StatusSeeOther)
+	http.Redirect(w, r, afterJoin(next), http.StatusSeeOther)
 }
 
 // ---- For admins
@@ -400,8 +411,8 @@ func (s *Server) editsOf(w http.ResponseWriter, r *http.Request) {
 		rows.Scan(&x.ID, &x.Title, &x.Comment, &x.Time)
 		l = append(l, x)
 	}
-	if u := s.user(r); a.State == "blocked" && len(l) == 0 && (u == nil || !u.Admin) {
-		http.NotFound(w, r) // nothing of it is left to see, so its name need not be either
+	if u := s.user(r); len(l) == 0 && (u == nil || !u.Admin && u.Name != a.Name) {
+		http.NotFound(w, r) // nothing by it is to be seen, so its name need not be either
 		return
 	}
 	undo := false
@@ -409,4 +420,61 @@ func (s *Server) editsOf(w http.ResponseWriter, r *http.Request) {
 		undo = undo || m.Name == "undo"
 	}
 	s.html(w, r, "edits", "Edits by "+a.Name, map[string]any{"A": a, "L": l, "Undo": undo})
+}
+
+// below gives the version that rev was made on: the next one in the page's own order, where dated texts have their place. 0 if there is none.
+func (s *Server) below(page, rev int64) (id int64, err error) {
+	rows, err := s.r.Query(`select r.id from revisions r where r.page=? order by `+newest, page)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		rows.Scan(&id)
+		if id == rev {
+			if id = 0; rows.Next() {
+				rows.Scan(&id)
+			}
+			return id, rows.Err()
+		}
+	}
+	return 0, rows.Err()
+}
+
+// change gives what version rev changed on version was (0 for a new page): the sizes in bytes and the lines taken out and put in.
+// Of a huge page it gives only the sizes, and so it does where one of the two is hidden.
+func (s *Server) change(was, rev int64) (before, after int, removed, added string, err error) {
+	now, secret, err := s.text(rev)
+	if err != nil {
+		return
+	}
+	old, oldSecret := "", false
+	if was != 0 {
+		if old, oldSecret, err = s.text(was); err != nil {
+			return
+		}
+	}
+	if before, after = len(old), len(now); before+after >= 1<<20 || secret || oldSecret {
+		return
+	}
+	var del, add strings.Builder
+	edits(strings.SplitAfter(old, "\n"), strings.SplitAfter(now, "\n"), func(op byte, l []string) {
+		switch op {
+		case '-':
+			del.WriteString(strings.Join(l, ""))
+		case '+':
+			add.WriteString(strings.Join(l, ""))
+		}
+	})
+	return before, after, del.String(), add.String(), nil
+}
+
+// moderates says whether u is an admin or an account with the state that the module patrol gives.
+func (s *Server) moderates(u *User) bool {
+	if u == nil || u.Admin {
+		return u != nil
+	}
+	var state string
+	s.r.QueryRow(`select state from joined where name=?`, u.Name).Scan(&state)
+	return state == "moderator"
 }
