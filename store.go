@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -134,8 +135,8 @@ func (s *Store) load(title string) (*Page, error) {
 	return p, err
 }
 
-// exist says which of the linked names have a page, with one query.
-func (s *Store) exist(names []string) (map[string]bool, error) {
+// exist says which of the linked names have a page, with one query. The module named in but is not asked.
+func (s *Store) exist(names []string, but ...string) (map[string]bool, error) {
 	out, all := map[string]bool{}, names
 	for len(names) > 0 {
 		n := min(len(names), 500)
@@ -157,7 +158,7 @@ func (s *Store) exist(names []string) (map[string]bool, error) {
 		rows.Close()
 	}
 	for _, m := range modules {
-		if m.Exist != nil {
+		if m.Exist != nil && !slices.Contains(but, m.Name) {
 			if err := m.Exist(s, all, out); err != nil {
 				return nil, err
 			}
