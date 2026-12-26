@@ -688,7 +688,8 @@ func (s *Store) stubs(names []string) (map[string]bool, error) {
 		n := min(len(names), 512)
 		in, args := listed(names[:n])
 		names = names[n:]
-		rows, err := s.r.Query(`select n.name from names n join pages p on p.name=n.id join tags t on t.page=p.id and t.tag='redirect' where p.deleted=0 and n.name in (`+in+`)`, args...)
+		rows, err := s.r.Query(`select n.name from names n where n.name in (`+in+`)
+			and exists(select 1 from pages p where p.name=n.id and p.deleted=0 and exists(select 1 from tags t where t.tag='redirect' and t.page=p.id))`, args...)
 		if err != nil {
 			return nil, err
 		}
