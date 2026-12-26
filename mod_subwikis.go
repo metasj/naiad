@@ -14,10 +14,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ---- Subwikis
@@ -513,57 +515,178 @@ func sortFiles(s *Server, files []string) error {
 	for i, c := range charters {
 		names[slugOf(c.Name)] = &charters[i]
 	}
-	pages, order := map[string][]sorted{}, []string{}
+	// The texts can be larger than the memory of a small server, so they wait in a file beside the
+	// wiki, and only the place of each line is kept here.
+	var wiki string
+	if err = s.r.QueryRow(`select file from pragma_database_list where name='main'`).Scan(&wiki); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(wiki), ".loading-*")
+	if err != nil {
+		return err
+	}
+	defer tmp.Close()
+	os.Remove(tmp.Name()) // it goes when the program ends, however that happens
+	type line struct{ at, size int64 }
+	lines, order := map[string][]line{}, []string{}
+	var size, read, end int64
 	for _, name := range files {
+		i, err := os.Stat(name)
+		if err != nil {
+			return err
+		}
+		size += i.Size()
+	}
+	show := newProgress("Reading the files", size)
+	out := bufio.NewWriterSize(tmp, 1<<20)
+	take := func(name string) error {
 		f, err := os.Open(name)
 		if err != nil {
 			return err
 		}
-		var in io.Reader = bufio.NewReaderSize(f, 1<<20)
+		defer f.Close()
+		var in io.Reader = bufio.NewReaderSize(f, 1<<18)
 		if strings.HasSuffix(name, ".gz") {
 			if in, err = gzip.NewReader(in); err != nil {
 				return err
 			}
 		}
 		for dec, n := json.NewDecoder(in), 1; ; n++ {
+			var raw json.RawMessage
 			var d sorted
-			if err := dec.Decode(&d); err == io.EOF {
+			if err = dec.Decode(&raw); err == io.EOF {
 				break
-			} else if err != nil {
+			} else if err == nil {
+				err = json.Unmarshal(raw, &d)
+			}
+			if err != nil {
 				return fmt.Errorf("%s, entry %d: %w", name, n, err)
 			}
 			if names[slugOf(d.Subwiki)] == nil {
 				return fmt.Errorf("%s, entry %d: there is no charter for the subwiki %q", name, n, d.Subwiki)
 			}
-			d.Title = cleanTitle(d.Title)
-			if pages[d.Title] == nil {
-				order = append(order, d.Title)
+			t := cleanTitle(d.Title)
+			if lines[t] == nil {
+				order = append(order, t)
 			}
-			pages[d.Title] = append(pages[d.Title], d)
+			lines[t] = append(lines[t], line{end, int64(len(raw))})
+			end += int64(len(raw))
+			if _, err = out.Write(raw); err != nil {
+				return err
+			}
+			if n%500 == 0 {
+				at, _ := f.Seek(0, io.SeekCurrent)
+				show.at(read+at, "")
+			}
 		}
-		f.Close()
+		at, _ := f.Seek(0, io.SeekCurrent)
+		read += at
+		return nil
 	}
+	for _, name := range files {
+		if err = take(name); err != nil {
+			return err
+		}
+	}
+	if err = out.Flush(); err != nil {
+		return err
+	}
+	show.at(size, "")
+
 	var moved, added int
+	var done int64
+	show = newProgress("Loading the texts", end)
 	for i := 0; i < len(order); i += 1000 {
 		tx, err := s.w.Begin()
 		if err != nil {
 			return err
 		}
-		for _, t := range order[i:min(i+1000, len(order))] {
-			m, a, err := sortPage(tx, names, t, pages[t])
+		for k, t := range order[i:min(i+1000, len(order))] {
+			l := make([]sorted, len(lines[t]))
+			for j, x := range lines[t] {
+				raw := make([]byte, x.size)
+				if _, err = tmp.ReadAt(raw, x.at); err == nil {
+					err = json.Unmarshal(raw, &l[j])
+				}
+				if err != nil {
+					tx.Rollback()
+					return fmt.Errorf("%s: %w", t, err)
+				}
+				l[j].Title = t
+				done += x.size
+			}
+			m, a, err := sortPage(tx, names, t, l)
 			if err != nil {
 				tx.Rollback()
 				return fmt.Errorf("%s: %w", t, err)
 			}
 			moved, added = moved+m, added+a
+			if k%50 == 0 {
+				show.at(done, fmt.Sprintf("%d of %d titles", i+k+1, len(order)))
+			}
 		}
 		if err = tx.Commit(); err != nil {
 			return err
 		}
 	}
+	show.at(end, fmt.Sprintf("%d of %d titles", len(order), len(order)))
 	fmt.Printf("%d titles: %d versions moved, %d added\n", len(order), moved, added)
 	reportClashes()
 	return nil
+}
+
+// progress shows how far a long command is, and about how long it still takes: one line that changes
+// on a terminal, elsewhere a line now and then.
+type progress struct {
+	what          string
+	total         int64
+	start, last   time.Time
+	step          int64 // the last tenth that got a line
+	screen, ended bool
+}
+
+func newProgress(what string, total int64) *progress {
+	i, err := os.Stdout.Stat()
+	p := &progress{what: what, total: max(total, 1), start: time.Now(), screen: err == nil && i.Mode()&os.ModeCharDevice != 0}
+	if !p.screen {
+		fmt.Println(what + " ...")
+	}
+	return p
+}
+
+func (p *progress) at(done int64, note string) {
+	now := time.Now()
+	end := done >= p.total
+	tenth := done * 10 / p.total
+	if p.ended || !end && now.Sub(p.last) < time.Second/4 || !p.screen && !end && tenth == p.step && now.Sub(p.last) < 30*time.Second {
+		return
+	}
+	first := p.last.IsZero()
+	p.last, p.step, p.ended = now, tenth, end
+	if note != "" {
+		note = ", " + note
+	}
+	spent := now.Sub(p.start)
+	switch left := time.Duration(float64(spent) * float64(p.total-done) / float64(max(done, 1))); {
+	case end:
+		note += ", took " + spent.Round(time.Second).String()
+	case spent < 3*time.Second: // too early to tell
+	case left < 90*time.Second:
+		note += fmt.Sprintf(", about %d seconds left", int(left.Seconds())/5*5+5)
+	default:
+		note += fmt.Sprintf(", about %d minutes left", int(left.Minutes()+0.5))
+	}
+	percent := int(done * 100 / p.total)
+	if !p.screen {
+		if !first || end {
+			fmt.Printf("%s: %d%%%s\n", p.what, percent, note)
+		}
+		return
+	}
+	fmt.Printf("\r\x1b[K%s [%s%s] %d%%%s", p.what, strings.Repeat("#", percent/5), strings.Repeat(".", 20-percent/5), percent, note)
+	if end {
+		fmt.Println()
+	}
 }
 
 // sortPage gives the versions of the page title to the subwikis. The page itself, with its comments,
