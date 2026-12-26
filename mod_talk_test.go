@@ -12,8 +12,12 @@ import (
 func TestTalkInTongues(t *testing.T) {
 	s, do := setup(t)
 	ana, kenji, ad, helper := account(t, s, "ana", false), account(t, s, "kenji", false), account(t, s, "ad", true), account(t, s, "helper", false)
-	if err := modules[len(modules)-1].Commands["translator"](s, []string{"helper"}); err != nil {
-		t.Fatal(err)
+	for _, m := range modules {
+		if m.Name == "talk" {
+			if err := m.Commands["translator"](s, []string{"helper"}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	do("PUT", "/w/Plough", ana, "# Plough\nIt turns the soil.\n")
 	post := func(path, who string, kv ...string) (int, string) {
