@@ -396,6 +396,10 @@ func (s *Server) editsOf(w http.ResponseWriter, r *http.Request) {
 		rows.Scan(&x.ID, &x.Title, &x.Comment, &x.Time)
 		l = append(l, x)
 	}
+	if u := s.user(r); a.State == "blocked" && len(l) == 0 && (u == nil || !u.Admin) {
+		http.NotFound(w, r) // nothing of it is left to see, so its name need not be either
+		return
+	}
 	undo := false
 	for _, m := range modules {
 		undo = undo || m.Name == "undo"
