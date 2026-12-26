@@ -1,0 +1,1 @@
+{{define "redirects/footer"}}{{if .Names}}<div>Also found under: {{range $i, $n := .Names}}{{if $i}} · {{end}}{{if $.User}}<a href="{{url $n.Title}}?edit" title="Give this title a page of its own">{{$n.Title}}</a>{{else}}{{$n.Title}}{{end}}{{with $n.Section}} ({{.}}){{end}}{{end}}{{if .MoreNames}} · …{{end}}</div>{{end}}{{end}}
