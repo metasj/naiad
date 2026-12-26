@@ -27,6 +27,10 @@ func (s *Server) without(p *Page, rev int64, u *User) (now, text, comment string
 	if author == "import" {
 		return "", "", "", errors.New("This version was loaded from a source. Only edits can be undone.")
 	}
+	var older bool // the columns are there with the module history
+	if s.r.QueryRow(`select a.asof is not null and substr(a.asof,1,10) is not substr(b.asof,1,10) from revisions a, revisions b where a.id=? and b.id=?`, rev, p.Rev).Scan(&older); older {
+		return "", "", "", errors.New("This edit is of an older text, not of the current one. Open that version and correct it there.")
+	}
 	// The version it was made on is the one before it in the page's own order.
 	rows, err := s.r.Query(`select r.id from revisions r where r.page=? order by `+newest, p.ID)
 	if err != nil {
