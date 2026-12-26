@@ -13,3 +13,5 @@ The wiki does no translating. It keeps a list of what readers wait for, and `tra
     NAIAD_TOKEN=... python3 translator.py https://wiki.example.org translategemma-4b-it.Q4_K_M.gguf
 
 Without a helper, readers see the originals and can translate by hand. `GET /talk/wanted` (helpers only, waits up to 25 seconds) gives `{"note","to","from","page","text"}`; the answer goes to `POST /talk/NOTE` with `lang`, `from`, `model` and `text`. Any other translation program can do the same. A comment is offered three times, 90 seconds apart, and at most 500 wait at once.
+
+**On a Mac,** `sh translator.sh install WIKI SERVER` fetches Python, the libraries and the models into its own folder, gets a token over ssh with `account.sh`, and starts the program at sign-in; `status`, `pause`, `resume` and `remove` do what they say. The models take memory only while there is work, and are given up after ten quiet minutes.
