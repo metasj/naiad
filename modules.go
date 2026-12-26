@@ -29,6 +29,8 @@ type Module struct {
 	Wrote    func(s *Server, r *http.Request, u *User, p *Page) error                         // someone saved p from the editor or a tool
 	View     func(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev int64) bool // answers /w/TITLE?something itself
 	Missing  func(s *Server, w http.ResponseWriter, r *http.Request, title string) bool       // answers /w/TITLE when there is no such page
+	Take     func(s *Server, u *User, title, text, comment string, base int64) (bool, error)  // keeps a save by u aside instead of putting it into the page
+	Own      func(s *Server, r *http.Request, u *User, p *Page) bool                          // puts into p a text that only u gets to see, and the version it was made on
 	Suggest  func(s *Store, start string) ([]string, error)                                   // more titles for the search box and for links
 	Data     func(s *Server, r *http.Request, u *User, page string, d map[string]any) error   // adds to what a template gets
 	Guard    func(s *Server, r *http.Request, u *User) error                                  // why someone may not send this just now; u is nil without an account
