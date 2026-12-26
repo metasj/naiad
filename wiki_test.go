@@ -270,3 +270,16 @@ func TestWrongPasswords(t *testing.T) {
 		t.Error("another address is stopped too: ", c)
 	}
 }
+
+func TestBrief(t *testing.T) {
+	for _, x := range [][3]string{
+		{"---\nid: 1\n---\n# Wheat\n*A note by script.*\n\n[[EB2|Britannica]], vol. 10. Published 1784.\n\n**WHEAT**, in botany.\n\nMore.", "WHEAT , in botany.", "Britannica , vol. 10. Published 1784."},
+		{"---\nsource: EB1\n---\n# Plough\n\n:::infobox\nMade of: ash\n\nOrigin: Rotherham\n:::\n\n![[up.jpg]]\n\n| a | b |\n| - | - |\n\n[[Ash]] is used.", "Ash is used.", "EB1"},
+		{"[[Start]] here.", "Start here.", ""},
+		{"# Empty", "", ""},
+	} {
+		if a, b := brief(x[0]); a != x[1] || b != x[2] {
+			t.Errorf("brief: %q %q, want %q %q", a, b, x[1], x[2])
+		}
+	}
+}
