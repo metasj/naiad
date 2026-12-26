@@ -80,3 +80,18 @@ func TestWelcome(t *testing.T) {
 		t.Error("an old account is welcomed", w.StatusCode)
 	}
 }
+
+// What an admin has hidden must not come back as the lines that the next edit took out.
+func TestWelcomeHidden(t *testing.T) {
+	s, _ := setup(t)
+	for _, x := range []string{"one\n", "one\n\nPRIVATE address of somebody\n", "one\n"} {
+		p, _ := s.find("Plough")
+		s.save("Plough", x, "Old", "", p.Rev)
+	}
+	s.w.Exec(`update revisions set time=time-7200, hidden=(id=2)`)
+	for range 50 {
+		if k, err := s.newTask("Ann"); err != nil || k != nil && strings.Contains(k.Removed+k.Added+k.Text, "PRIVATE") {
+			t.Fatal("a newcomer sees a hidden text", k, err)
+		}
+	}
+}
