@@ -388,6 +388,37 @@ func snippet(text, q string) string {
 	return string(x[:min(len(x), 240)])
 }
 
+var (
+	sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
+	box        = regexp.MustCompile(`(?ms)^:::\w.*?^:::[ \t]*$`)
+)
+
+// brief gives the first line of a page's own text, passing over notes in italics, pictures, tables and boxes, and its source:
+// the line "source:" at its top, or a line about a publication that comes before the text.
+func brief(text string) (first, source string) {
+	head, body := split(text)
+	if m := sourceLine.FindStringSubmatch(head); m != nil {
+		source = m[1]
+	}
+	for _, p := range strings.Split(box.ReplaceAllString(body, ""), "\n\n") {
+		p = strings.TrimSpace(p)
+		for strings.HasPrefix(p, "#") {
+			_, p, _ = strings.Cut(p, "\n")
+		}
+		note := strings.HasPrefix(p, "*") && !strings.HasPrefix(p, "**") && !strings.HasPrefix(p, "* ") && strings.HasSuffix(p, "*")
+		switch t := snippet(p, ""); {
+		case t == "" || note || strings.HasPrefix(p, "![") || strings.HasPrefix(p, "|"):
+		case strings.HasPrefix(p, "[[") && (strings.Contains(p, "Published ") || strings.Contains(p, "vol. ")):
+			if source == "" {
+				source = t
+			}
+		default:
+			return t, source
+		}
+	}
+	return
+}
+
 func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 	title, q := r.PathValue("title"), r.URL.Query()
 	u := s.user(r)
@@ -486,6 +517,9 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 						if l, _ := leads(s.on(p.Title), []string{fold(m[1])}, map[string]bool{}); l[fold(m[1])] != "" {
 							to = pageURL(l[fold(m[1])]) + "?redirect"
 						}
+						if q.Has("brief") {
+							to += "&brief"
+						}
 						if m[2] != "" {
 							to += "#" + slug(m[2])
 						}
@@ -494,6 +528,24 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+		}
+		if q.Has("brief") && missing {
+			http.NotFound(w, r)
+			return
+		}
+		if q.Has("brief") { // title, first line, last change and source, for lines and screens that can take no more
+			var at int64
+			if err := s.r.QueryRow(`select time from revisions where id=?`, rev).Scan(&at); err != nil {
+				fail(w, err)
+				return
+			}
+			first, source := brief(p.Text)
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			fmt.Fprintf(w, "%s\n%s\n%s\n%s\n", p.Title, first, time.Unix(at, 0).UTC().Format("2006-01-02 15:04"), source)
+			if day := dated(s.Store, rev); day != "" {
+				fmt.Fprintln(w, day)
+			}
+			return
 		}
 		body, err := s.on(p.Title).render(p.Text)
 		if err != nil {
