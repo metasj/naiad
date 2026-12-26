@@ -199,6 +199,23 @@ func TestHold(t *testing.T) {
 	if state("Gus", "Gus page 12") != "waiting" {
 		t.Error("edits nobody looked at were added")
 	}
+	// Votes go with their edit, because its number can be given again.
+	var gone int64
+	s.r.QueryRow(`select max(id) from held where name='Gus'`).Scan(&gone)
+	s.w.Exec(`insert into heldvotes values(?,'Ann',0,1,'',0)`, gone)
+	// When space runs out, the edits of messy accounts go first.
+	if err := s.shrinkHeld(heldBytes.Load()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.shrinkHeld(heldBytes.Load() - 1); err != nil || count(s, `select count(*) from held where name='Gus'`) != 0 {
+		t.Error("the messy account's edits are still there", err)
+	}
+	if count(s, `select count(*) from heldvotes where held not in (select id from held)`) != 0 {
+		t.Error("votes outlived their edit")
+	}
+	if state("Rush 3", "Rush page 3") != "waiting" && state("Rush 5", "Rush page 5") != "added" {
+		t.Error("others lost theirs")
+	}
 	// All accounts of a day in one step.
 	send("/review", mod, "do", "watch")
 	fay := joined("Fay", 3*time.Hour)

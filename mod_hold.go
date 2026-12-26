@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,6 +27,7 @@ create table if not exists held(id integer primary key, name text not null, titl
 create unique index if not exists held_open on held(name, title) where state<>'added';
 create index if not exists held_state on held(state, id);
 create table if not exists heldvotes(held integer not null, name text not null, round integer not null, yes integer not null, why text not null, time integer not null, primary key(held, name, round)) without rowid;
+create trigger if not exists held_gone after delete on held begin delete from heldvotes where held=old.id; end;
 create table if not exists standing(name text primary key, class text not null, why text not null, time integer not null) without rowid;
 create table if not exists watchover(since integer not null, until integer not null);`
 
@@ -41,6 +43,7 @@ const (
 	peerAfter = time.Hour
 	oneWeek   = 7 * 24 * time.Hour
 	keepHeld  = 30 * 24 * time.Hour // an edit that was refused, or that nobody judged
+	mostHeld  = 100 << 20           // bytes for all of them together; beyond that, those of messy accounts go first
 )
 
 // The classes of an account. A clean one has "".
@@ -52,9 +55,14 @@ const (
 func init() {
 	register(Module{Name: "hold", Schema: holdSchema, Take: takeHeld, Own: ownHeld, Guard: holdGuard, Data: holdData,
 		Start: func(s *Store) error {
+			var n int64
 			_, err := s.w.Exec(`delete from held where time<?`, time.Now().Add(-keepHeld).Unix())
 			if err == nil {
 				_, err = s.w.Exec(`delete from heldvotes where held not in (select id from held)`)
+			}
+			if err == nil {
+				err = s.r.QueryRow(`select coalesce(sum(length(text)),0) from held`).Scan(&n)
+				heldBytes.Store(n)
 			}
 			return err
 		},
@@ -169,6 +177,7 @@ func takeHeld(s *Server, u *User, title, text, comment string, base int64) (bool
 		}
 		title = p.Title
 	}
+	packed := pack(text)
 	// One row for each page, so that a page saved ten times is judged once.
 	tx, err := s.w.Begin()
 	if err != nil {
@@ -180,10 +189,39 @@ func takeHeld(s *Server, u *User, title, text, comment string, base int64) (bool
 	}
 	if _, err = tx.Exec(`insert into held(name,title,base,time,comment,text) values(?,?,?,?,?,?)
 		on conflict(name,title) where state<>'added' do update set base=excluded.base, time=excluded.time, comment=excluded.comment, text=excluded.text, state='waiting', why='', plea=''`,
-		u.Name, title, base, time.Now().Unix(), comment, pack(text)); err != nil {
+		u.Name, title, base, time.Now().Unix(), comment, packed); err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	if err = tx.Commit(); err == nil && heldBytes.Add(int64(len(packed))) > mostHeld {
+		err = s.shrinkHeld(mostHeld * 9 / 10)
+	}
+	return true, err
+}
+
+// heldBytes is the size of the texts in held, or more: a text saved over another one counts twice until it is worked out again.
+var heldBytes atomic.Int64
+
+// shrinkHeld takes out the oldest edits of messy accounts, then the oldest refused ones, until the rest fits into size.
+func (s *Server) shrinkHeld(size int64) error {
+	for _, which := range []string{`name in (select name from standing where class='messy')`, `state in ('refused','final','redo','added')`, `1`} {
+		for {
+			var n int64
+			if err := s.w.QueryRow(`select coalesce(sum(length(text)),0) from held`).Scan(&n); err != nil {
+				return err
+			}
+			if heldBytes.Store(n); n <= size {
+				return nil
+			}
+			x, err := s.w.Exec(`delete from held where id in (select id from held where ` + which + ` order by id limit max(100,(select count(*)/20 from held)))`)
+			if err != nil {
+				return err
+			}
+			if k, _ := x.RowsAffected(); k == 0 {
+				break
+			}
+		}
+	}
+	return nil
 }
 
 type heldEdit struct {
