@@ -1,4 +1,6 @@
-# Naiad, basic version
+# Naiad Light
+
+The smallest Naiad: it reads and edits Markdown pages. Until 26 December 2026 it was called the basic version, and older tags and files (`basic-1` to `basic-5`) keep that name.
 
 One program and one SQLite file. Search, links and tags are indexed on the server; the browser loads only the page being read or edited.
 
@@ -20,18 +22,31 @@ Then open http://127.0.0.1:3000. `-files` is the folder that holds the pictures.
 
 **Put it online:** `sh deploy/setup.sh wiki.example.org` on a fresh Ubuntu server.
 
+<<<<<<< HEAD
 **Modules:** features beyond reading and editing are modules in `mods/`, and each can be left out. See [mods/README.md](mods/README.md).
+=======
+**Flavors:** each holds everything in the one before it, and all of them open the same wiki file.
+
+| Flavor | Adds |
+| --- | --- |
+| **Light** | reading, editing, links, search, history |
+| **Spring** | sources (references), images, undo, rename, a list of all edits |
+| **Stream** | tools for bulk work: dated texts loaded and exported by file, subwikis, a tag tree, suggestions with drafts made in batches, error reports for scripts |
+| **Rapids** | planned: parallel work and networks of agents |
+
+Light is this branch. Spring and Stream are built from `all`, with `sh build.sh spring` or `sh build.sh stream`.
+>>>>>>> main
 
 **Branches:** each has its own readme.
 
 | Branch | Holds |
 | --- | --- |
-| `main` | the basic version, kept as small and fast as it can be |
+| `main` | Naiad Light, kept as small and fast as it can be |
 | `modules` | `main` plus the places where a module can connect |
 | `mod/NAME` | `modules` plus one feature, such as `mod/refs` or `mod/tags` |
 | `all` | every module together |
 | `sandbox` | `main` plus a small program that hosts a version for everyone to try, with a fresh start every day |
 
-**To add a feature,** start a branch `mod/NAME` from `modules`, not from `main`. Read [FORMAT.md](FORMAT.md) for what every Naiad must leave alone, then `mods/README.md` in that branch; `mod/refs` is a short example. A fix for the basic version goes to `main` and is merged from there into the others.
+**To add a feature,** start a branch `mod/NAME` from `modules`, not from `main`. Read [FORMAT.md](FORMAT.md) for what every Naiad must leave alone, then `mods/README.md` in that branch; `mod/refs` is a short example. A fix for Light goes to `main` and is merged from there into the others.
 
 **Build:** you need Go 1.27, Node and a C compiler. `(cd ed && npm ci)`, then `sh build.sh`, or `sh build.sh NAME...` with only some modules. Test with `go test -tags sqlite_fts5 .`
