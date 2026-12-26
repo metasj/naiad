@@ -298,3 +298,5 @@ func TestHiddenComments(t *testing.T) {
 		t.Error(first)
 	}
 }
+
+func count(s *Server, q string) (n int) { s.r.QueryRow(q).Scan(&n); return }
