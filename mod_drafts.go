@@ -25,7 +25,7 @@ func init() {
 	}
 	register(Module{Name: "drafts", Schema: mineSchema, Data: draftData,
 		Wrote: func(s *Server, r *http.Request, u *User, p *Page) error {
-			if r.Method != "POST" { // a tool does not publish what its owner has open in the editor
+			if r.Method != "POST" || r.PathValue("title") == "" { // a tool, or a correction of an older text, does not publish the draft
 				return nil
 			}
 			return s.dropMine(u.Name, p.Title)
