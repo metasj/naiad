@@ -122,15 +122,15 @@ func TestFigures(t *testing.T) {
 func TestTurned(t *testing.T) {
 	s, _ := setup(t)
 	s.files = t.TempDir()
-	raw := picture(400, 200, "jpeg")
+	raw := picture(600, 300, "jpeg")
 	exif := []byte("Exif\x00\x00II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00")
 	b := append([]byte{0xFF, 0xD8, 0xFF, 0xE1, 0, byte(len(exif) + 2)}, exif...)
 	os.WriteFile(filepath.Join(s.files, "t.jpg"), append(b, raw[2:]...), 0o600)
 	p, d, ok := s.original("t.jpg")
-	if !ok || d != (dims{200, 400, 6}) {
+	if !ok || d != (dims{300, 600, 6, false}) {
 		t.Fatal(d, ok)
 	}
-	out, err := s.thumb(p, d, 100)
+	out, err := s.thumb(p, d, 240)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,8 +138,46 @@ func TestTurned(t *testing.T) {
 	m, _, _ := image.Decode(f)
 	// Turned clockwise: what was the left bottom (green) is now the left top.
 	r, g, _, _ := m.At(3, 3).RGBA()
-	r2, g2, _, _ := m.At(96, 196).RGBA()
-	if m.Bounds().Dx() != 100 || m.Bounds().Dy() != 200 || r>>8 > 40 || g>>8 < 210 || r2>>8 < 210 || g2>>8 > 40 {
+	r2, g2, _, _ := m.At(236, 476).RGBA()
+	if m.Bounds().Dx() != 240 || m.Bounds().Dy() != 480 || r>>8 > 40 || g>>8 < 210 || r2>>8 < 210 || g2>>8 > 40 {
 		t.Error(m.Bounds(), r>>8, g>>8, r2>>8, g2>>8)
+	}
+}
+
+// Every pixel of a copy is the average of its area, so nothing is lost or counted twice.
+func TestShrink(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 7, 5))
+	total := 0
+	for i := range src.Pix {
+		src.Pix[i] = uint8(i * 37)
+		total += int(src.Pix[i])
+	}
+	for _, n := range [][2]int{{1, 1}, {3, 2}, {6, 4}, {7, 5}, {7, 1}, {1, 5}} {
+		dst, sum := shrink(src, n[0], n[1]), 0
+		for _, v := range dst.Pix {
+			sum += int(v)
+		}
+		if a, b := float64(total)/float64(len(src.Pix)), float64(sum)/float64(len(dst.Pix)); a-b > 0.6 || b-a > 0.6 {
+			t.Error(n, "average", a, "became", b)
+		}
+	}
+	if !bytes.Equal(shrink(src, 7, 5).Pix, src.Pix) {
+		t.Error("the same size gives the same picture")
+	}
+}
+
+func TestTooBig(t *testing.T) {
+	c := func(w, h int, m color.Model) image.Config { return image.Config{ColorModel: m, Width: w, Height: h} }
+	sof := func(k byte) []byte { return []byte{0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 1, 2, 0xFF, k, 0, 2} }
+	for i, x := range []struct {
+		c    image.Config
+		head []byte
+		want bool
+	}{{c(5000, 8000, color.YCbCrModel), sof(0xC0), false}, {c(5000, 8001, color.YCbCrModel), sof(0xC0), true},
+		{c(5000, 4000, color.YCbCrModel), sof(0xC2), false}, {c(5000, 4001, color.YCbCrModel), sof(0xC2), true},
+		{c(5000, 8000, color.NRGBAModel), nil, false}, {c(5000, 4001, color.NRGBA64Model), nil, true}} {
+		if tooBig(x.c, x.head) != x.want {
+			t.Error(i, x.c.Width, x.c.Height)
+		}
 	}
 }
