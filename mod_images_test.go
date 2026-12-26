@@ -181,3 +181,26 @@ func TestTooBig(t *testing.T) {
 		}
 	}
 }
+
+func TestPictureLinks(t *testing.T) {
+	s, do := setup(t)
+	s.files = t.TempDir()
+	os.WriteFile(filepath.Join(s.files, "globe.jpg"), picture(300, 200, "jpeg"), 0o600)
+	s.save("globe", "# globe\n\n![[globe.jpg]]", "ann", "", 0)
+	s.save("Sphere", "![[globe.jpg]]", "ann", "", 0)
+	if w, _ := do("GET", "/w/globe.jpg", "", ""); w.StatusCode != 302 || w.Header.Get("Location") != "/w/globe" {
+		t.Error("to the page without the ending", w.StatusCode, w.Header.Get("Location"))
+	}
+	if w, _ := do("GET", "/w/nothing.jpg", "", ""); w.StatusCode != 404 {
+		t.Error("no page at all", w.StatusCode)
+	}
+	if w, _ := do("GET", "/w/globe.jpg?raw", "", ""); w.StatusCode != 404 {
+		t.Error("a tool asks for the page by its exact title", w.StatusCode)
+	}
+	if _, b := do("GET", "/w/globe", "", ""); !strings.Contains(b, `<a href="/f/globe.jpg">`) {
+		t.Error("full size", b)
+	}
+	if _, b := do("GET", "/w/Sphere", "", ""); !strings.Contains(b, `<a href="/w/globe.jpg">`) {
+		t.Error("an article leads to the page", b)
+	}
+}
