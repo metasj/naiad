@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMap(t *testing.T) {
@@ -75,6 +76,33 @@ func TestMap(t *testing.T) {
 		if w, _ := do("GET", path, "", ""); w.StatusCode != 404 {
 			t.Error(path, w.StatusCode)
 		}
+	}
+	// An edition that is loaded later, or taken out, needs no change here: the map follows within mapAge.
+	const three = "Encyclopædia Britannica, fourteenth edition"
+	later := func(n int) mapView {
+		t.Helper()
+		keptMaps.Range(func(_, k any) bool { k.(*keptMap).made.Store(0); return true })
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if v := get("0"); len(v.Views) == n || time.Now().After(end) {
+				return v
+			}
+		}
+	}
+	if _, _, _, err := s.importHistory(strings.NewReader(line("Bee", "1929-09-01", three, at(three, "vol. 3, p. [300](https://example.org/3/300)."), "A bee of 1929.") + "\n" +
+		line("Radio", "1929-09-01", three, at(three, "vol. 18, p. [880](https://example.org/18/880)."), "Waves."))); err != nil {
+		t.Fatal(err)
+	}
+	if v = later(5); len(v.Views) != 5 || v.Views[4].Name != "Fourteenth edition" || v.Views[4].Years != "1929" || strings.Join(v.titles, " ") != "Agriculture Tillage Alum Bee Aaron Burr Zinc Bee Yak Bee Radio" {
+		t.Error("a new edition: ", v.Views, v.titles)
+	}
+	if v = get("1"); strings.Join(v.titles, " ") != "Agriculture Alum Bee Aaron Burr Radio Tillage Yak Zinc" {
+		t.Error("a new edition: ", v.titles)
+	}
+	if _, err := s.w.Exec(`delete from revisions where source=?`, two); err != nil {
+		t.Fatal(err)
+	}
+	if v = later(4); len(v.Views) != 4 || v.Views[3].Name != "Fourteenth edition" {
+		t.Error("an edition taken out: ", v.Views)
 	}
 	if _, body := do("GET", "/w/subwiki:Britannica", "", ""); !strings.Contains(body, `<figure id="map" data-name="Britannica">`) {
 		t.Error("no map on the landing page")

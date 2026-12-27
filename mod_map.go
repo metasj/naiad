@@ -648,7 +648,7 @@ func (v *mapView) pack() ([]byte, error) {
 type keptMap struct {
 	mu    sync.Mutex // held while it is made
 	views atomic.Pointer[[][]byte]
-	rev   int64 // the newest version in the wiki when it was made
+	state [2]int64 // the newest version in the wiki and how many there were, when it was made
 	made  atomic.Int64
 }
 
@@ -686,11 +686,11 @@ func (s *Server) mapOf(name string) ([][]byte, error) {
 func (k *keptMap) make(s *Server, name string) error {
 	making.Lock()
 	defer making.Unlock()
-	var rev int64
-	if err := s.r.QueryRow(`select coalesce(max(id),0) from revisions`).Scan(&rev); err != nil {
+	var now [2]int64 // an edition that is taken out leaves the newest version as it was
+	if err := s.r.QueryRow(`select coalesce(max(id),0), count(*) from revisions`).Scan(&now[0], &now[1]); err != nil {
 		return err
 	}
-	if k.views.Load() == nil || rev != k.rev {
+	if k.views.Load() == nil || now != k.state {
 		l, err := makeMap(s.r, name)
 		if err != nil {
 			return err
@@ -702,7 +702,7 @@ func (k *keptMap) make(s *Server, name string) error {
 			}
 		}
 		k.views.Store(&views)
-		k.rev = rev
+		k.state = now
 	}
 	k.made.Store(time.Now().Unix())
 	return nil
