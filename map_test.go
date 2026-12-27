@@ -1,0 +1,145 @@
+//go:build !no_map
+
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"io"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestMap(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", true)
+	do("PUT", "/w/subwiki:Britannica", ann, "---\nkind: source\n---\nTexts as published.\n\n## Rules\n\nNone.\n")
+	line := func(title, to, source, place, more string) string {
+		b, _ := json.Marshal(map[string]string{"title": "Britannica/" + title, "to": to, "source": source, "text": "# " + title + "\n*Transcribed.*\n\n" + place + " Published.\n\n" + more})
+		return string(b)
+	}
+	const one, two = "Encyclopædia Britannica, first edition", "Encyclopædia Britannica, third edition"
+	at := func(work, place string) string { return "[[" + work + "|" + work + "]], " + place }
+	long := strings.Repeat("The art of the farmer. ", 3000)
+	if _, _, _, err := s.importHistory(strings.NewReader(strings.Join([]string{
+		line("Zinc", "1771-08-31", one, at(one, "p. [["+one+" - Volume III, M-Z.pdf/900|900]]."), "Metal."),
+		line("Aaron Burr", "1771-08-31", one, at(one, "p. [["+one+" - Volume I, A-B.pdf/90|90]]."), "A man."),
+		line("Bee", "1771-08-31", one, at(one, "p. [["+one+" - Volume I, A-B.pdf/80|80]]."), "An insect."),
+		line("Agriculture", "1771-08-31", one, at(one, "pp. [["+one+" - Volume I, A-B.pdf/40|40]]-[["+one+" - Volume I, A-B.pdf/70|70]]."), "An art."),
+		line("Tillage", "1771-08-31", one, "[[Agriculture]]. "+at(one, "Part II, pp. [["+one+" - Volume I, A-B.pdf/54|54]]."), long),
+		line("Alum", "1771-08-31", one, at(one, "p. [["+one+" - Volume I, A-B.pdf/60|60]]."), "A salt."),
+		line("Till", "1771-08-31", one, "See [[Tillage]].", ""),
+		line("Bee", "1797-12-31", two, at(two, "vol. 3, p. [120](https://example.org/3/120)."), "A better insect."),
+		line("Yak", "1797-12-31", two, at(two, "vol. 18, p. [7](https://example.org/18/7)."), "An ox."),
+	}, "\n"))); err != nil {
+		t.Fatal(err)
+	}
+	get := func(view string) (v mapView) {
+		w, body := do("GET", "/subwikis/britannica/map?view="+view, "", "")
+		if w.StatusCode != 200 {
+			t.Fatal(view, w.StatusCode, body)
+		}
+		r := bufio.NewReader(strings.NewReader(body))
+		head, _ := r.ReadBytes('\n')
+		if err := json.Unmarshal(head, &v); err != nil {
+			t.Fatal(err)
+		}
+		rest, _ := io.ReadAll(r)
+		v.titles = strings.Split(strings.TrimSpace(string(rest)), "\n")
+		return
+	}
+	for view, want := range map[string]string{ // in the order of print, a treatise's pages after the page that opens it
+		"0": "Agriculture Tillage Alum Bee Aaron Burr Zinc Bee Yak",
+		"1": "Agriculture Alum Bee Aaron Burr Tillage Yak Zinc", // each once, by title,
+		"2": "Agriculture Tillage Alum Bee Aaron Burr Zinc",
+		"3": "Bee Yak",
+	} {
+		if got := get(view); strings.Join(got.titles, " ") != want || len(got.Sizes) != len(got.titles) || len(got.Kinds) != len(got.titles) {
+			t.Errorf("view %s: %q", view, got.titles)
+		}
+	}
+	v := get("2")
+	if v.Kinds != "bbaaaa" || len(v.Parts) != 1 || v.Parts[0] != (mapPart{"Agriculture", 0, 2}) {
+		t.Error("treatise: ", v.Kinds, v.Parts)
+	}
+	if g := v.Groups; len(g) != 3 || g[0].Name != "A" || g[0].N != 3 || g[1].N != 2 {
+		t.Error("letters: ", g)
+	}
+	if v = get("1"); v.Kinds != "baaabca" {
+		t.Error("editions: ", v.Kinds)
+	}
+	if v.Views[2].Name != "First edition" || v.Views[2].Years != "1771" || v.Views[3].At != "1797" {
+		t.Error("names: ", v.Views)
+	}
+	for _, path := range []string{"/subwikis/britannica/map?view=9", "/subwikis/other/map"} {
+		if w, _ := do("GET", path, "", ""); w.StatusCode != 404 {
+			t.Error(path, w.StatusCode)
+		}
+	}
+	// An edition that is loaded later, or taken out, needs no change here: the map follows within mapAge.
+	const three = "Encyclopædia Britannica, fourteenth edition"
+	later := func(n int) mapView {
+		t.Helper()
+		keptMaps.Range(func(_, k any) bool { k.(*keptMap).made.Store(0); return true })
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if v := get("0"); len(v.Views) == n || time.Now().After(end) {
+				return v
+			}
+		}
+	}
+	if _, _, _, err := s.importHistory(strings.NewReader(line("Bee", "1929-09-01", three, at(three, "vol. 3, p. [300](https://example.org/3/300)."), "A bee of 1929.") + "\n" +
+		line("Radio", "1929-09-01", three, at(three, "vol. 18, p. [880](https://example.org/18/880)."), "Waves."))); err != nil {
+		t.Fatal(err)
+	}
+	if v = later(5); len(v.Views) != 5 || v.Views[4].Name != "Fourteenth edition" || v.Views[4].Years != "1929" || strings.Join(v.titles, " ") != "Agriculture Tillage Alum Bee Aaron Burr Zinc Bee Yak Bee Radio" {
+		t.Error("a new edition: ", v.Views, v.titles)
+	}
+	if v = get("1"); strings.Join(v.titles, " ") != "Agriculture Alum Bee Aaron Burr Radio Tillage Yak Zinc" {
+		t.Error("a new edition: ", v.titles)
+	}
+	if _, err := s.w.Exec(`delete from revisions where source=?`, two); err != nil {
+		t.Fatal(err)
+	}
+	if v = later(4); len(v.Views) != 4 || v.Views[3].Name != "Fourteenth edition" {
+		t.Error("an edition taken out: ", v.Views)
+	}
+	if _, body := do("GET", "/w/subwiki:Britannica", "", ""); !strings.Contains(body, `<figure id="map" data-name="Britannica">`) {
+		t.Error("no map on the landing page")
+	}
+	if _, body := do("GET", "/w/Britannica/Bee", "", ""); strings.Contains(body, `id="map"`) {
+		t.Error("a map on an article")
+	}
+}
+
+// An article of a subject counts even where its source gives neither volume nor page.
+func TestMapWithoutPlace(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", true)
+	do("PUT", "/w/subwiki:Work", ann, "---\nkind: source\n---\nTexts as published.\n\n## Rules\n\nNone.\n")
+	line := func(title, place string) string {
+		b, _ := json.Marshal(map[string]string{"title": "Work/" + title, "to": "1791-12-31", "source": "Work, sayings", "text": "# " + title + "\n[[Work|Work]]" + place + ". Text: read by machine.\n\nA text.\n"})
+		return string(b)
+	}
+	if _, _, _, err := s.importHistory(strings.NewReader(line("fr/Bee (Work, Chemistry)", ", page 7") + "\n" + line("fr/Champagne (Work, Sayings)", "") + "\n" + line("Work, list of volumes", ""))); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := do("GET", "/subwikis/work/map", "", ""); !strings.Contains(body, "Champagne") || !strings.Contains(body, "Bee") || strings.Contains(body, "list of volumes") {
+		t.Error(body)
+	}
+}
+
+func TestMapPlaces(t *testing.T) {
+	for text, want := range map[string]placed{
+		"# A\n[[W, x|W, y]], vol. XVII, p. [[W - Volume XVII.pdf/416|416]]. Published":           {vol: 17, leaf: 416, found: true},
+		"# A\n[[W|W]], [[W - Volume II|vol. II]], page [scan 8](https://example.org). A man":     {vol: 2, leaf: 8, found: true},
+		"# A\n[[W|W]], page 187. Lacombe":                                                        {leaf: 187, found: true},
+		"# A\n[[B]]. [[W|W]], vol. 1, pp. [270](https://example.org)-[272](https://example.org)": {vol: 1, leaf: 270, parent: "B", found: true},
+		"# A\nSee [[B]].": {},
+	} {
+		var p placed
+		if p.place(text); p != want {
+			t.Errorf("%s: %+v", text, p)
+		}
+	}
+}
