@@ -1,0 +1,757 @@
+//go:build !no_map
+
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"compress/gzip"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/klauspost/compress/zstd"
+)
+
+// ---- Map
+//
+// The landing page of a subwiki, its charter, shows the whole subwiki as one picture: every article as
+// a run of cells as long as its text, in the order of the printed work, with a link to each. A subwiki
+// with several editions has a view for each, one of all of them side by side, and one that shows what
+// each edition added.
+
+const (
+	mapUnit = 64        // bytes of text for each step of a length
+	mapLong = 60_000    // bytes, about 10,000 words: a treatise, on one page or divided into several
+	mapAge  = time.Hour // a map is made again at most this often, and only after an edit
+)
+
+func init() {
+	register(Module{Name: "map",
+		Routes: func(s *Server, m *http.ServeMux) {
+			go s.warm()
+			m.HandleFunc("GET /subwikis/{name}/map", s.sendMap)
+			m.HandleFunc("GET /static/map.js", func(w http.ResponseWriter, r *http.Request) {
+				b, _ := static.ReadFile("mods/map/map.js")
+				w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache")
+				w.Write(b)
+			})
+		}})
+}
+
+// mapView is one picture. Sizes and Kinds have one entry for each article, in order.
+type mapView struct {
+	Views  []mapName  `json:"views"` // all pictures of this subwiki
+	View   int        `json:"view"`
+	Prefix string     `json:"prefix"` // what the address of every article begins with
+	Unit   int        `json:"unit"`
+	Groups []mapGroup `json:"groups"`
+	Sizes  []int      `json:"sizes"`
+	Kinds  string     `json:"kinds"` // a letter: twice the edition's number, and one more for a treatise
+	Parts  []mapPart  `json:"parts"` // the treatises that are divided into pages
+	titles []string
+}
+
+type mapName struct {
+	Name  string `json:"name"`
+	Years string `json:"years"`
+	At    string `json:"at"` // for ?at=, to open the article as this edition has it
+	N     int    `json:"n"`
+	Kind  string `json:"kind"` // "all" editions one after another, or "new": each article once, by the edition it is first in
+}
+
+type mapGroup struct {
+	Name  string `json:"name"`
+	N     int    `json:"n"`
+	After string `json:"after"` // where it starts in the list of all pages
+	View  int    `json:"view"`  // the picture of it alone, if there is one
+}
+
+type mapPart struct {
+	Name string `json:"name"`
+	From int    `json:"from"`
+	N    int    `json:"n"`
+}
+
+// placed is the text of one page in one edition.
+type placed struct {
+	page, rev       int64
+	title           string // without the subwiki
+	asof            string
+	size            int
+	edition         string
+	vol, leaf       int
+	parent, group   string
+	letter          rune
+	key             string // for the order by title
+	treatise, found bool
+	first, nth      int    // the edition that has the page first, and the one of this text
+	of              string // the treatise it is a part of
+}
+
+var (
+	mapVolume  = regexp.MustCompile(`(?i)\bvol(?:ume|\.)?\s+([IVXLC]+|\d+)\b`)
+	mapLeaf    = regexp.MustCompile(`\b(?:pp?\.|pages?)\s+(?:\[(?:\[[^\]|]*\|)?(?:scan )?)?(\d+)`)
+	mapParent  = regexp.MustCompile(`^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]\. \[\[`)
+	mapSubject = regexp.MustCompile(` \([^()]*, ([^()]+)\)$`)
+)
+
+// place reads from the first lines of a text where its source has it: "[[Work]], vol. 4, p. [861](...)".
+// The lines up to there are the wiki's own, so they don't count for the length.
+func (p *placed) place(text string) {
+	_, body := split(text)
+	for _, l := range strings.SplitN(body, "\n", 24) {
+		leaf, vol := mapLeaf.FindStringSubmatch(l), mapVolume.FindStringSubmatch(l)
+		if !strings.HasPrefix(l, "[[") || leaf == nil && vol == nil {
+			continue
+		}
+		p.found = true
+		if i := strings.Index(text, l); p.size > i+len(l) {
+			p.size -= i + len(l)
+		}
+		if leaf != nil {
+			p.leaf, _ = strconv.Atoi(leaf[1])
+		}
+		if vol != nil {
+			if p.vol, _ = strconv.Atoi(vol[1]); p.vol == 0 {
+				p.vol = roman(strings.ToUpper(vol[1]))
+			}
+		}
+		if m := mapParent.FindStringSubmatch(l); m != nil {
+			p.parent = m[1]
+		}
+		return
+	}
+}
+
+func roman(s string) (n int) {
+	of := map[byte]int{'I': 1, 'V': 5, 'X': 10, 'L': 50, 'C': 100}
+	for i := range len(s) {
+		if i+1 < len(s) && of[s[i]] < of[s[i+1]] {
+			n -= of[s[i]]
+		} else {
+			n += of[s[i]]
+		}
+	}
+	return
+}
+
+// unaccent takes the accents off the letters that open titles in western languages.
+var unaccent = strings.NewReplacer("à", "a", "á", "a", "â", "a", "ä", "a", "å", "a", "æ", "ae", "ç", "c", "è", "e", "é", "e", "ê", "e", "ë", "e",
+	"ì", "i", "í", "i", "î", "i", "ï", "i", "ñ", "n", "ò", "o", "ó", "o", "ô", "o", "ö", "o", "ø", "o", "œ", "oe", "ù", "u", "ú", "u", "û", "u", "ü", "u", "ß", "ss", "ḥ", "h", "ṣ", "s", "’", "", "'", "", "‘", "")
+
+// bareTitle is a title without the language in front and the subject behind: Mortier of fr/Mortier (Méthodique, Chimie).
+func bareTitle(t string) string {
+	if i := strings.IndexByte(t, '/'); i == 2 {
+		t = t[3:]
+	}
+	return mapSubject.ReplaceAllString(t, "")
+}
+
+func initial(key string) rune {
+	r, _ := utf8.DecodeRuneInString(key)
+	return unicode.ToUpper(r)
+}
+
+// editionOf splits "Encyclopædia Britannica, third edition, Agriculture" into the edition and the treatise.
+func editionOf(source string) (string, string) {
+	l := strings.SplitN(source, ", ", 3)
+	if len(l) == 3 {
+		return l[0] + ", " + l[1], l[2]
+	}
+	return source, ""
+}
+
+// makeMap reads a subwiki and draws up its pictures.
+func makeMap(q queryer, name string) ([]*mapView, error) {
+	f := fold(name)
+	skip := map[int64]bool{}
+	rows, err := q.Query(`select page from tags where tag in ('redirect','file','image','disambiguation','not an article')`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id int64
+		rows.Scan(&id)
+		skip[id] = true
+	}
+	rows.Close()
+
+	// The newest text of every edition of every page. Joined texts have no source of their own, and
+	// count only where nothing in the subwiki has one.
+	rows, err = q.Query(`select p.id, p.title, r.id, coalesce(r.asof,''), r.size, coalesce(r.source,''), r.id=p.rev from names n join pages p on p.name=n.id join revisions r on r.page=p.id
+		where n.name>? and n.name<? and p.deleted=0 and r.hidden=0 order by p.id, coalesce(r.asof,''), r.id`, f+"/", f+"0")
+	if err != nil {
+		return nil, err
+	}
+	var all []*placed
+	var newestOnes []*placed
+	sourced := false
+	years := map[string][2]string{}
+	at := map[string]*placed{}
+	last := int64(0)
+	for rows.Next() {
+		p := &placed{}
+		var source string
+		var now bool
+		if err = rows.Scan(&p.page, &p.title, &p.rev, &p.asof, &p.size, &source, &now); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		p.title = p.title[len(f)+1:]
+		if skip[p.page] || strings.Contains(p.title, ".pdf/") {
+			continue
+		}
+		if p.page != last {
+			clear(at)
+			last = p.page
+		}
+		if now {
+			newestOnes = append(newestOnes, p)
+		}
+		if source == "" || p.asof == "" {
+			continue
+		}
+		sourced = true
+		x := *p
+		x.edition, x.parent = editionOf(source)
+		if y := years[x.edition]; y[0] == "" {
+			years[x.edition] = [2]string{p.asof, p.asof}
+		} else {
+			years[x.edition] = [2]string{min(y[0], p.asof), max(y[1], p.asof)}
+		}
+		if o := at[x.edition]; o != nil {
+			*o = x
+		} else {
+			at[x.edition] = &x
+			all = append(all, &x)
+		}
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	if !sourced {
+		all = newestOnes
+	}
+	newestOnes = nil
+
+	if all, err = readPlaces(q, all, sourced); err != nil {
+		return nil, err
+	}
+	for _, p := range all {
+		p.key = unaccent.Replace(fold(bareTitle(p.title)))
+		p.letter = initial(p.key)
+	}
+	bySubject(all)
+
+	// A handful of pages that are left of an edition is no picture of it.
+	count := map[string]int{}
+	for _, p := range all {
+		count[p.edition]++
+	}
+	total := len(all)
+	all = slices.DeleteFunc(all, func(p *placed) bool { return count[p.edition]*1000 < total })
+
+	// One picture for each edition, in the order of time.
+	of := map[string][]*placed{}
+	for _, p := range all {
+		of[p.edition] = append(of[p.edition], p)
+	}
+	var names []string
+	for e := range of {
+		names = append(names, e)
+	}
+	slices.SortFunc(names, func(a, b string) int { return cmp.Or(cmp.Compare(years[a][1], years[b][1]), cmp.Compare(a, b)) })
+	var views []*mapView
+	var list []mapName
+	var books [][]*placed
+	for i, e := range names {
+		for _, p := range of[e] {
+			p.first, p.nth = i, i
+		}
+		l := printOrder(of[e])
+		books = append(books, l)
+		views = append(views, drawing(name, l, false))
+		n := mapName{Name: cmp.Or(e, name), N: len(l)}
+		if _, rest, ok := strings.Cut(e, ", "); ok {
+			n.Name = rest
+		}
+		n.Name = capital(n.Name)
+		if y := years[e]; y[1] != "" {
+			n.Years, n.At = y[0][:4], y[1][:4]
+			if n.At != n.Years {
+				n.Years += "–" + n.At
+			}
+		}
+		list = append(list, n)
+	}
+	if len(names) > 1 {
+		var every []*placed
+		for i, l := range books {
+			for _, p := range l {
+				x := *p
+				x.group = list[i].Name
+				every = append(every, &x)
+			}
+		}
+		each := drawing(name, every, false)
+		for i := range each.Groups {
+			each.Groups[i].After, each.Groups[i].View = "", i+2
+		}
+		l := together(all)
+		views = append([]*mapView{each, drawing(name, l, true)}, views...)
+		list = append([]mapName{{Name: "All editions", N: len(every), Kind: "all"}, {Name: "New in each edition", N: len(l), Kind: "new"}}, list...)
+	}
+	for i, v := range views {
+		v.Views, v.View = list, i
+	}
+	return views, nil
+}
+
+func capital(s string) string {
+	r, n := utf8.DecodeRuneInString(s)
+	return string(unicode.ToUpper(r)) + s[n:]
+}
+
+// readPlaces reads the head of each text. Where texts have a source, it leaves out those without a place in it.
+func readPlaces(q queryer, all []*placed, sourced bool) ([]*placed, error) {
+	d, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true))
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	head := make([]byte, 4096)
+	keep := all[:0]
+	const step = 256
+	for i := 0; i < len(all); i += step {
+		some := all[i:min(i+step, len(all))]
+		texts := map[int64]string{}
+		args := make([]any, len(some))
+		for j, p := range some {
+			args[j] = p.rev
+		}
+		rows, err := q.Query(`select id, text from revisions where id in (?`+strings.Repeat(",?", len(some)-1)+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id int64
+			var b sql.RawBytes
+			if err = rows.Scan(&id, &b); err == nil {
+				err = d.Reset(bytes.NewReader(b))
+			}
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			n := 0
+			for n < len(head) {
+				k, err := d.Read(head[n:])
+				if n += k; err != nil {
+					break
+				}
+			}
+			texts[id] = string(head[:n])
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return nil, err
+		}
+		for _, p := range some {
+			t := texts[p.rev]
+			if p.place(t); sourced && !p.found {
+				continue // a list, or a page about a volume
+			}
+			keep = append(keep, p)
+		}
+	}
+	clear(all[len(keep):])
+	return keep, nil
+}
+
+// bySubject gives the articles of a work made of dictionaries their subject, where nearly all titles name one.
+func bySubject(all []*placed) {
+	n := 0
+	for _, p := range all {
+		if mapSubject.MatchString(p.title) {
+			n++
+		}
+	}
+	if n*10 < len(all)*9 {
+		return
+	}
+	for _, p := range all {
+		if m := mapSubject.FindStringSubmatch(p.title); m != nil {
+			p.group = m[1]
+		} else {
+			p.group = "Other"
+		}
+	}
+}
+
+// printOrder puts the texts of one edition in the order of print: by volume and page, with the pages of a
+// treatise after the one that opens it, or by title where the places don't follow the alphabet.
+func printOrder(l []*placed) []*placed {
+	by := map[string]*placed{}
+	for _, p := range l {
+		by[fold(p.title)] = p
+	}
+	// A page whose source names its treatise, and that has the treatise's own title, opens it.
+	root := func(p *placed) *placed {
+		for range 5 {
+			o := by[fold(p.parent)]
+			if o == nil || o == p {
+				break
+			}
+			p = o
+		}
+		return p
+	}
+	kids := map[*placed][]*placed{}
+	var top []*placed
+	for _, p := range l {
+		if r := root(p); r != p {
+			kids[r] = append(kids[r], p)
+		} else {
+			top = append(top, p)
+		}
+	}
+	for _, p := range top {
+		n := p.size
+		for _, c := range kids[p] {
+			n += c.size
+		}
+		if p.treatise = n > mapLong; p.treatise && kids[p] != nil {
+			p.of = p.title
+		}
+	}
+	print := func(a, b *placed) int {
+		return cmp.Or(cmp.Compare(a.vol, b.vol), cmp.Compare(a.leaf, b.leaf), cmp.Compare(a.key, b.key))
+	}
+	groups := map[string][]*placed{}
+	var names []string
+	for _, p := range top {
+		if groups[p.group] == nil {
+			names = append(names, p.group)
+		}
+		groups[p.group] = append(groups[p.group], p)
+	}
+	slices.SortFunc(names, func(a, b string) int { return cmp.Compare(unaccent.Replace(fold(a)), unaccent.Replace(fold(b))) })
+	out := make([]*placed, 0, len(l))
+	for _, n := range names {
+		g := groups[n]
+		slices.SortFunc(g, print)
+		if n == "" && !letters(g) || n != "" {
+			slices.SortFunc(g, func(a, b *placed) int { return cmp.Or(cmp.Compare(a.key, b.key), cmp.Compare(a.rev, b.rev)) })
+			if n == "" {
+				for _, p := range g {
+					p.group = letterName(p.letter)
+				}
+			}
+		}
+		for _, p := range g {
+			out = append(out, p)
+			k := kids[p]
+			slices.SortFunc(k, print)
+			for _, c := range k {
+				c.group, c.of, c.treatise = p.group, p.of, p.treatise
+			}
+			out = append(out, k...)
+		}
+	}
+	return out
+}
+
+func letterName(r rune) string {
+	if r < 'A' || r > 'Z' {
+		return "0–9"
+	}
+	return string(r)
+}
+
+// letters divides articles in the order of print into those of A, B and so on. The titles of persons
+// begin with another name than the entry in the book, so each border goes where most titles agree. It
+// says false, and does nothing, when too few agree.
+func letters(l []*placed) bool {
+	var count [27]int
+	at := func(p *placed) int {
+		if p.letter < 'A' || p.letter > 'Z' {
+			return -1
+		}
+		return int(p.letter - 'A')
+	}
+	for _, p := range l {
+		count[at(p)+1]++
+	}
+	total := len(l)
+	from := make([]int, 27)
+	from[26] = total
+	for c := 1; c < 26; c++ { // the border before letter c
+		later := 0
+		for _, n := range count[c+1:] {
+			later += n
+		}
+		best, score, before, after := 0, -1, 0, later
+		for i := 0; i <= total; i++ {
+			if before+after > score {
+				best, score = i, before+after
+			}
+			if i < total {
+				if at(l[i]) < c {
+					before++
+				} else {
+					after--
+				}
+			}
+		}
+		from[c] = max(best, from[c-1])
+	}
+	good := 0
+	for c := range 26 {
+		for _, p := range l[from[c]:max(from[c], from[c+1])] {
+			if at(p) == c {
+				good++
+			}
+		}
+	}
+	if good*3 < total*2 {
+		return false
+	}
+	for c := range 26 {
+		for _, p := range l[from[c]:max(from[c], from[c+1])] {
+			p.group = string(rune('A' + c))
+		}
+	}
+	for _, two := range []string{"IJ", "UV"} { // old books take them for one letter
+		c, out := int(two[0]-'A'), 0
+		for _, p := range l[from[c]:from[c+2]] {
+			if at(p) == c && p.group == two[1:] || at(p) == c+1 && p.group == two[:1] {
+				out++
+			}
+		}
+		if out*4 > min(count[c+1], count[c+2]) {
+			for _, p := range l[from[c]:from[c+2]] {
+				p.group = two[:1] + " " + two[1:]
+			}
+		}
+	}
+	return true
+}
+
+// together takes each article once, as its newest edition has it, by title, in the letter where the
+// newest edition prints it.
+func together(all []*placed) []*placed {
+	of := map[int64]*placed{}
+	var l []*placed
+	for _, p := range all {
+		o := of[p.page]
+		if o == nil {
+			x := *p
+			of[p.page] = &x
+			l = append(l, &x)
+			continue
+		}
+		first, treatise := min(o.first, p.first), o.treatise || p.treatise
+		if p.nth > o.nth {
+			*o = *p
+		}
+		o.first, o.treatise = first, treatise
+	}
+	for _, p := range l {
+		if len(p.group) > 3 {
+			continue // a subject
+		}
+		if g := strings.ToLower(p.group); p.key != "" && !strings.Contains(g, p.key[:1]) {
+			// Aaron Burr is under B in print: Burr Aaron.
+			i := 0
+			for _, c := range strings.Fields(g) {
+				i = max(i, strings.LastIndex(" "+p.key, " "+c))
+			}
+			if i > 0 {
+				p.key = p.key[i:] + " " + p.key[:i]
+			}
+		}
+		p.group = letterName(initial(p.key))
+	}
+	slices.SortFunc(l, func(a, b *placed) int {
+		return cmp.Or(cmp.Compare(unaccent.Replace(fold(a.group)), unaccent.Replace(fold(b.group))), cmp.Compare(a.key, b.key), cmp.Compare(a.page, b.page))
+	})
+	return l
+}
+
+// drawing writes the articles down. With editions, their kinds tell which edition has them first.
+func drawing(name string, l []*placed, editions bool) *mapView {
+	v := &mapView{Prefix: name + "/", Unit: mapUnit, Groups: []mapGroup{}, Sizes: make([]int, len(l)), Parts: []mapPart{}, titles: make([]string, len(l))}
+	kinds := make([]byte, len(l))
+	for i, p := range l {
+		v.Sizes[i] = (p.size + mapUnit - 1) / mapUnit
+		v.titles[i] = p.title
+		k := byte('a')
+		if editions {
+			k += byte(min(p.first, 11) * 2)
+		}
+		if p.treatise {
+			k++
+		}
+		kinds[i] = k
+		if n := len(v.Parts); !editions && p.of != "" {
+			if n > 0 && v.Parts[n-1].Name == p.of {
+				v.Parts[n-1].N++
+			} else {
+				v.Parts = append(v.Parts, mapPart{p.of, i, 1})
+			}
+		}
+		if n := len(v.Groups); n == 0 || v.Groups[n-1].Name != p.group {
+			g := mapGroup{Name: p.group}
+			if len(p.group) == 1 {
+				g.After = fold(name) + "/" + strings.ToLower(p.group)
+			}
+			v.Groups = append(v.Groups, g)
+		}
+		v.Groups[len(v.Groups)-1].N++
+	}
+	v.Kinds = string(kinds)
+	return v
+}
+
+// pack writes a picture as one line of JSON, which is enough to draw it, and then a line for each title.
+func (v *mapView) pack() ([]byte, error) {
+	var b bytes.Buffer
+	z := gzip.NewWriter(&b)
+	if err := json.NewEncoder(z).Encode(v); err != nil {
+		return nil, err
+	}
+	z.Flush()
+	for _, t := range v.titles {
+		fmt.Fprintln(z, t)
+	}
+	err := z.Close()
+	return b.Bytes(), err
+}
+
+// ---- Keeping them
+
+type keptMap struct {
+	mu    sync.Mutex // held while it is made
+	views atomic.Pointer[[][]byte]
+	rev   int64 // the newest version in the wiki when it was made
+	made  atomic.Int64
+}
+
+var (
+	keptMaps sync.Map   // the wiki and the subwiki, to *keptMap
+	making   sync.Mutex // one at a time, so that a small server keeps its memory
+)
+
+// mapOf gives the pictures of a subwiki, compressed. Only the first reader ever waits: later ones get
+// the old pictures while new ones are made.
+func (s *Server) mapOf(name string) ([][]byte, error) {
+	x, _ := keptMaps.LoadOrStore(fmt.Sprintf("%p %s", s.r, fold(name)), &keptMap{})
+	k := x.(*keptMap)
+	if v := k.views.Load(); v != nil {
+		if time.Since(time.Unix(k.made.Load(), 0)) > mapAge && k.mu.TryLock() {
+			go func() {
+				defer k.mu.Unlock()
+				if err := k.make(s, name); err != nil {
+					log.Print("map of ", name, ": ", err)
+				}
+			}()
+		}
+		return *v, nil
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.views.Load() == nil {
+		if err := k.make(s, name); err != nil {
+			return nil, err
+		}
+	}
+	return *k.views.Load(), nil
+}
+
+func (k *keptMap) make(s *Server, name string) error {
+	making.Lock()
+	defer making.Unlock()
+	var rev int64
+	if err := s.r.QueryRow(`select coalesce(max(id),0) from revisions`).Scan(&rev); err != nil {
+		return err
+	}
+	if k.views.Load() == nil || rev != k.rev {
+		l, err := makeMap(s.r, name)
+		if err != nil {
+			return err
+		}
+		views := make([][]byte, len(l))
+		for i, v := range l {
+			if views[i], err = v.pack(); err != nil {
+				return err
+			}
+		}
+		k.views.Store(&views)
+		k.rev = rev
+	}
+	k.made.Store(time.Now().Unix())
+	return nil
+}
+
+// warm makes all maps soon after the start, so that no reader waits for one.
+func (s *Server) warm() {
+	time.Sleep(15 * time.Second)
+	all, _ := s.subwikis()
+	for _, w := range all {
+		s.mapOf(w.Name)
+	}
+}
+
+func (s *Server) sendMap(w http.ResponseWriter, r *http.Request) {
+	all, err := s.subwikis()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	i := slices.IndexFunc(all, func(x Subwiki) bool { return fold(x.Name) == fold(r.PathValue("name")) })
+	if i < 0 { // no map of anything else, or strangers could fill the memory with them
+		http.NotFound(w, r)
+		return
+	}
+	views, err := s.mapOf(all[i].Name)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	n, _ := strconv.Atoi(r.URL.Query().Get("view"))
+	if n < 0 || n >= len(views) {
+		http.NotFound(w, r)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("Cache-Control", "public, max-age=600")
+	h.Set("Vary", "Accept-Encoding")
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		h.Set("Content-Encoding", "gzip")
+		w.Write(views[n])
+		return
+	}
+	z, err := gzip.NewReader(bytes.NewReader(views[n]))
+	if err == nil {
+		_, err = io.Copy(w, z)
+	}
+	if err != nil {
+		fail(w, err)
+	}
+}
