@@ -112,6 +112,23 @@ func TestMap(t *testing.T) {
 	}
 }
 
+// An article of a subject counts even where its source gives neither volume nor page.
+func TestMapWithoutPlace(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", true)
+	do("PUT", "/w/subwiki:Work", ann, "---\nkind: source\n---\nTexts as published.\n\n## Rules\n\nNone.\n")
+	line := func(title, place string) string {
+		b, _ := json.Marshal(map[string]string{"title": "Work/" + title, "to": "1791-12-31", "source": "Work, sayings", "text": "# " + title + "\n[[Work|Work]]" + place + ". Text: read by machine.\n\nA text.\n"})
+		return string(b)
+	}
+	if _, _, _, err := s.importHistory(strings.NewReader(line("fr/Bee (Work, Chemistry)", ", page 7") + "\n" + line("fr/Champagne (Work, Sayings)", "") + "\n" + line("Work, list of volumes", ""))); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := do("GET", "/subwikis/work/map", "", ""); !strings.Contains(body, "Champagne") || !strings.Contains(body, "Bee") || strings.Contains(body, "list of volumes") {
+		t.Error(body)
+	}
+}
+
 func TestMapPlaces(t *testing.T) {
 	for text, want := range map[string]placed{
 		"# A\n[[W, x|W, y]], vol. XVII, p. [[W - Volume XVII.pdf/416|416]]. Published":           {vol: 17, leaf: 416, found: true},

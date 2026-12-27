@@ -373,8 +373,8 @@ func readPlaces(q queryer, all []*placed, sourced bool) ([]*placed, error) {
 		}
 		for _, p := range some {
 			t := texts[p.rev]
-			if p.place(t); sourced && !p.found {
-				continue // a list, or a page about a volume
+			if p.place(t); sourced && !p.found && !mapSubject.MatchString(p.title) {
+				continue // a list, or a page about a volume; an article of a subject may have no page number
 			}
 			keep = append(keep, p)
 		}
