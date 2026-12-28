@@ -436,3 +436,33 @@ func TestEarlierPictures(t *testing.T) {
 		t.Error("a text with its own pictures needs no others")
 	}
 }
+
+func TestHistoryKeepsRules(t *testing.T) {
+	t.Cleanup(func() { clear(leftOut) })
+	s, _ := setup(t)
+	line := func(title, text string) string {
+		b, _ := json.Marshal(Dated{Title: title, To: "1771-12-31", Source: "Britannica", Text: text})
+		return string(b) + "\n"
+	}
+	load := func(file string, added, same int) {
+		t.Helper()
+		if a, n, _, err := s.importHistory(strings.NewReader(file)); err != nil || a != added || n != same {
+			t.Errorf("%d added, %d not, %v; want %d, %d", a, n, err, added, same)
+		}
+	}
+	long := strings.Repeat("a line of Scotland\n", 70000) // 1.3 MB
+	file := line("Plough", "---\r\ntags: farm\r\n---") + line("Too long", strings.Repeat("a", mostText)) + line("Scotland", long)
+	load(file, 2, 1)
+	load(file, 0, 3)
+	if p, _ := s.load("Plough"); p.Text != "---\ntags: farm\n---\n" {
+		t.Errorf("stored as %q", p.Text)
+	}
+	if _, err := s.load("Too long"); err == nil || leftOut["Too long, 1771-12-31"] != "a page can hold 2 MB of text" {
+		t.Errorf("a text that is too long: %v, %v", err, leftOut)
+	}
+
+	// A text that an older load stored without its last line end is still the same text.
+	load(line("Sap", "# Sap\nmoisture"), 1, 0)
+	s.w.Exec(`update revisions set text=? where page=(select id from pages where title='Sap')`, pack("# Sap\nmoisture"))
+	load(line("Sap", "# Sap\nmoisture"), 0, 1)
+}
