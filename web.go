@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -44,8 +45,6 @@ type Server struct {
 	name, files string
 }
 
-func copyAll(w io.Writer, r io.Reader) error { _, err := io.Copy(w, r); return err }
-
 func pageURL(title string) string { return "/w/" + strings.ReplaceAll(inPath(title), "%20", "_") }
 
 // inPath writes a title or a tag so that it can end an address, such as /list/links/ and the title.
@@ -68,30 +67,25 @@ func inPath(title string) string {
 
 // ---- Markdown
 
-// pictures lets the ordinary form ![words](name.jpg) show a picture of this wiki, as ![[name.jpg]] does.
-type pictures struct{}
-
-func (pictures) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
-	ast.Walk(doc, func(n ast.Node, enter bool) (ast.WalkStatus, error) {
-		if i, ok := n.(*ast.Image); ok && enter {
-			d := string(i.Destination)
-			if u, err := url.Parse(d); err == nil && u.Scheme == "" && u.Host == "" && !strings.HasPrefix(d, "/") && imageRe.MatchString(u.Path) {
-				i.Destination = []byte("/f/" + url.PathEscape(path.Base(u.Path)))
-			}
-		}
-		return ast.WalkContinue, nil
-	})
-}
-
 var existKey = parser.NewContextKey()
 
-// markMissing cleans table-escaped backslashes on wikilinks and marks links to pages that do not exist yet.
-type markMissing struct{}
+// wikiAST rewrites local ![words](name.jpg) images to /f/, trims table-escaped backslashes
+// on wikilinks, and marks links to pages that do not exist yet — all in a single AST walk.
+type wikiAST struct{}
 
-func (markMissing) Transform(doc *ast.Document, _ text.Reader, pc parser.Context) {
+func (wikiAST) Transform(doc *ast.Document, _ text.Reader, pc parser.Context) {
 	exist, _ := pc.Get(existKey).(map[string]bool)
 	ast.Walk(doc, func(node ast.Node, enter bool) (ast.WalkStatus, error) {
-		if n, ok := node.(*wikilink.Node); ok && enter {
+		if !enter {
+			return ast.WalkContinue, nil
+		}
+		switch n := node.(type) {
+		case *ast.Image:
+			d := string(n.Destination)
+			if u, err := url.Parse(d); err == nil && u.Scheme == "" && u.Host == "" && !strings.HasPrefix(d, "/") && imageRe.MatchString(u.Path) {
+				n.Destination = []byte("/f/" + url.PathEscape(path.Base(u.Path)))
+			}
+		case *wikilink.Node:
 			// In a table the bar inside a link is written \|, and the backslash stays with the target.
 			n.Target, n.Fragment = bytes.TrimSuffix(n.Target, []byte(`\`)), bytes.TrimSuffix(n.Fragment, []byte(`\`))
 			target := string(n.Target)
@@ -192,24 +186,27 @@ func escapeRowLinks(line string) string {
 	}
 	var b strings.Builder
 	b.Grow(len(line) + 4)
-	for i := 0; i < len(line); {
-		if strings.HasPrefix(line[i:], "[[") {
-			if end := strings.Index(line[i+2:], "]]"); end >= 0 {
-				inner := line[i+2 : i+2+end]
-				b.WriteString("[[")
-				for j := 0; j < len(inner); j++ {
-					if inner[j] == '|' && (j == 0 || inner[j-1] != '\\') {
-						b.WriteByte('\\')
-					}
-					b.WriteByte(inner[j])
-				}
-				b.WriteString("]]")
-				i += 2 + end + 2
-				continue
-			}
+	for len(line) > 0 {
+		before, rest, ok := strings.Cut(line, "[[")
+		b.WriteString(before)
+		if !ok {
+			break
 		}
-		b.WriteByte(line[i])
-		i++
+		inner, after, ok := strings.Cut(rest, "]]")
+		if !ok {
+			b.WriteString("[[")
+			b.WriteString(rest)
+			break
+		}
+		b.WriteString("[[")
+		for j := 0; j < len(inner); j++ {
+			if inner[j] == '|' && (j == 0 || inner[j-1] != '\\') {
+				b.WriteByte('\\')
+			}
+			b.WriteByte(inner[j])
+		}
+		b.WriteString("]]")
+		line = after
 	}
 	return b.String()
 }
@@ -219,10 +216,9 @@ func tables(s string) string {
 		return s
 	}
 	lines := strings.Split(s, "\n")
-	var ch byte
-	var n int
+	var f fence
 	for i := 0; i < len(lines); i++ {
-		if fenceStep(lines[i], &ch, &n) {
+		if f.step(lines[i]) {
 			continue
 		}
 		l := lines[i]
@@ -250,12 +246,13 @@ func boxes(s string) string {
 	if !strings.Contains(s, ":::") {
 		return s
 	}
-	lines, open, fence := strings.Split(s, "\n"), -1, false
+	lines, open := strings.Split(s, "\n"), -1
+	var f fence
 	for i, l := range lines {
+		if f.step(l) {
+			continue
+		}
 		switch t := strings.TrimSpace(l); {
-		case strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~"):
-			fence = !fence
-		case fence:
 		case open < 0 && boxRe.MatchString(t):
 			open = i
 		case open >= 0 && t == ":::":
@@ -285,7 +282,7 @@ var md = goldmark.New(
 	goldmark.WithParserOptions(
 		parser.WithAutoHeadingID(),
 		parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199)),
-		parser.WithASTTransformers(util.Prioritized(pictures{}, 500), util.Prioritized(markMissing{}, 501)),
+		parser.WithASTTransformers(util.Prioritized(wikiAST{}, 500)),
 	),
 	goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{}, 199))),
 )
@@ -324,26 +321,21 @@ func (s *Server) user(r *http.Request) *User {
 	if c != nil && c.done {
 		return c.u
 	}
-	u := s.lookupUser(r)
-	if c != nil {
-		c.u, c.done = u, true
-	}
-	return u
-}
-
-func (s *Server) lookupUser(r *http.Request) *User {
 	t := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if t == "" {
-		if c, err := r.Cookie("naiad"); err == nil {
-			t = c.Value
+		if ck, err := r.Cookie("naiad"); err == nil {
+			t = ck.Value
 		}
 	}
-	if t == "" {
-		return nil
+	var u *User
+	if t != "" {
+		var x User
+		if s.r.QueryRow(`select name, admin from sessions join users on name=user where token=? and expires>?`, hash(t), time.Now().Unix()).Scan(&x.Name, &x.Admin) == nil {
+			u = &x
+		}
 	}
-	u := &User{}
-	if s.r.QueryRow(`select name, admin from sessions join users on name=user where token=? and expires>?`, hash(t), time.Now().Unix()).Scan(&u.Name, &u.Admin) != nil {
-		return nil
+	if c != nil {
+		c.u, c.done = u, true
 	}
 	return u
 }
@@ -444,16 +436,19 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 
 // ---- Pages
 
+// appCSS is embedded into each page so a slow line waits one round trip less.
+var appCSS = func() template.CSS {
+	b, err := static.ReadFile("static/app.css")
+	if err != nil {
+		panic(err)
+	}
+	return template.CSS(b)
+}()
+
 var tpl = template.Must(template.New("").Funcs(template.FuncMap{
-	"url": pageURL, "inpath": inPath, "esc": url.QueryEscape, "css": styles,
+	"url": pageURL, "inpath": inPath, "esc": url.QueryEscape, "css": func() template.CSS { return appCSS },
 	"date": func(t int64) string { return time.Unix(t, 0).UTC().Format("2006-01-02 15:04") },
 }).ParseFS(static, "static/*.html"))
-
-// styles puts the style sheet into the page itself: a slow line then waits one round trip less.
-func styles() (template.CSS, error) {
-	b, err := static.ReadFile("static/app.css")
-	return template.CSS(b), err
-}
 
 func (s *Server) html(w http.ResponseWriter, r *http.Request, name, title string, data map[string]any) {
 	data["Wiki"], data["Title"], data["User"], data["Path"] = s.name, title, s.user(r), r.URL.EscapedPath()
@@ -543,7 +538,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		}
 		missing = false
 	}
-	if err != nil && !strings.Contains(err.Error(), "no rows") {
+	if err != nil && err != sql.ErrNoRows {
 		fail(w, err)
 		return
 	}
@@ -604,6 +599,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var x row
 			rows.Scan(&x.ID, &x.Time, &x.Size, &x.Author, &x.Comment, &x.Hidden)
@@ -612,7 +608,6 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			}
 			l = append(l, x)
 		}
-		rows.Close()
 		s.html(w, r, "history", p.Title, map[string]any{"P": p, "Rows": l})
 	default:
 		tags := tagsOf(p.Text)
@@ -634,11 +629,11 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if q.Has("brief") && missing {
-			http.NotFound(w, r)
-			return
-		}
-		if q.Has("brief") { // title, first line, last change and source, for lines and screens that can take no more
+		if q.Has("brief") {
+			if missing {
+				http.NotFound(w, r)
+				return
+			}
 			var at int64
 			if err := s.r.QueryRow(`select time from revisions where id=?`, rev).Scan(&at); err != nil {
 				fail(w, err)
@@ -661,8 +656,6 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		}
 		if missing {
 			w.Header().Set("X-Missing", "1")
-		}
-		if missing {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -674,35 +667,13 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 var redirectRe = regexp.MustCompile(`(?:^|[^!])\[\[([^\[\]|#\n\\]+)(?:#([^\[\]|\n\\]*))?(?:\|[^\]\n]*)?\]\]`)
 
 // linked lists pages that link to p, in order of page number, a screen at a time.
-func (s *Server) linked(p *Page, after int64, limit int) (out []string, last int64, err error) {
+func (s *Server) linked(p *Page, after int64, limit int) ([]string, int64, error) {
+	where, arg := `where l.name=(select id from names where name=?)`, any(fold(p.Title))
 	if p.Name != 0 {
-		rows, err := s.r.Query(`select p.id, p.title from links l join pages p on p.id=l.page
-			where l.name=? and l.page>? order by l.page limit ?`, p.Name, after, limit)
-		return scanTitles(rows, err)
+		where, arg = `where l.name=?`, p.Name
 	}
-	rows, err := s.r.Query(`select p.id, p.title from links l join pages p on p.id=l.page
-		where l.name=(select id from names where name=?) and l.page>? order by l.page limit ?`, fold(p.Title), after, limit)
+	rows, err := s.r.Query(`select p.id, p.title from links l join pages p on p.id=l.page `+where+` and l.page>? order by l.page limit ?`, arg, after, limit)
 	return scanTitles(rows, err)
-}
-
-type titleRows interface {
-	Next() bool
-	Scan(...any) error
-	Err() error
-	Close() error
-}
-
-func scanTitles(rows titleRows, err error) (out []string, last int64, e error) {
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var t string
-		rows.Scan(&last, &t)
-		out = append(out, t)
-	}
-	return out, last, rows.Err()
 }
 
 func (s *Server) list(w http.ResponseWriter, r *http.Request) {
@@ -783,7 +754,7 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Not saved: sign in first, in another tab. Your text is still here.", http.StatusUnauthorized)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, mostBody)
 	var text, base, comment string
 	if r.Method == "PUT" {
 		b, err := io.ReadAll(r.Body)
@@ -800,7 +771,7 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 		text, base, comment = r.PostFormValue("text"), r.PostFormValue("base"), r.PostFormValue("comment")
 	}
 	b, _ := strconv.ParseInt(base, 10, 64)
-	p, _, err := s.save(r.PathValue("title"), strings.ToValidUTF8(text, "\uFFFD"), u.Name, comment, b)
+	p, _, err := s.save(r.PathValue("title"), text, u.Name, comment, b)
 	switch {
 	case err == ErrConflict:
 		http.Error(w, err.Error(), http.StatusConflict)
@@ -923,7 +894,7 @@ func (s *Server) handler() http.Handler {
 			http.Error(w, "Sign in first.", http.StatusUnauthorized)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
+		r.Body = http.MaxBytesReader(w, r.Body, mostBody)
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "The page is larger than 8 MB.", http.StatusRequestEntityTooLarge)
 			return

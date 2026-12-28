@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 	"time"
@@ -243,41 +244,54 @@ func tagsOf(text string) (out []string) {
 	return
 }
 
-// fenceStep updates fenced code state for one line and reports whether the line is inside or delimits a fence.
-func fenceStep(line string, ch *byte, n *int) bool {
+// fence tracks an open Markdown fenced code block across lines.
+type fence struct {
+	ch byte
+	n  int
+}
+
+func (f *fence) step(line string) bool {
 	s := line
-	for k := 0; k < 3 && len(s) > 0 && s[0] == ' '; k++ {
+	for range 3 {
+		if !strings.HasPrefix(s, " ") {
+			break
+		}
 		s = s[1:]
 	}
 	if len(s) >= 3 && (s[0] == '`' || s[0] == '~') {
-		c, k := s[0], 0
-		for k < len(s) && s[k] == c {
-			k++
-		}
-		rest := s[k:]
-		if k >= 3 {
-			if *ch == 0 {
-				if c == '~' || !strings.ContainsRune(rest, '`') {
-					*ch, *n = c, k
-					return true
-				}
-			} else if c == *ch && k >= *n && strings.TrimSpace(rest) == "" {
-				*ch, *n = 0, 0
+		c, k := s[0], runLen(s, 0, s[0])
+		if rest := s[k:]; k >= 3 {
+			if f.ch == 0 && (c == '~' || !strings.ContainsRune(rest, '`')) {
+				f.ch, f.n = c, k
+				return true
+			}
+			if c == f.ch && k >= f.n && strings.TrimSpace(rest) == "" {
+				*f = fence{}
 				return true
 			}
 		}
 	}
-	return *ch != 0
+	return f.ch != 0
+}
+
+func runLen(s string, i int, c byte) int {
+	k := 0
+	for i+k < len(s) && s[i+k] == c {
+		k++
+	}
+	return k
 }
 
 // stripCode removes fenced code blocks and inline code spans so non-prose text is not indexed as links.
 func stripCode(body string) string {
+	if !strings.ContainsAny(body, "`~") {
+		return body
+	}
 	var b strings.Builder
 	b.Grow(len(body))
-	var ch byte
-	var n int
+	var f fence
 	for line := range strings.Lines(body) {
-		if !fenceStep(line, &ch, &n) {
+		if !f.step(line) {
 			b.WriteString(line)
 		} else {
 			b.WriteByte('\n')
@@ -288,49 +302,41 @@ func stripCode(body string) string {
 		return s
 	}
 	b.Reset()
-	failed := map[int]int{} // backtick run length -> paragraph end offset where no closing run exists
-	for i := 0; i < len(s); {
-		if s[i] != '`' {
-			b.WriteByte(s[i])
-			i++
-			continue
+	for _, para := range strings.Split(s, "\n\n") {
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
 		}
-		k := 0
-		for i+k < len(s) && s[i+k] == '`' {
-			k++
-		}
-		paraEnd := len(s)
-		if j := strings.Index(s[i+k:], "\n\n"); j >= 0 {
-			paraEnd = i + k + j
-		}
-		if failed[k] == paraEnd {
-			b.WriteString(s[i : i+k])
-			i += k
-			continue
-		}
-		end := -1
-		for p := i + k; p < paraEnd; {
-			if s[p] != '`' {
-				p++
+		failed := map[int]bool{}
+		for i := 0; i < len(para); {
+			if para[i] != '`' {
+				b.WriteByte(para[i])
+				i++
 				continue
 			}
-			m := 0
-			for p+m < paraEnd && s[p+m] == '`' {
-				m++
+			k := runLen(para, i, '`')
+			end := -1
+			if !failed[k] {
+				for p := i + k; p < len(para); {
+					if para[p] != '`' {
+						p++
+						continue
+					}
+					if m := runLen(para, p, '`'); m == k {
+						end = p + m
+						break
+					} else {
+						p += m
+					}
+				}
 			}
-			if m == k {
-				end = p + m
-				break
+			if end >= 0 {
+				b.WriteByte(' ')
+				i = end
+			} else {
+				failed[k] = true
+				b.WriteString(para[i : i+k])
+				i += k
 			}
-			p += m
-		}
-		if end >= 0 {
-			b.WriteByte(' ')
-			i = end
-		} else {
-			failed[k] = paraEnd
-			b.WriteString(s[i : i+k])
-			i += k
 		}
 	}
 	return b.String()
@@ -355,6 +361,19 @@ func plain(text string) string {
 	return markup.ReplaceAllString(b, " ")
 }
 
+func scanTitles(rows *sql.Rows, err error) (out []string, last int64, e error) {
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t string
+		rows.Scan(&last, &t)
+		out = append(out, t)
+	}
+	return out, last, rows.Err()
+}
+
 func nameID(tx *sql.Tx, name string) (id int64, err error) {
 	err = tx.QueryRow(`select id from names where name=?`, name).Scan(&id)
 	if err == sql.ErrNoRows {
@@ -366,6 +385,17 @@ func nameID(tx *sql.Tx, name string) (id int64, err error) {
 	return
 }
 
+type prepared struct {
+	text        string
+	blob        []byte
+	links, tags []string
+	body        string
+}
+
+func prepare(text string) prepared {
+	return prepared{text, pack(text), linksOf(text), tagsOf(text), plain(text)}
+}
+
 func unindex(tx *sql.Tx, id int64) error {
 	for _, q := range []string{`delete from links where page=?`, `delete from tags where page=?`, `delete from search where rowid=?`} {
 		if _, err := tx.Exec(q, id); err != nil {
@@ -375,11 +405,11 @@ func unindex(tx *sql.Tx, id int64) error {
 	return nil
 }
 func index(tx *sql.Tx, id int64, title, text string) error {
-	return indexPrepared(tx, id, title, linksOf(text), tagsOf(text), plain(text))
+	return indexPrepared(tx, id, title, prepared{links: linksOf(text), tags: tagsOf(text), body: plain(text)})
 }
 
-func indexPrepared(tx *sql.Tx, id int64, title string, links, tags []string, body string) error {
-	for _, l := range links {
+func indexPrepared(tx *sql.Tx, id int64, title string, d prepared) error {
+	for _, l := range d.links {
 		n, err := nameID(tx, l)
 		if err != nil {
 			return err
@@ -388,12 +418,12 @@ func indexPrepared(tx *sql.Tx, id int64, title string, links, tags []string, bod
 			return err
 		}
 	}
-	for _, t := range tags {
+	for _, t := range d.tags {
 		if _, err := tx.Exec(`insert or ignore into tags values(?,?)`, fold(t), id); err != nil {
 			return err
 		}
 	}
-	_, err := tx.Exec(`insert into search(rowid,title,body) values(?,?,?)`, id, title, body)
+	_, err := tx.Exec(`insert into search(rowid,title,body) values(?,?,?)`, id, title, d.body)
 	return err
 }
 
@@ -449,16 +479,13 @@ func (s *Store) save(title, text, author, comment string, base int64) (*Page, bo
 				if err != nil || m.Conflicts {
 					return nil, false, ErrConflict
 				}
-				var b strings.Builder
-				if err := copyAll(&b, m.Result); err != nil {
+				raw, err := io.ReadAll(m.Result)
+				if err != nil {
 					return nil, false, err
 				}
-				next, merged = b.String(), true
+				next, merged = tidy(string(raw)), true
 				if err = tooLarge(next); err != nil {
 					return nil, false, err
-				}
-				if next != "" && !strings.HasSuffix(next, "\n") {
-					next += "\n"
 				}
 			}
 			if now == next {
@@ -468,7 +495,7 @@ func (s *Store) save(title, text, author, comment string, base int64) (*Page, bo
 		} else if err != sql.ErrNoRows {
 			return nil, false, err
 		}
-		p, retry, err := s.commitSave(title, next, pack(next), linksOf(next), tagsOf(next), plain(next), author, comment, existed, wantRev)
+		p, retry, err := s.commitSave(title, author, comment, prepare(next), existed, wantRev)
 		if retry {
 			continue
 		}
@@ -477,7 +504,7 @@ func (s *Store) save(title, text, author, comment string, base int64) (*Page, bo
 	return nil, false, ErrConflict
 }
 
-func (s *Store) commitSave(title, text string, blob []byte, links, tags []string, body, author, comment string, existed bool, wantRev int64) (*Page, bool, error) {
+func (s *Store) commitSave(title, author, comment string, d prepared, existed bool, wantRev int64) (*Page, bool, error) {
 	tx, err := s.w.Begin()
 	if err != nil {
 		return nil, false, err
@@ -510,7 +537,7 @@ func (s *Store) commitSave(title, text string, blob []byte, links, tags []string
 			return nil, false, err
 		}
 	}
-	r, err := tx.Exec(`insert into revisions(page,time,author,comment,size,text) values(?,?,?,?,?,?)`, p.ID, time.Now().Unix(), author, comment, len(text), blob)
+	r, err := tx.Exec(`insert into revisions(page,time,author,comment,size,text) values(?,?,?,?,?,?)`, p.ID, time.Now().Unix(), author, comment, len(d.text), d.blob)
 	if err != nil {
 		return nil, false, err
 	}
@@ -518,10 +545,10 @@ func (s *Store) commitSave(title, text string, blob []byte, links, tags []string
 	if _, err = tx.Exec(`update pages set rev=? where id=?`, p.Rev, p.ID); err != nil {
 		return nil, false, err
 	}
-	if err = indexPrepared(tx, p.ID, p.Title, links, tags, body); err != nil {
+	if err = indexPrepared(tx, p.ID, p.Title, d); err != nil {
 		return nil, false, err
 	}
-	p.Text = text
+	p.Text = d.text
 	return p, false, tx.Commit()
 }
 

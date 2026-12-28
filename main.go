@@ -35,28 +35,19 @@ func validateArgs(args []string) error {
 	if len(args) == 0 {
 		return errUsage
 	}
-	arg := func(i int) string {
-		if i < len(args) {
-			return args[i]
-		}
-		return ""
-	}
 	switch args[0] {
 	case "serve":
 		return nil
 	case "import", "export", "backup", "token":
-		if arg(1) == "" {
-			return errUsage
+		if len(args) >= 2 && args[1] != "" {
+			return nil
 		}
-		return nil
 	case "user":
-		if arg(1) == "" || (arg(2) != "" && arg(2) != "admin") {
-			return errUsage
+		if len(args) >= 2 && args[1] != "" && (len(args) == 2 || len(args) == 3 && args[2] == "admin") {
+			return nil
 		}
-		return nil
-	default:
-		return errUsage
 	}
+	return errUsage
 }
 
 func main() {
