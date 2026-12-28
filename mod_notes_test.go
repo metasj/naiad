@@ -280,3 +280,40 @@ func TestNotesStage2MarkupAndAssets(t *testing.T) {
 	}
 }
 
+func TestNotesStep3EditorMarks(t *testing.T) {
+	s, do := setup(t)
+	ed := account(t, s, "ed", false)
+	// Page without comments should not emit #note-marks.
+	do("PUT", "/w/Quiet", ed, "# Quiet\n\nNo notes here.\n")
+	if _, b := do("GET", "/w/Quiet?edit", ed, ""); strings.Contains(b, `id="note-marks"`) {
+		t.Error("page without comments emitted #note-marks")
+	}
+
+	// Page with YAML frontmatter and 4-byte emoji (2 UTF-16 units) before the quote.
+	doc := "---\ntags: crop\n---\n# Harvest 🌾\n\nThe café plough turns soil.\n"
+	do("PUT", "/w/Harvest", ed, doc)
+	post := func(kv ...string) string {
+		v := url.Values{}
+		for i := 0; i < len(kv); i += 2 {
+			v.Set(kv[i], kv[i+1])
+		}
+		w, _ := do("POST", "/note", ed, v.Encode(), "Content-Type", "application/x-www-form-urlencoded")
+		if w.StatusCode != 303 {
+			t.Fatalf("post note: %d", w.StatusCode)
+		}
+		return w.Header.Get("X-Note")
+	}
+	id := post("title", "Harvest", "quote", "plough turns", "text", "Check depth")
+	post("title", "Harvest", "parent", id, "text", "Will check")
+
+	_, html := do("GET", "/w/Harvest?edit", ed, "")
+	if !strings.Contains(html, `id="note-marks"`) || !strings.Contains(html, `Check depth`) {
+		t.Fatalf("edit HTML lacks #note-marks:\n%s", html)
+	}
+	// Verify UTF-16 offsets in body ("# Harvest 🌾\n\nThe café plough turns soil.\n"):
+	// "# Harvest " (10) + "🌾" (2 UTF-16 units) + "\n\nThe café " (11) = 23; len("plough turns") = 12 -> [23, 35).
+	if !strings.Contains(html, `&#34;from&#34;:23,&#34;to&#34;:35`) || !strings.Contains(html, `&#34;replies&#34;:1`) {
+		t.Errorf("unexpected UTF-16 offsets or reply count in #note-marks:\n%s", html)
+	}
+}
+

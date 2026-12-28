@@ -70,7 +70,7 @@ if(page&&notes){
     const base=main.getBoundingClientRect().top
     const placed=active.map(it=>({it,y:Math.max(0,Math.round(it.range.getBoundingClientRect().top-base))}))
     placed.sort((a,b)=>a.y-b.y||(+a.it.el.dataset.ord)-(+b.it.el.dataset.ord))
-    for(const p of placed) if(p.it.el.parentElement!=margin) margin.append(p.it.el)
+    placed.forEach((p,i)=>{const cur=margin.children[i];if(cur!=p.it.el)margin.insertBefore(p.it.el,cur||null)})
     // Position cards without overlap; if one is active, keep it aligned with its highlight.
     const gap=10, fi=placed.findIndex(p=>p.it.id==activeId), tops=new Array(placed.length)
     if(fi>=0){

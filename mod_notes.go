@@ -58,27 +58,30 @@ func noteData(s *Server, r *http.Request, u *User, page string, d map[string]any
 			d["Open"], d["Closed"], err = s.pageNotes(p.ID, u)
 		}
 	case "edit":
-		id, _ := strconv.ParseInt(r.URL.Query().Get("note"), 10, 64)
-		if id == 0 {
+		if p.ID == 0 {
 			return
 		}
 		_ = s.catchUpPageAnchors(p)
-		n, e := s.note(id)
-		if e != nil || n.Page != p.ID || n.State != "open" || n.Hidden {
-			return
-		}
-		d["Note"], d["Summary"] = n, noteSummary(n)
-		if t, err := apply(p.Text, n.Edits); err != nil {
-			d["Moved"] = err.Error()
-		} else if len(n.Edits) > 0 {
-			p.Text, d["Find"] = t, n.Edits[0].New
-		}
-		if d["Find"] == nil && n.Status != "removed" {
-			if n.AnchorRev == p.Rev && n.FromPos >= 0 && n.ToPos > n.FromPos && int(n.ToPos) <= len(p.Text) {
-				d["Find"] = p.Text[n.FromPos:n.ToPos]
-			} else if a, z, ok := locate(p.Text, n.Quote, n.Nth); ok {
-				d["Find"] = p.Text[a:z]
+		origText := p.Text
+		if id, _ := strconv.ParseInt(r.URL.Query().Get("note"), 10, 64); id != 0 {
+			if n, e := s.note(id); e == nil && n.Page == p.ID && n.State == "open" && !n.Hidden {
+				d["Note"], d["Summary"] = n, noteSummary(n)
+				if t, err := apply(p.Text, n.Edits); err != nil {
+					d["Moved"] = err.Error()
+				} else if len(n.Edits) > 0 {
+					p.Text, d["Find"] = t, n.Edits[0].New
+				}
+				if d["Find"] == nil && n.Status != "removed" {
+					if n.AnchorRev == p.Rev && n.FromPos >= 0 && n.ToPos > n.FromPos && int(n.ToPos) <= len(p.Text) {
+						d["Find"] = p.Text[n.FromPos:n.ToPos]
+					} else if a, z, ok := locate(p.Text, n.Quote, n.Nth); ok {
+						d["Find"] = p.Text[a:z]
+					}
+				}
 			}
+		}
+		if marks := s.editNoteMarks(p, origText); marks != "" {
+			d["NoteMarks"] = marks
 		}
 	case "recent":
 		rows, err := s.r.Query(`select p.title, n.author, substr(case when n.text='' then n.quote else n.text end,1,400), case when n.suggestion then 'suggestion' when n.parent then 'reply' else 'comment' end, n.time, '#note-'||n.id
@@ -235,23 +238,105 @@ func squeeze(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // locate finds the nth place where the shown page has the quoted words.
 func locate(src, quote string, nth int) (from, to int, ok bool) {
-	quote = squeeze(quote)
 	t, at := shown(src)
-	if quote == "" {
-		return
+	return locateShown(t, at, quote, nth, "", "", nil)
+}
+
+func utf16Off(s string, byteOff int) int {
+	if byteOff <= 0 {
+		return 0
 	}
-	if strings.Count(t, quote) <= nth {
-		nth = 0
+	if byteOff > len(s) {
+		byteOff = len(s)
 	}
-	p := 0
-	for ; nth >= 0; nth-- {
-		i := strings.Index(t[p:], quote)
-		if i < 0 {
-			return
+	n := 0
+	for _, r := range s[:byteOff] {
+		if r >= 0x10000 {
+			n += 2
+		} else {
+			n++
 		}
-		p += i + 1
 	}
-	return at[p-1], at[p-1+len(quote)-1] + 1, true
+	return n
+}
+
+// editNoteMarks returns JSON for open anchored notes as UTF-16 offsets into the editor body (after frontmatter).
+func (s *Store) editNoteMarks(p *Page, origText string) string {
+	l, err := s.notes(`n.page=? and n.hidden=0 order by n.id limit 1000`, p.ID)
+	if err != nil || len(l) == 0 {
+		return ""
+	}
+	replies := map[int64]int{}
+	for _, n := range l {
+		if n.Parent != 0 {
+			replies[n.Parent]++
+		}
+	}
+	_, body := split(p.Text)
+	headLen := len(p.Text) - len(body)
+	var tm textMap
+	if origText != p.Text {
+		tm = buildTextMap(origText, p.Text)
+	}
+	type mark struct {
+		ID      int64  `json:"id"`
+		From    int    `json:"from"`
+		To      int    `json:"to"`
+		Author  string `json:"author"`
+		Kind    string `json:"kind"`
+		Status  string `json:"status"`
+		Quote   string `json:"quote"`
+		Text    string `json:"text"`
+		Replies int    `json:"replies,omitempty"`
+		URL     string `json:"url"`
+	}
+	var out []mark
+	for _, n := range l {
+		if n.Parent != 0 || n.State != "open" || n.Quote == "" || n.Status == "removed" {
+			continue
+		}
+		f, t, st := int(n.FromPos), int(n.ToPos), n.Status
+		if st == "" {
+			st = "ok"
+		}
+		if origText != p.Text {
+			if nf, nt, nst := tm.mapSpan(f, t); nst != "removed" {
+				f, t = nf, nt
+			} else {
+				continue
+			}
+		}
+		if f < headLen {
+			f = headLen
+		}
+		if t > len(p.Text) {
+			t = len(p.Text)
+		}
+		if t <= f {
+			continue
+		}
+		kind := "comment"
+		if n.Suggestion {
+			kind = "suggestion"
+		}
+		out = append(out, mark{
+			ID:      n.ID,
+			From:    utf16Off(body, f-headLen),
+			To:      utf16Off(body, t-headLen),
+			Author:  n.Author,
+			Kind:    kind,
+			Status:  st,
+			Quote:   short(n.Quote),
+			Text:    short(n.Text),
+			Replies: replies[n.ID],
+			URL:     pageURL(p.Title) + "#note-" + strconv.FormatInt(n.ID, 10),
+		})
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(out)
+	return string(b)
 }
 
 // wording makes the edit that turns the quoted words into others. Only the words
