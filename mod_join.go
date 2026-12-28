@@ -251,10 +251,7 @@ func goodName(s *Store, name string) error {
 }
 
 func (s *Server) join(w http.ResponseWriter, r *http.Request) {
-	next := r.FormValue("next")
-	if !strings.HasPrefix(next, "/w/") {
-		next = "/"
-	}
+	next := nextPage(r.FormValue("next"))
 	name := cleanTitle(strings.ToValidUTF8(r.PostFormValue("name"), ""))
 	show := func(code int, bad string) {
 		w.Header().Set("Cache-Control", "no-store")
