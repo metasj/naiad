@@ -577,7 +577,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		body, err := s.on(p.Title).render(p.Text)
+		body, err := s.on(p.Title).render(laidOut(s, p))
 		if err != nil {
 			fail(w, err)
 			return
