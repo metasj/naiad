@@ -14,7 +14,7 @@ import (
 func TestMap(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", true)
-	do("PUT", "/w/subwiki:Britannica", ann, "---\nkind: source\n---\nTexts as published.\n\n## Rules\n\nNone.\n")
+	do("PUT", "/w/subwiki:Britannica", ann, "---\nkind: source\nfollow: agriculture; Bee + Yak; Nothing\n---\nTexts as published.\n\n## Rules\n\nNone.\n")
 	line := func(title, to, source, place, more string) string {
 		b, _ := json.Marshal(map[string]string{"title": "Britannica/" + title, "to": to, "source": source, "text": "# " + title + "\n*Transcribed.*\n\n" + place + " Published.\n\n" + more})
 		return string(b)
@@ -51,20 +51,26 @@ func TestMap(t *testing.T) {
 	}
 	for view, want := range map[string]string{ // in the order of print, a treatise's pages after the page that opens it
 		"0": "Agriculture Tillage Alum Bee Aaron Burr Zinc Bee Yak",
-		"1": "Agriculture Alum Bee Aaron Burr Tillage Yak Zinc", // each once, by title,
-		"2": "Agriculture Tillage Alum Bee Aaron Burr Zinc",
-		"3": "Bee Yak",
+		"1": "Agriculture Tillage Alum Bee Aaron Burr Zinc",
+		"2": "Bee Yak",
 	} {
 		if got := get(view); strings.Join(got.titles, " ") != want || len(got.Sizes) != len(got.titles) || len(got.Kinds) != len(got.titles) {
 			t.Errorf("view %s: %q", view, got.titles)
 		}
 	}
-	v := get("2")
+	topics := func(v mapView) string { b, _ := json.Marshal(v.Follow); return string(b) }
+	if got := topics(get("0")); got != `[{"name":"agriculture","at":[{"name":"Agriculture","from":0,"n":2}]},{"name":"Bee, Yak","at":[{"name":"Bee","from":3,"n":1},{"name":"Bee","from":6,"n":1},{"name":"Yak","from":7,"n":1}]}]` {
+		t.Error("topics: ", got)
+	}
+	if got := topics(get("2")); got != `[{"name":"Bee, Yak","at":[{"name":"Bee","from":0,"n":1},{"name":"Yak","from":1,"n":1}]}]` {
+		t.Error("topics of an edition: ", got)
+	}
+	v := get("1")
 	if v.Kinds != "cbffff" || len(v.Parts) != 1 || v.Parts[0] != (mapPart{"Agriculture", 0, 2}) {
 		t.Error("treatise: ", v.Kinds, v.Parts)
 	}
 	small := printOrder([]*placed{{title: "Bee", key: "bee", size: 900}, {title: "Hive", key: "hive", size: 700, parent: "Bee"}})
-	if p := drawing("w", small, false).Parts; len(p) != 1 || p[0] != (mapPart{"Bee", 0, 2}) { // of any length
+	if p := drawing("w", small, nil).Parts; len(p) != 1 || p[0] != (mapPart{"Bee", 0, 2}) { // of any length
 		t.Error("short treatise: ", p)
 	}
 	if g := v.Groups; len(g) != 3 || g[0].Name != "A" || g[0].N != 3 || g[1].N != 2 {
@@ -75,14 +81,11 @@ func TestMap(t *testing.T) {
 		if size < 2_000 {
 			words = size * 199 / 1_000
 		}
-		if l := printOrder([]*placed{{title: "Botany", key: "botany", size: size, words: words}}); drawing("w", l, false).Kinds != want {
-			t.Error(size, drawing("w", l, false).Kinds)
+		if l := printOrder([]*placed{{title: "Botany", key: "botany", size: size, words: words}}); drawing("w", l, nil).Kinds != want {
+			t.Error(size, drawing("w", l, nil).Kinds)
 		}
 	}
-	if v = get("1"); v.Kinds != "baaabca" {
-		t.Error("editions: ", v.Kinds)
-	}
-	if v.Views[2].Name != "First edition" || v.Views[2].Years != "1771" || v.Views[3].At != "1797" {
+	if v.Views[1].Name != "First edition" || v.Views[1].Years != "1771" || v.Views[2].At != "1797" {
 		t.Error("names: ", v.Views)
 	}
 	for _, path := range []string{"/subwikis/britannica/map?view=9", "/subwikis/other/map"} {
@@ -105,16 +108,13 @@ func TestMap(t *testing.T) {
 		line("Radio", "1929-09-01", three, at(three, "vol. 18, p. [880](https://example.org/18/880)."), "Waves."))); err != nil {
 		t.Fatal(err)
 	}
-	if v = later(5); len(v.Views) != 5 || v.Views[4].Name != "Fourteenth edition" || v.Views[4].Years != "1929" || strings.Join(v.titles, " ") != "Agriculture Tillage Alum Bee Aaron Burr Zinc Bee Yak Bee Radio" {
+	if v = later(4); len(v.Views) != 4 || v.Views[3].Name != "Fourteenth edition" || v.Views[3].Years != "1929" || strings.Join(v.titles, " ") != "Agriculture Tillage Alum Bee Aaron Burr Zinc Bee Yak Bee Radio" {
 		t.Error("a new edition: ", v.Views, v.titles)
-	}
-	if v = get("1"); strings.Join(v.titles, " ") != "Agriculture Alum Bee Aaron Burr Radio Tillage Yak Zinc" {
-		t.Error("a new edition: ", v.titles)
 	}
 	if _, err := s.w.Exec(`delete from revisions where source=?`, two); err != nil {
 		t.Fatal(err)
 	}
-	if v = later(4); len(v.Views) != 4 || v.Views[3].Name != "Fourteenth edition" {
+	if v = later(3); len(v.Views) != 3 || v.Views[2].Name != "Fourteenth edition" {
 		t.Error("an edition taken out: ", v.Views)
 	}
 	if _, body := do("GET", "/w/subwiki:Britannica", "", ""); !strings.Contains(body, `<figure id="map" data-name="Britannica">`) {
