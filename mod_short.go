@@ -292,7 +292,8 @@ func (s *Server) shortData(sub string, b shortBook, at int, p *Page, rev int64) 
 		return nil, nil // an older version of the text was asked for
 	}
 	link := func(x *shortText) shortLink {
-		l := shortLink{Title: x.title, Name: x.title[len(sub)+1:], Words: x.words}
+		_, name := languageOf(x.title[len(sub)+1:])
+		l := shortLink{Title: x.title, Name: name, Words: x.words}
 		if !x.now {
 			l.At = b.at
 		}
