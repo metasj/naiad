@@ -89,7 +89,7 @@ func TestEditing(t *testing.T) {
 	if strings.Contains(b, `class="new"`) {
 		t.Error("link still marked after the page was written")
 	}
-	for path, text := range map[string]string{"/w/Wheat": ">Plough<", "/list/tag/farm": ">Plough<", "/search?q=THREE": ">Plough<",
+	for path, text := range map[string]string{"/w/Wheat": `href="/list/links/Wheat"`, "/list/links/Wheat": ">Plough<", "/list/tag/farm": ">Plough<", "/search?q=THREE": ">Plough<",
 		"/suggest?q=plo": `"Plough"`, "/w/Plough?history": "ad</td>", "/recent": "Wheat"} {
 		w, b := do("GET", path, "", "")
 		if w.StatusCode == 301 { // a module may have a better place for it
@@ -458,4 +458,53 @@ func TestCapitals(t *testing.T) {
 	if p, _ = s.load("polish"); p.Text != "to rub\n" {
 		t.Errorf("polish holds %q", p.Text)
 	}
+}
+
+// Deleting a page takes two steps, away from the page itself, and can be undone.
+func TestDeleteAndRestore(t *testing.T) {
+	s, do := setup(t)
+	ed, ad := account(t, s, "ed", false), account(t, s, "ad", true)
+	do("PUT", "/w/Plough", ed, "one\n")
+	form := []string{"Content-Type", "application/x-www-form-urlencoded"}
+	if _, b := do("GET", "/w/Plough", ad, ""); strings.Contains(strings.ToLower(b), "delete") {
+		t.Error("the page itself offers to delete it")
+	}
+	if _, b := do("GET", "/w/Plough?history", ed, ""); strings.Contains(b, "/admin?delete") {
+		t.Error("an editor is offered to delete")
+	}
+	if _, b := do("GET", "/w/Plough?history", ad, ""); !strings.Contains(b, `href="/admin?delete=Plough"`) {
+		t.Error("the history does not lead to deleting")
+	}
+	if w, _ := do("GET", "/admin?delete=Plough", ed, ""); w.StatusCode != 403 {
+		t.Error("an editor sees the question", w.StatusCode)
+	}
+	if w, b := do("GET", "/admin?delete=Plough", ad, ""); w.StatusCode != 200 || !strings.Contains(b, `value="delete"`) {
+		t.Error("no question before deleting", w.StatusCode)
+	}
+	if w, _ := do("GET", "/w/Plough", "", ""); w.StatusCode != 200 {
+		t.Error("asking has deleted the page")
+	}
+	do("POST", "/admin", ad, "title=Plough&do=delete", form...)
+	if _, b := do("GET", "/w/Plough?raw", "", ""); strings.Contains(b, "one") {
+		t.Error("a deleted page can be read")
+	}
+	if _, b := do("GET", "/w/Plough", ad, ""); !strings.Contains(b, `value="restore"`) {
+		t.Error("an admin can't restore it")
+	}
+	do("POST", "/admin", ad, "title=Plough&do=restore", form...)
+	if _, b := do("GET", "/w/Plough?raw", "", ""); b != "one\n" {
+		t.Errorf("restored: %q", b)
+	}
+	if n := len(s.mustSearch(t, "one")); n != 1 {
+		t.Errorf("search finds %d after restoring", n)
+	}
+}
+
+func (s *Server) mustSearch(t *testing.T, q string) (out []string) {
+	rows, err := s.r.Query(`select p.id, p.title from pages p where p.id in (select rowid from search where search match ?)`, q)
+	out, _, err = scanTitles(rows, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return
 }
