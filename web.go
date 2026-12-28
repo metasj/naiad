@@ -679,11 +679,11 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 type Change struct {
 	Title, Author, Comment string
 	Kind, Place            string // "comment", and where it is on the page: "#note-7"
-	Time                   int64
+	Time, Rev              int64  // Rev is the version an edit made
 }
 
 func (s *Server) recent(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.r.Query(`select p.title, r.author, r.comment, r.time from revisions r join pages p on p.id=r.page where p.deleted=0 and r.hidden=0 and r.author<>'import' order by r.id desc limit 100`)
+	rows, err := s.r.Query(`select p.title, r.author, r.comment, r.time, r.id from revisions r join pages p on p.id=r.page where p.deleted=0 and r.hidden=0 and r.author<>'import' order by r.id desc limit 100`)
 	if err != nil {
 		fail(w, err)
 		return
@@ -691,7 +691,7 @@ func (s *Server) recent(w http.ResponseWriter, r *http.Request) {
 	var l []Change
 	for rows.Next() {
 		var x Change
-		rows.Scan(&x.Title, &x.Author, &x.Comment, &x.Time)
+		rows.Scan(&x.Title, &x.Author, &x.Comment, &x.Time, &x.Rev)
 		l = append(l, x)
 	}
 	rows.Close()
