@@ -8,8 +8,8 @@ Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as ca
 
 - Positional options come first (**in use**): width in pixels (`440`) and placement (`left` or `right`), as in `![[name.jpg|440|right]]`.
 - Named options follow as `key=value`, in any order (**planned**):
-  - `turn=90` (`90`, `180`, `270`) and `flip=h` (`h` or `v`) — rotate or mirror the displayed image after applying its EXIF orientation.
-  - `crop=x,y,w,h` — changes what is shown: integer pixels on the oriented, turned/flipped image (top-left origin), as in `![[plough.jpg|440|right|crop=120,80,900,600]]`.
+  - `turn=90` (`90`, `180`, `270` clockwise) and `flip=h` (`h` or `v`) — after applying EXIF orientation, apply `turn=` first, then `flip=`.
+  - `crop=x,y,w,h` — changes what is shown: integer pixels on the oriented, turned, and flipped image (top-left origin), as in `![[plough.jpg|440|right|crop=120,80,900,600]]`.
   - `page=N` — 1-based page number for multi-page documents, as in `![[book.pdf|400|page=12]]`.
 - Any editor that changes one option (such as width or placement) keeps all other options untouched.
 
@@ -26,10 +26,10 @@ Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as ca
 - `sheet:NAME` (**planned**) — tabular data page (CSV with optional column types and formulas), embedded with `![[sheet:NAME]]`.
 - `captions:FILE/LANG` (**planned**) — WebVTT timed text for media `FILE` in BCP-47 language `LANG` (for example `captions:talk.webm/fr`).
 - `data:QID` (**planned**) — structured entity page (for example `data:Q42`).
-- **Subwikis** (`SUBWIKI/Title`, **in use**): a subwiki's name must not start with any reserved prefix above. When a prefix page belongs to a subwiki, the subwiki prefix comes first (`SUBWIKI/tag:NAME`, `SUBWIKI/nav:NAME`), whereas slashes *after* a prefix (such as `captions:talk.webm/fr`) belong to that prefix's own key.
-- **Fixed titles** (cannot be renamed, kept in one shared list in code): image files (`*.jpg`, `*.png`, `*.gif`, `*.webp`) and pages under `tag:`, `source:`, `captions:`, and `data:`.
+- **Subwikis** (`SUBWIKI/Title`, **in use**): a subwiki's name must not start with any reserved prefix above. Subwiki-scoped prefix pages (`SUBWIKI/tag:NAME`, `SUBWIKI/nav:NAME`, **planned**; `tags` currently recognises `tag:` only at the start of a title) put the subwiki prefix first, whereas slashes *after* a prefix (such as `captions:talk.webm/fr`) belong to that prefix's own key.
+- **Fixed titles** (cannot be renamed, kept in one shared list in code): image files (`*.jpg`, `*.png`, `*.gif`, `*.webp`) and `tag:` (**in use**), plus `source:`, `captions:`, and `data:` (**planned** for `rename` to enforce via `hasFixedPrefix`).
 
-**Frontmatter and blocks.** Common frontmatter keys include `tags`, `source`, `license`, `author` (**in use**), and `qid`, `derived_from` (**planned**). Fenced blocks start with `:::kind` and end with `:::`: `:::infobox` (**in use**), and `:::navbox`, `:::gallery`, `:::table`, `:::template` (**planned**).
+**Frontmatter and blocks.** Common frontmatter keys include `tags`, `source`, `license`, `author` (**in use**), and `qid`, `derived_from` (**planned**). Fenced blocks start with `:::kind` and end with `:::`: `:::infobox` and `:::navbox` (**in use**), and `:::gallery`, `:::table`, `:::template` (**planned**).
 
 **Annotations** (**in use** in `notes` for prose; media fragments **planned**). Highlights and discussion threads interchange in the W3C Web Annotation JSON-LD format:
 
