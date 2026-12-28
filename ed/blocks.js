@@ -37,10 +37,8 @@ function scanRange(doc,fromLine,toLine,startFence=""){
     const l=doc.line(n), t=l.text, f=t.match(FENCE)
     if(f){fences.push({from:l.from,mark:f[1]});if(!fence)fence=f[1];else if(f[1]==fence)fence="";continue}
     if(fence) continue
-    const m=t.startsWith("![[")&&t.match(IMAGE)
-    const p=!m&&t.startsWith("![")&&t.match(PLAIN)
-    if(p){out.push({kind:"image",from:l.from,to:l.to,file:named(p[1]),px:0});continue}
-    if(m){out.push({kind:"image",from:l.from,to:l.to,file:m[1],px:+m[2]||0});continue}
+    const m=t.startsWith("![[")?t.match(IMAGE):null, p=!m&&t.startsWith("![")?t.match(PLAIN):null
+    if(m||p){out.push({kind:"image",from:l.from,to:l.to,file:m?m[1]:named(p[1]),px:m?+m[2]||0:0});continue}
     if(!t.includes("|")||n==doc.lines||/^( {4}|\t)/.test(t)) continue
     const d=doc.line(n+1); if(!d.text.includes("|")||!DELIM.test(d.text)) continue
     const head=cells(t), dl=cells(d.text); if(head.length!=dl.length) continue
@@ -54,44 +52,32 @@ function scanRange(doc,fromLine,toLine,startFence=""){
 export function find(doc){return scanRange(doc,1,doc.lines).list}
 
 function hasFence(doc,from,to){
-  const a=doc.lineAt(from).number, b=doc.lineAt(to).number
-  for(let n=a;n<=b;n++) if(FENCE.test(doc.line(n).text)) return true
+  for(let n=doc.lineAt(from).number, end=doc.lineAt(to).number;n<=end;n++) if(FENCE.test(doc.line(n).text)) return true
   return false
 }
 export function updateScan(v,tr){
   let oldA=Infinity, oldB=-1, newA=Infinity, newB=-1
   tr.changes.iterChangedRanges((fa,ta,fb,tb)=>{if(fa<oldA)oldA=fa;if(ta>oldB)oldB=ta;if(fb<newA)newA=fb;if(tb>newB)newB=tb})
   if(oldB<0) return v
-  const oldDoc=tr.startState.doc, doc=tr.state.doc
-  if(hasFence(oldDoc,oldA,oldB)||hasFence(doc,newA,newB)) return scanRange(doc,1,doc.lines)
+  const doc=tr.state.doc
+  if(hasFence(tr.startState.doc,oldA,oldB)||hasFence(doc,newA,newB)) return scanRange(doc,1,doc.lines)
   const fences=v.fences.map(f=>({from:tr.changes.mapPos(f.from),mark:f.mark}))
   let l1=Math.max(1,doc.lineAt(newA).number-1), l2=Math.min(doc.lines,doc.lineAt(newB).number+1)
   const mapped=v.list.map(b=>({b,from:tr.changes.mapPos(b.from,-1),to:tr.changes.mapPos(b.to,1)}))
-  let grew=true
-  while(grew){
+  for(let grew=true;grew;){
     grew=false
     const p1=doc.line(l1).from-1, p2=doc.line(l2).to+1
-    for(const m of mapped){
-      if(m.to>=p1&&m.from<=p2){
-        const a=doc.lineAt(Math.max(0,m.from)).number, b=doc.lineAt(Math.min(doc.length,m.to)).number
-        if(a<l1){l1=a;grew=true}
-        if(b>l2){l2=b;grew=true}
-      }
+    for(const m of mapped) if(m.to>=p1&&m.from<=p2){
+      const a=doc.lineAt(Math.max(0,m.from)).number, b=doc.lineAt(Math.min(doc.length,m.to)).number
+      if(a<l1){l1=a;grew=true} if(b>l2){l2=b;grew=true}
     }
   }
   const startPos=doc.line(l1).from
   let startFence=""
   for(const f of fences){if(f.from>=startPos)break;if(!startFence)startFence=f.mark;else if(f.mark==startFence)startFence=""}
-  const res=scanRange(doc,l1,l2,startFence)
-  const endPos=doc.line(Math.max(l2,res.endLine)).to
-  const list=[]
-  for(const m of mapped){
-    if(m.to<startPos) list.push({...m.b,from:tr.changes.mapPos(m.b.from),to:tr.changes.mapPos(m.b.to)})
-  }
-  list.push(...res.list)
-  for(const m of mapped){
-    if(m.from>endPos) list.push({...m.b,from:tr.changes.mapPos(m.b.from),to:tr.changes.mapPos(m.b.to)})
-  }
+  const res=scanRange(doc,l1,l2,startFence), endPos=doc.line(Math.max(l2,res.endLine)).to
+  const shift=m=>({...m.b,from:tr.changes.mapPos(m.b.from),to:tr.changes.mapPos(m.b.to)})
+  const list=[...mapped.filter(m=>m.to<startPos).map(shift),...res.list,...mapped.filter(m=>m.from>endPos).map(shift)]
   return {list,fences}
 }
 
@@ -135,8 +121,12 @@ let onCell=()=>{}
 export const setOnCell=f=>{onCell=f}
 const wide=t=>t.rows[0].c.length
 function show(td,raw){td.dataset.raw=raw;td.replaceChildren();inline(raw,td)}
-export function leave(){if(!active)return;const {ed,td,dom,r,c}=active;active=null;ed.destroy();dom.querySelector(".tools").hidden=true;onCell(false)
-  show(td,dom.t.rows[r].c[c]?.raw??"")}
+function closeActive(dom){
+  if(!active||(dom&&active.dom!=dom)) return null
+  const prev=active; active=null; prev.ed.destroy(); prev.dom.querySelector(".tools").hidden=true; onCell(false)
+  return prev
+}
+export function leave(){const a=closeActive(); if(a) show(a.td,a.dom.t.rows[a.r].c[a.c]?.raw??"")}
 let inner=()=>[]
 export const setInner=f=>{inner=f}
 
@@ -162,11 +152,10 @@ function enter(view,dom,r,c,end){
   active={view,dom,r,c,ed,td}; dom.querySelector(".tools").hidden=false; onCell(true); ed.focus()
 }
 export function cellWriteChange(doc,t,base,r,c,text){
-  const row=t.rows[r], at=base+row.at, x=row.c[c], val=barePipe(text.trim())
-  const l=doc.lineAt(at).text
+  const row=t.rows[r], at=base+row.at, x=row.c[c], val=barePipe(text.trim()), l=doc.lineAt(at).text
   if(x){
     const pad=oddSlash(val)&&l[x.to]=="|"?" ":""
-    return x.raw!=val||(pad&&l[x.to]=="|")?{from:at+x.from,to:at+x.to,insert:val+pad}:null
+    return x.raw!=val||pad?{from:at+x.from,to:at+x.to,insert:val+pad}:null
   }
   const last=row.c.at(-1), closed=endsPipe(l)
   return {from:at+(closed?l.trimEnd().length:last.z),insert:(closed?"":" |")+"  |".repeat(c-row.c.length)+" "+val+" |"}
@@ -181,16 +170,11 @@ export function delcolChanges(doc,t,base,c){
   t.rows.forEach(w=>{
     const x=w.c[c]; if(!x) return
     const line=doc.lineAt(base+w.at), l=line.text
-    const outer=l.trimStart().startsWith("|")||endsPipe(l)
-    if(wide(t)==2&&!outer){
-      const other=w.c[c==0?1:0]
-      ch.push({from:line.from,to:line.to,insert:"| "+(other?other.raw:"")+" |"})
-    }else if(l[x.z]=="|"){
-      ch.push({from:base+w.at+x.a,to:base+w.at+x.z+1})
-    }else if(x.a>0&&l[x.a-1]=="|"){
-      ch.push({from:base+w.at+x.a-1,to:base+w.at+x.z})
+    if(wide(t)==2&&!l.trimStart().startsWith("|")&&!endsPipe(l)){
+      ch.push({from:line.from,to:line.to,insert:"| "+(w.c[c==0?1:0]?.raw??"")+" |"})
     }else{
-      ch.push({from:base+w.at+x.a,to:base+w.at+x.z})
+      const a=base+w.at+x.a, z=base+w.at+x.z
+      ch.push(l[x.z]=="|"?{from:a,to:z+1}:{from:x.a>0&&l[x.a-1]=="|"?a-1:a,to:z})
     }
   })
   return ch
@@ -231,7 +215,7 @@ class Table extends WidgetType{
   updateDOM(dom,view){
     if(!dom.t) return false
     dom.t=this.b
-    if(dom.shape!=this.b.rows.length+"x"+wide(this.b)+this.b.align){if(active&&active.dom==dom){active.ed.destroy();active=null;dom.querySelector(".tools").hidden=true;onCell(false)}draw(dom,view);return true}
+    if(dom.shape!=this.b.rows.length+"x"+wide(this.b)+this.b.align){closeActive(dom);draw(dom,view);return true}
     for(const td of dom.querySelectorAll("td,th")){
       const raw=this.b.rows[td.dataset.r].c[td.dataset.c]?.raw??""
       if(active&&active.td==td){const now=active.ed.state.doc.toString()
@@ -239,7 +223,7 @@ class Table extends WidgetType{
         td.dataset.raw=raw}
       else if(td.dataset.raw!=raw) show(td,raw)}
     return true}
-  destroy(dom){if(active&&active.dom==dom){active.ed.destroy();active=null;onCell(false)}}
+  destroy(dom){closeActive(dom)}
   ignoreEvent(){return true}
 }
 
@@ -254,10 +238,9 @@ export const blocksField=StateField.define({
     if(!tr.docChanged){
       if(!tr.selection) return v
       const a=tr.startState.selection.main, b=tr.state.selection.main
-      if(!v.list.some(x=>x.kind=="image"&&showImg(x,a)!=showImg(x,b))) return v
-      return {...v,deco:build(tr.state,v.list)}
+      return v.list.some(x=>x.kind=="image"&&showImg(x,a)!=showImg(x,b))?{...v,deco:build(tr.state,v.list)}:v
     }
     const {list,fences}=updateScan(v,tr)
-    return list.length||v.list.length?{list,fences,deco:build(tr.state,list),atomic:atomicOf(list)}:{list,fences,deco:v.deco,atomic:v.atomic}},
+    return list.length||v.list.length?{list,fences,deco:build(tr.state,list),atomic:atomicOf(list)}:{...v,list,fences}},
   provide:f=>[EditorView.decorations.from(f,v=>v.deco),EditorView.atomicRanges.of(v=>v.state.field(f).atomic)]})
 export const blocks=()=>Prec.high(blocksField)

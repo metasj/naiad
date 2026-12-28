@@ -5,7 +5,7 @@ import {StateEffect, RangeSetBuilder} from "@codemirror/state"
 export const suggest=async q=>(await (await fetch("/suggest?q="+encodeURIComponent(q))).json())
 const known=new Map() // title -> Promise<boolean>
 let batch=null
-const answer=StateEffect.define(), missing=new Set(), asked=new Set(), views=new Set()
+const answer=StateEffect.define(), missing=new Set(), views=new Set()
 
 export const pageOf=t=>t.replace(/\\$/,"").split("#")[0].trim()
 export function exists(title){
@@ -17,9 +17,11 @@ export function exists(title){
         try{
           const r=await fetch("/exists",{method:"POST",body:new URLSearchParams([...names].map(n=>["t",n]))})
           if(!r.ok) throw 0
-          return new Set(await r.json()) // the missing ones
+          const m=new Set(await r.json()) // the missing ones
+          if(m.size){for(const t of m)missing.add(t);for(const w of views)try{w.dispatch({effects:answer.of(0)})}catch{}}
+          return m
         }catch{
-          for(const n of names){known.delete(n);asked.delete(n)}
+          for(const n of names) known.delete(n)
           return null
         }
       })
@@ -31,7 +33,7 @@ export function exists(title){
 }
 export const openPage=t=>window.open("/w/"+encodeURIComponent(pageOf(t)).replaceAll("%20","_"),"_blank","noopener")
 
-export function _resetLinkCache(){known.clear();missing.clear();asked.clear();batch=null}
+export function _resetLinkCache(){known.clear();missing.clear();batch=null}
 
 // The component colours [[Page]] by whether the page exists. This does the same for [[Page|words]].
 const mark=Decoration.mark({class:"missing"})
@@ -53,7 +55,7 @@ export const labelled=ViewPlugin.fromClass(class{
     const b=new RangeSetBuilder()
     for(const {from,to} of v.visibleRanges) for(const x of findLabelled(v.state.doc,from,to)){
       if(missing.has(x.title)) b.add(x.from,x.to,mark)
-      else if(!asked.has(x.title)){asked.add(x.title);exists(x.title).then(ok=>{if(!ok){missing.add(x.title);for(const w of views)try{w.dispatch({effects:answer.of(0)})}catch{}}})}}
+      else if(!known.has(x.title)) exists(x.title)}
     this.decorations=b.finish()
   }},{decorations:p=>p.decorations})
 
