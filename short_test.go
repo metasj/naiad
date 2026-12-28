@@ -1,0 +1,75 @@
+//go:build !no_short && !no_map
+
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestShort(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", true)
+	charter := "---\nkind: source\n---\nTexts as published.\n"
+	do("PUT", "/w/subwiki:Britannica", ann, charter)
+	const work = "Encyclopædia Britannica, third edition"
+	line := func(title, to, page, text string) string {
+		b, _ := json.Marshal(map[string]string{"title": "Britannica/" + title, "to": to, "source": work,
+			"text": "# " + title + "\n*Transcribed.*\n\n[[" + work + "]], vol. 17, p. [" + page + "](https://example.org/" + page + "). Published.\n\n" + text})
+		return string(b)
+	}
+	many := strings.Repeat("word ", 190)
+	in := []string{
+		line("Steel", "1797-12-31", "1", "STEEL, iron. "+strings.Repeat("Long. ", 300)),
+		line("Steris", "1797-12-31", "2", "STERIS, a plant. See [[Steel]]."),
+		line("Stern-Mast", "1797-12-31", "2", "STERN-Mast, a sail."),
+	}
+	for _, x := range []string{"A", "B", "C", "D", "E", "F"} {
+		in = append(in, line("Sto"+x, "1797-12-31", "3", "STO"+x+", "+many))
+	}
+	in = append(in, line("Zinc", "1797-12-31", "4", "ZINC, a metal."))
+	if _, _, _, err := s.importHistory(strings.NewReader(strings.Join(in, "\n"))); err != nil {
+		t.Fatal(err)
+	}
+	made := func() {
+		x, _ := keptShorts.LoadOrStore(shortKey(s, "Britannica"), &keptShort{})
+		if err := x.(*keptShort).make(s, "Britannica"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	made()
+	if _, b := do("GET", "/w/Britannica/Steris", "", ""); strings.Contains(b, `class="defs"`) {
+		t.Error("grouped without a line in the charter")
+	}
+	change := func(u, text string) {
+		w, _ := do("GET", u+"?raw", "", "")
+		if w, b := do("PUT", u, ann, text, "If-Match", w.Header.Get("ETag")); w.StatusCode >= 300 {
+			t.Fatal(u, w.StatusCode, b)
+		}
+	}
+	change("/w/subwiki:Britannica", strings.Replace(charter, "source\n", "source\ndefinitions under: 200 words\n", 1))
+	made()
+	_, b := do("GET", "/w/Britannica/Steris", "", "")
+	for _, want := range []string{`class="defs"`, "vol. 17, pp. 2–3", `id="hit"`, ">STERIS</a>, a plant", ">STERN</a>-Mast", ">STOF</a>", "Zinc to Zinc"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("no %s in %s", want, b)
+		}
+	}
+	if strings.Contains(b, "ZINC") || strings.Contains(b, "<h1") {
+		t.Error("the next page is here too, or a title")
+	}
+	for _, u := range []string{"/w/Britannica/Steel", "/w/Britannica/Steris?alone", "/w/Britannica/Steris?raw", "/w/Britannica/Steris?history"} {
+		if w, b := do("GET", u, "", ""); w.StatusCode != 200 || strings.Contains(b, `class="defs"`) {
+			t.Error(u, w.StatusCode)
+		}
+	}
+	// A correction shows at once, on the pages of its neighbours too.
+	_, raw := do("GET", "/w/Britannica/Steris?raw", "", "")
+	change("/w/Britannica/Steris", strings.Replace(raw, "a plant", "a genus of plants", 1))
+	for _, u := range []string{"/w/Britannica/Steris", "/w/Britannica/StoA"} {
+		if _, b := do("GET", u, "", ""); !strings.Contains(b, "a genus of plants") || !strings.Contains(b, `class="defs"`) {
+			t.Error("not corrected in", u, b)
+		}
+	}
+}
