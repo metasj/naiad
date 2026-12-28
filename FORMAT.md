@@ -36,6 +36,7 @@ Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as ca
 - Text anchors export `TextQuoteSelector` (`exact`, `prefix`, `suffix`) and `TextPositionSelector` (`start`, `end`) counted in **Unicode code points (letters, not UTF-8 bytes) of the shown text** (modules may store Markdown byte offsets internally).
 - Image regions and video moments export `FragmentSelector` using `#xywh=` or `#t=`.
 - Comments use motivation `commenting`, replies use `replying` targeting the parent annotation ID, and suggested edits use motivation `editing`.
+- Words of our own begin with `naiad:`, short for `https://github.com/metasj/naiad/blob/main/FORMAT.md#`: `naiad:state` (`open`, or how the thread was closed), `naiad:status` (`ok`, `edited` or `removed`: what later edits did to the quoted text), `naiad:wasRev` (the last version that still had it) and `naiad:edits` (the exact changes a suggestion makes, as old and new words).
 
 **Leave alone what you don't know.** A program shows unknown syntax as readable text: a `:::kind` block as its lines, an unknown embed `![[target|...]]` as a link named after its target (not its options), and unknown options after an image's width not at all. A save changes only what the editor changed, leaving unknown frontmatter keys, blocks and options intact. Two things are always tidied: line ends become `\n`, and a page ends with one.
 
