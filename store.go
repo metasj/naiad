@@ -285,7 +285,8 @@ func (s *Store) save(title, text, author, comment string, base int64) (*Page, bo
 	if !fresh {
 		get := func(rev int64) (string, error) {
 			var b []byte
-			if err := tx.QueryRow(`select text from revisions where id=? and page=?`, rev, p.ID).Scan(&b); err != nil {
+			// Not a hidden version: whether a merge with it succeeds would tell what is in it.
+			if err := tx.QueryRow(`select text from revisions where id=? and page=? and (hidden=0 or id=?)`, rev, p.ID, p.Rev).Scan(&b); err != nil {
 				return "", err
 			}
 			return unpack(b)
