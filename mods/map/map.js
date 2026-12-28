@@ -95,29 +95,30 @@ const many = () => V.views[V.view].kind === "new"
 const css = c => `rgb(${c})`
 
 // How many cells article i has: one for a definition or a short article, at least two for a longer one, so that its start shows.
-const cellsOf = (i, scale) => {
+const cellsOf = i => {
   const k = many() ? "" : V.kinds[i]
   return k === "a" || k === "f" ? 1 : Math.max(k === "g" ? 2 : 1, Math.round(V.sizes[i] * V.unit / scale))
 }
 
-// arrange finds the finest scale at which the groups fit into the width, in bands of columns.
+const scale = 12000 // bytes in one cell, about 2,000 words
+
+// arrange finds the largest cells with which the groups fit into the width, in bands of columns.
 function arrange(taller = 1) {
   const W = Math.floor(fig.clientWidth), narrow = W < 640, named = V.groups.some(g => g.name.length > 3)
   const groups = zoom < 0 ? V.groups : [V.groups[zoom]]
   let from = 0
-  const starts = V.groups.map(g => (from += g.n) - g.n), total = groups.reduce((n, g) => n + g.n, 0)
-  const bands = Math.round((zoom >= 0 ? (narrow ? 3 : 2) : named ? (narrow ? 12 : 6) : narrow ? 5 : 1) * taller)
-  const H = (narrow ? 780 : Math.max(480, Math.min(720, innerHeight - 170)) * (total > 9e4 ? 1.25 : 1)) * taller, top = 18, gap = zoom < 0 ? 5 : 0, dpr = devicePixelRatio || 1
+  const starts = V.groups.map(g => (from += g.n) - g.n)
+  const bands = Math.round((zoom >= 0 ? (narrow ? 3 : 2) : named ? (narrow ? 12 : 6) : narrow ? 5 : 1) * Math.sqrt(taller))
+  const H = (narrow ? 780 : Math.max(480, Math.min(720, innerHeight - 170))) * taller, top = 18, gap = zoom < 0 ? 5 : 0
   const labels = groups.map(g => zoom >= 0 ? 0 : g.name.length > 3 ? Math.min(g.name.length * 7 + 6, narrow ? 100 : 130) : g.name.length * 9)
   const first = zoom < 0 ? 0 : starts[zoom]
-  const fit = (cell, wide, scale) => {
+  const fit = (cell, wide) => {
     const rows = Math.floor((H / bands - top - 6) / cell), step = wide * cell + Math.max(1, cell / 2), cols = []
-    let x = 0, band = 0, cells = 0
+    let x = 0, band = 0
     const heads = []
     for (let g = 0; g < groups.length; g++) {
       let n = 0, a = zoom < 0 ? starts[g] : first
-      for (let i = 0; i < groups[g].n; i++) n += cellsOf(a + i, scale)
-      cells += n
+      for (let i = 0; i < groups[g].n; i++) n += cellsOf(a + i)
       if (x > 0 && x + Math.max(step, labels[g]) > W) { x = 0; band++ }
       const x0 = x
       heads.push({g, x, y: band * H / bands})
@@ -128,33 +129,26 @@ function arrange(taller = 1) {
       }
       x = (x > x0 ? Math.max(x, x0 + labels[g]) : x) + gap
     }
-    return {W, H, cell, wide, rows, step, cols, heads, bands: band + 1, cells, scale, groups, starts: groups.map((g, i) => zoom < 0 ? starts[i] : first), fits: band < bands}
+    return {W, H, cell, wide, rows, step, cols, heads, groups, starts: groups.map((g, i) => zoom < 0 ? starts[i] : first), fits: band < bands}
   }
-  let best
-  for (const cell of dpr >= 2 && narrow ? [8, 6, 5, 4, 3, 2, 1.5, 1] : [8, 6, 5, 4, 3, 2]) {
-    const wide = zoom < 0 ? (narrow ? 8 : 10) : Math.round(96 / cell)
-    let lo = many() ? 1 : 1500, hi = 1e7 // a cell is never finer than 250 words, or articles of 1,000 words would dwarf the short ones
-    if (!fit(cell, wide, hi).fits) continue
-    if (fit(cell, wide, lo).fits) hi = lo
-    while (hi / lo > 1.02) { const m = Math.sqrt(lo * hi); fit(cell, wide, m).fits ? hi = m : lo = m }
-    best = fit(cell, wide, hi)
-    if (total / best.cells < .4 || !many() && best.scale < 3600) break
+  for (const cell of narrow ? [8, 6, 5, 4, 3, 2, 1.5] : named ? [12, 10, 8, 6, 5, 4, 3] : [12, 10, 8, 6, 5, 4]) {
+    const best = fit(cell, zoom < 0 ? (narrow ? 8 : 10) : Math.round(96 / cell))
+    if (best.fits) return best
   }
-  // So many articles or groups need more room. On a phone the picture may grow until long articles stand out.
-  return best && (!narrow || taller > 2 || best.cells > total * 1.3) ? best : arrange(taller * 1.25)
+  return arrange(taller * 1.15) // so many articles or groups need a taller picture
 }
 
 function draw() {
   plan = arrange()
-  const {W, H, cell, wide, cols, groups, scale} = plan, dpr = devicePixelRatio || 1, p = Math.max(1, Math.round(cell * dpr)), C = colors()
-  const line = p >= 4 ? p - Math.max(1, Math.round(p / 5)) : p // a little space between the lines, as in print
+  const {W, H, cell, wide, cols, groups} = plan, dpr = devicePixelRatio || 1, p = Math.max(1, Math.round(cell * dpr)), C = colors()
+  const line = p >= 12 ? p - 1 : p // a hairline between the lines of large cells
   for (const c of [map, over]) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); c.style.width = W + "px"; c.style.height = H + "px" }
   plot.style.height = H + "px"
   const ctx = map.getContext("2d"), img = ctx.createImageData(map.width, map.height), px = new Uint32Array(img.data.buffer)
   const word = c => (255 << 24 | c[2] << 16 | c[1] << 8 | c[0]) >>> 0, shade = C.out.map(x => x.map(word))
   plan.begin = groups.map((g, i) => { // the first cell of each article in its group
     const b = new Uint32Array(g.n + 1)
-    for (let k = 0; k < g.n; k++) b[k + 1] = b[k] + cellsOf(plan.starts[i] + k, scale)
+    for (let k = 0; k < g.n; k++) b[k + 1] = b[k] + cellsOf(plan.starts[i] + k)
     return b
   })
   const all = many()
@@ -167,8 +161,8 @@ function draw() {
       while (b[k + 1] <= at) k++
       const kind = V.kinds.charCodeAt(s + k) - 97, n = b[k + 1] - b[k]
       let c = shade[kind][at !== b[k] ? 1 : n > 1 ? 0 : 2]
-      if (!all && kind) { // one cell in blue is too small to see, so the first five of a treatise have it, whatever its first parts are
-        if (kind === 2 || kind === 4) blue = b[k] + (/[bd]/.test(V.kinds[s + k + 1]) ? 5 : Math.min(5, Math.ceil(n / 4)))
+      if (!all && kind) { // one cell in blue is too small to see, so the first three of a treatise have it, whatever its first parts are
+        if (kind === 2 || kind === 4) blue = b[k] + (/[bd]/.test(V.kinds[s + k + 1]) ? 3 : Math.min(3, Math.ceil(n / 4)))
         if (at < blue) c = shade[2][0]
       }
       const x = X + i % wide * p, y = Y + Math.floor(i / wide) * p
@@ -226,7 +220,7 @@ function keys(C) {
     if (some > huge) key(pair(C.out[1]), treat)
     if (huge) key(pair(C.out[3]), "long treatise, over 50,000 words: " + number(huge))
   }
-  legend.append(el("span", "key", `one cell is about ${number(Math.max(1, Math.round(plan.scale / 60) * 10))} words`))
+  legend.append(el("span", "key", `one cell is about ${number(scale / 6)} words`))
 }
 
 function parts() {
@@ -290,12 +284,15 @@ function pick(i, spot, touch) {
   else go.removeAttribute("href")
   if (tip.hidden = i < 0 || !where) return
   const t = titles[i], words = Math.max(10, Math.round(V.sizes[i] * V.unit / 60) * 10), x = V.kinds.charCodeAt(i) - 97
-  tip.replaceChildren(el("b", "", t ? bare(t) : "…"))
-  const p = V.parts.find(p => i >= p.from && i < p.from + p.n)
+  const p = V.parts.find(p => i >= p.from && i < p.from + p.n), whole = !many() && /[ce]/.test(V.kinds[i])
+  tip.replaceChildren(el("b", whole ? "treatise" : "", t ? bare(t) : "…"))
   const say = [`about ${number(words)} words`]
-  if (p) say.unshift(p.from === i ? `treatise on ${p.n} pages` : "part of " + bare(p.name))
+  if (p && p.from === i) say.unshift(`treatise on ${p.n} pages`)
   if (many()) say.push("first in " + V.views[(x >> 1) + 2].name.replace(/^./, c => c.toLowerCase()))
-  tip.append(el("div", "", say.join(" · ")))
+  const line = el("div")
+  if (p && p.from !== i) line.append("part of ", el("span", "treatise", bare(p.name)), " · ")
+  line.append(say.join(" · "))
+  tip.append(line)
   tip.classList.toggle("touch", !!touch)
   if (touch && t) { tip.href = link(t, i); tip.append(el("span", "open", "Open →")) } else tip.removeAttribute("href")
   const [X, Y] = spot || where, w = tip.offsetWidth, h = tip.offsetHeight
