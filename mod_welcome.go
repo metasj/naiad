@@ -60,10 +60,7 @@ func (t *task) sign(name string) string {
 }
 
 func (s *Server) welcome(w http.ResponseWriter, r *http.Request) {
-	next := r.FormValue("next")
-	if !strings.HasPrefix(next, "/w/") {
-		next = "/"
-	}
+	next := nextPage(r.FormValue("next"))
 	u := s.user(r)
 	if u == nil {
 		http.Redirect(w, r, next, http.StatusSeeOther)
