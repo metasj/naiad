@@ -110,12 +110,17 @@ func validTitle(t string) bool {
 
 const pageCols = `p.id, p.name, p.rev, p.title, p.deleted`
 
-func (s *Store) find(title string) (*Page, error) {
+func (s *Store) find(title string) (*Page, error) { return findIn(s.r, title) }
+
+// findIn finds the page a title means. Reading and saving both ask here, so that they always mean the same page.
+func findIn(db interface {
+	QueryRow(string, ...any) *sql.Row
+}, title string) (*Page, error) {
 	p := &Page{}
 	t := cleanTitle(title)
-	err := s.r.QueryRow(`select `+pageCols+` from pages p where title=?`, t).Scan(&p.ID, &p.Name, &p.Rev, &p.Title, &p.Deleted)
+	err := db.QueryRow(`select `+pageCols+` from pages p where title=?`, t).Scan(&p.ID, &p.Name, &p.Rev, &p.Title, &p.Deleted)
 	if err == sql.ErrNoRows {
-		err = s.r.QueryRow(`select `+pageCols+` from pages p where name=(select id from names where name=?) order by deleted, id limit 1`, fold(t)).
+		err = db.QueryRow(`select `+pageCols+` from pages p where name=(select id from names where name=?) order by deleted, id limit 1`, fold(t)).
 			Scan(&p.ID, &p.Name, &p.Rev, &p.Title, &p.Deleted)
 	}
 	return p, err
@@ -276,6 +281,7 @@ func index(tx *sql.Tx, id int64, title, text string) error {
 
 // save stores a new revision. base is the revision the author started from
 // (0 for a new page). If the page moved on since then, the changes are merged.
+// A title that differs only in capitals from a page's is that page, as in find.
 // form is what else came with the text, for modules.
 func (s *Store) save(title, text, author, comment string, base int64, form ...url.Values) (*Page, bool, error) {
 	title = cleanTitle(title)
@@ -294,10 +300,10 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 		return nil, false, err
 	}
 	defer tx.Rollback()
-	p, merged, fresh := &Page{Title: title}, false, false
-	err = tx.QueryRow(`select `+pageCols+` from pages p where title=?`, title).Scan(&p.ID, &p.Name, &p.Rev, &p.Title, &p.Deleted)
+	merged, fresh := false, false
+	p, err := findIn(tx, title)
 	if err == sql.ErrNoRows {
-		fresh = true
+		fresh, p.Title = true, title
 		if p.Name, err = nameID(tx, fold(title)); err != nil {
 			return nil, false, err
 		}
@@ -315,7 +321,8 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 	if !fresh {
 		get := func(rev int64) (string, error) {
 			var b []byte
-			if err := tx.QueryRow(`select text from revisions where id=? and page=?`, rev, p.ID).Scan(&b); err != nil {
+			// Not a hidden version: whether a merge with it succeeds would tell what is in it.
+			if err := tx.QueryRow(`select text from revisions where id=? and page=? and (hidden=0 or id=?)`, rev, p.ID, p.Rev).Scan(&b); err != nil {
 				return "", err
 			}
 			return unpack(b)
@@ -325,11 +332,9 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 			return nil, false, err
 		}
 		if base != p.Rev && now != text {
-			old := ""
-			if base != 0 {
-				if old, err = get(base); err != nil {
-					return nil, false, ErrConflict
-				}
+			old, err := get(base)
+			if err != nil && err != sql.ErrNoRows { // without a version to start from, old is "" and nothing is joined by itself
+				return nil, false, err
 			}
 			if text, err = merge(p.Rev, old, now, text); err != nil {
 				return nil, false, err
@@ -359,7 +364,7 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 	if _, err = tx.Exec(`update pages set rev=? where id=?`, p.Rev, p.ID); err != nil {
 		return nil, false, err
 	}
-	if err = index(tx, p.ID, title, text); err != nil {
+	if err = index(tx, p.ID, p.Title, text); err != nil {
 		return nil, false, err
 	}
 	if p.Text = text; len(form) > 0 {
@@ -377,6 +382,9 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 
 // basicMerge joins two edits of old line by line. rev is the version that holds now.
 func basicMerge(rev int64, old, now, mine string) (string, error) {
+	if old == "" && now != "" {
+		return "", ErrConflict
+	}
 	m, err := diff3.Merge(strings.NewReader(mine), strings.NewReader(old), strings.NewReader(now), false, "", "")
 	if err != nil || m.Conflicts {
 		return "", ErrConflict

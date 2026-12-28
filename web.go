@@ -48,9 +48,13 @@ func (s *Server) on(title string) *Server { c := *s; c.page = title; return &c }
 
 func copyAll(w io.Writer, r io.Reader) error { _, err := io.Copy(w, r); return err }
 
-func pageURL(title string) string {
-	parts := strings.Split(strings.ReplaceAll(url.PathEscape(title), "%20", "_"), "%2F")
-	out := "/w/"
+func pageURL(title string) string { return "/w/" + strings.ReplaceAll(inPath(title), "%20", "_") }
+
+// inPath writes a title or a tag so that it can end an address, such as /list/links/ and the title.
+// Templates have it too. Without it, a ? or # in the title would cut the address short.
+func inPath(title string) string {
+	parts := strings.Split(url.PathEscape(title), "%2F")
+	out := ""
 	for i, p := range parts {
 		if i > 0 { // an empty or dotted part would be tidied away by browsers and servers
 			if q := parts[i-1]; p == "" || p == "." || p == ".." || q == "" || q == "." || q == ".." {
@@ -112,10 +116,11 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 		w.WriteString("</a>")
 		return ast.WalkContinue, nil
 	}
-	href, class := "", ""
+	href, class, part := "", "", ""
 	if target != "" {
 		href = pageURL(cleanTitle(target))
 		if t, ok := l.to[fold(target)]; ok {
+			t, part, _ = strings.Cut(t, "#")
 			href = pageURL(t)
 		}
 		if !l.exist[fold(target)] {
@@ -123,7 +128,10 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 		}
 	}
 	if len(n.Fragment) > 0 {
-		href += "#" + slug(string(n.Fragment))
+		part = string(n.Fragment)
+	}
+	if part != "" {
+		href += "#" + slug(part)
 	}
 	fmt.Fprintf(w, `<a href="%s"%s>`, template.HTMLEscapeString(href), class)
 	return ast.WalkContinue, nil
@@ -216,7 +224,7 @@ func (s *Server) renderInside(text string) (template.HTML, error) {
 func (s *Server) layOut(text string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
 	_, body := split(text)
 	names := linksOf(body)
-	exist, to, err := leads(s, names)
+	exist, to, err := leadOn(s, names)
 	if err != nil {
 		return "", err
 	}
@@ -297,11 +305,13 @@ func tries(from string, add int) int {
 	return wrong.n[from]
 }
 
-// from is the address a request comes from. Only a server in front on this machine is believed about it.
+// from is the address a request comes from. Only a server in front on this machine is believed about it,
+// and only its own word, the last one: a visitor can send this header too, even as lines of its own.
 func from(r *http.Request) string {
 	h, _, _ := net.SplitHostPort(r.RemoteAddr)
 	ip := net.ParseIP(h)
-	if f := r.Header.Get("X-Forwarded-For"); ip.IsLoopback() && f != "" {
+	if l := r.Header.Values("X-Forwarded-For"); ip.IsLoopback() && len(l) > 0 {
+		f := l[len(l)-1]
 		if p := net.ParseIP(strings.TrimSpace(f[strings.LastIndex(f, ",")+1:])); p != nil {
 			ip = p
 		}
@@ -312,11 +322,22 @@ func from(r *http.Request) string {
 	return ip.String()
 }
 
-func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	next := r.FormValue("next")
-	if !strings.HasPrefix(next, "/w/") {
-		next = "/"
+// nextPage gives the address to go to after signing in: a page of this wiki, or else the front page.
+// The address is written anew, because http.Redirect shortens /w/../\x to /\x, which browsers read as another site.
+func nextPage(next string) string {
+	u, err := url.Parse(next)
+	if err != nil || !strings.HasPrefix(next, "/w/") {
+		return "/"
 	}
+	to := pageURL(strings.TrimPrefix(u.Path, "/w/"))
+	if u.RawQuery != "" {
+		to += "?" + u.RawQuery
+	}
+	return to
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	next := nextPage(r.FormValue("next"))
 	bad := ""
 	if r.Method == "POST" {
 		// Counted before the check, so that many at once do not get past it.
@@ -350,13 +371,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 // ---- Pages
 
 var funcs = template.FuncMap{
-	"url": pageURL, "esc": url.QueryEscape,
+	"url": pageURL, "inpath": inPath, "esc": url.QueryEscape,
 	"date": func(t int64) string { return time.Unix(t, 0).UTC().Format("2006-01-02 15:04") },
 }
 
 func (s *Server) html(w http.ResponseWriter, r *http.Request, name, title string, data map[string]any) {
 	u := s.user(r)
-	data["Wiki"], data["Title"], data["User"], data["Path"] = s.name, title, u, r.URL.Path
+	data["Wiki"], data["Title"], data["User"], data["Path"] = s.name, title, u, r.URL.EscapedPath()
 	for _, m := range modules {
 		if m.Data != nil {
 			if err := m.Data(s, r, u, name, data); err != nil {
@@ -506,7 +527,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, p.Text)
 	case q.Has("edit"):
 		if u == nil {
-			http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.Path+"?edit"), http.StatusSeeOther)
+			http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.EscapedPath()+"?edit"), http.StatusSeeOther)
 			return
 		}
 		if missing {
@@ -537,24 +558,22 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		s.html(w, r, "history", p.Title, map[string]any{"P": p, "Rows": l})
 	default:
 		if strings.Contains(p.Text, "redirect") && !q.Has("redirect") && rev == p.Rev {
-			for _, t := range tagsOf(p.Text) {
-				if t == "redirect" {
-					_, b := split(p.Text)
-					if m := redirectRe.FindStringSubmatch(b); m != nil && fold(m[1]) != fold(p.Title) {
-						to := pageURL(cleanTitle(m[1])) + "?redirect"
-						if _, l, _ := leads(s.on(p.Title), []string{fold(m[1])}); l[fold(m[1])] != "" {
-							to = pageURL(l[fold(m[1])]) + "?redirect"
-						}
-						if q.Has("brief") {
-							to += "&brief"
-						}
-						if m[2] != "" {
-							to += "#" + slug(m[2])
-						}
-						http.Redirect(w, r, to, http.StatusFound)
-						return
+			if t, part := redirectOf(p.Text); t != "" && fold(t) != fold(p.Title) {
+				if _, l, _ := leadOn(s.on(p.Title), []string{fold(t)}); l[fold(t)] != "" {
+					var deeper string
+					if t, deeper, _ = strings.Cut(l[fold(t)], "#"); part == "" {
+						part = deeper
 					}
 				}
+				to := pageURL(t) + "?redirect"
+				if q.Has("brief") {
+					to += "&brief"
+				}
+				if part != "" {
+					to += "#" + slug(part)
+				}
+				http.Redirect(w, r, to, http.StatusFound)
+				return
 			}
 		}
 		if q.Has("brief") && missing {
@@ -575,7 +594,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		body, err := s.on(p.Title).render(p.Text)
+		body, err := s.on(p.Title).render(laidOut(s, p))
 		if err != nil {
 			fail(w, err)
 			return
@@ -601,6 +620,19 @@ func basicPick(s *Server, p *Page, q url.Values) (rev int64, err error) {
 }
 
 var redirectRe = regexp.MustCompile(`\[\[([^\]|#\n]+)#?([^\]|\n]*)`)
+
+// redirectOf gives the title, and the section if any, that a page tagged "redirect" leads to.
+func redirectOf(text string) (title, section string) {
+	for _, t := range tagsOf(text) {
+		if t == "redirect" {
+			_, b := split(text)
+			if m := redirectRe.FindStringSubmatch(b); m != nil {
+				return cleanTitle(m[1]), cleanTitle(m[2])
+			}
+		}
+	}
+	return
+}
 
 // linked lists pages that link to p, in order of page number, a screen at a time.
 func (s *Server) linked(p *Page, title string, after int64, limit int) (out []string, last int64, err error) {
@@ -664,11 +696,11 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 type Change struct {
 	Title, Author, Comment string
 	Kind, Place            string // "comment", and where it is on the page: "#note-7"
-	Time                   int64
+	Time, Rev              int64  // Rev is the version an edit made
 }
 
 func (s *Server) recent(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.r.Query(`select p.title, r.author, r.comment, r.time from revisions r join pages p on p.id=r.page where p.deleted=0 and r.hidden=0 and r.author<>'import' order by r.id desc limit 100`)
+	rows, err := s.r.Query(`select p.title, r.author, r.comment, r.time, r.id from revisions r join pages p on p.id=r.page where p.deleted=0 and r.hidden=0 and r.author<>'import' order by r.id desc limit 100`)
 	if err != nil {
 		fail(w, err)
 		return
@@ -676,7 +708,7 @@ func (s *Server) recent(w http.ResponseWriter, r *http.Request) {
 	var l []Change
 	for rows.Next() {
 		var x Change
-		rows.Scan(&x.Title, &x.Author, &x.Comment, &x.Time)
+		rows.Scan(&x.Title, &x.Author, &x.Comment, &x.Time, &x.Rev)
 		l = append(l, x)
 	}
 	rows.Close()
@@ -932,6 +964,7 @@ func (s *Server) handler() http.Handler {
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
+		pace(w, r)
 		cross.Handler(guarded).ServeHTTP(w, r)
 	})
 }
