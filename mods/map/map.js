@@ -70,9 +70,10 @@ function controls() {
 }
 
 // Each kind of article has three: where it starts, the rest of it, and one that is a single cell. The kinds are
-// a definition, a short article, and then lengths from 1,000 to 200,000 words in equal steps of their logarithm.
+// a definition, a short article, and then lengths from 1,000 to 250,000 words in equal steps of their logarithm.
 // Colors come from the style sheet, so that they follow the reader's light or dark setting.
-const steps = 64, longest = 200, red = Math.log(120) / Math.log(longest) // red stands at 120,000 words
+const steps = 64, longest = 250
+const stops = [1, 5, 25, 120, longest] // thousands of words at the colors --r0 to --r4: yellow-gray, yellow, orange, red, and red with some purple
 function colors() {
   const probe = el("i"), c = document.createElement("canvas").getContext("2d", {willReadFrequently: true})
   fig.append(probe)
@@ -85,7 +86,8 @@ function colors() {
   } else {
     for (const v of ["--kf", "--ka"]) { const c = rgb(`var(${v})`); out.push([c, c, c]) }
     for (let i = 0; i <= steps; i++) {
-      const t = i / steps, base = t < red ? `color-mix(in oklab,var(--r1) ${t / red * 100}%,var(--r0))` : `color-mix(in oklab,var(--r2) ${(t - red) / (1 - red) * 100}%,var(--r1))`
+      const at = longest ** (i / steps), k = Math.max(1, stops.findIndex(x => x >= at * .999)), part = Math.log(at / stops[k - 1]) / Math.log(stops[k] / stops[k - 1])
+      const base = `color-mix(in oklab,var(--r${k}) ${part * 100}%,var(--r${k - 1}))`
       const c = rgb(base)
       out.push([rgb(`oklch(from ${base} calc(l + .14) c h)`), c, c]) // the start is brighter by the same amount at every length
     }
