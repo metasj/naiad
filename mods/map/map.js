@@ -7,7 +7,7 @@ const intro = document.querySelector("article > p")
 if (intro && !fig.dataset.src) intro.after(fig) // above the rules, below the first paragraph
 
 const tabs = el("div", "row"), plot = el("div", "plot"), legend = el("div", "row"), more = el("div")
-const map = el("canvas"), over = el("canvas"), tip = el("a", "tip")
+const map = el("canvas"), over = el("canvas"), tip = el("a", "tip"), half = el("i", "half") // half holds a color of the style sheet
 const go = el("a") // around the picture, and always leading to the article under the pointer, so that every kind of click works
 go.append(map)
 go.tabIndex = 0
@@ -15,7 +15,7 @@ if (fig.dataset.src) go.target = tip.target = "_blank"
 tip.hidden = true
 tip.setAttribute("aria-live", "polite")
 const wait = el("p", "dim", "Drawing the map …")
-fig.append(tabs, wait, plot, legend, more)
+fig.append(tabs, wait, plot, legend, more, half)
 
 const kept = {}
 let V, titles = [], zoom = -1, at = -1, plan, asked = 0
@@ -216,6 +216,8 @@ function arrange(taller = 1) {
   return arrange(taller * 1.15) // so many articles or groups need a taller picture
 }
 
+const blues = cells => Math.min(2, Math.ceil(cells / 12)) // of a treatise with so many cells, at its start
+
 function draw() {
   look()
   plan = arrange()
@@ -241,7 +243,7 @@ function draw() {
       const n = b[k + 1] - b[k], t = V.starts.get(s + k)
       let c = flat ? shade[V.tones[g][at]][1] : shade[V.look[s + k]][at !== b[k] ? 1 : n > 1 ? 0 : 2]
       // One cell in a color of its own, and in a long treatise two, so that it is seen beside so much of another color.
-      if (t && at === b[k]) blue = at + Math.min(2, Math.ceil((b[k + t.n] - at) / 12))
+      if (t && at === b[k]) blue = at + blues(b[k + t.n] - at)
       if (at < blue) c = sky
       const x = X + i % wide * p, y = Y + Math.floor(i / wide) * p
       for (let r = 0; r < line; r++) px.fill(c, (y + r) * map.width + x, (y + r) * map.width + x + p)
@@ -336,24 +338,31 @@ function hit(e) {
   return -1
 }
 
-// mark darkens n articles from article i, and says where the first of them is.
+// mark highlights n articles from article i, and says where the first of them is. The treatise around a single one
+// gets half the blue of its start, which stays as it is.
 function mark(i, n = 1) {
   const ctx = over.getContext("2d"), dpr = devicePixelRatio || 1, p = plan.p
   ctx.clearRect(0, 0, over.width, over.height)
   if (i < 0) return
-  ctx.fillStyle = getComputedStyle(fig).color
-  let where
-  for (const col of plan.cols) {
-    const s = plan.starts[col.g], b = plan.begin[col.g]
-    if (i < s || i >= s + b.length - 1) continue
-    const from = Math.max(b[i - s], col.from), to = Math.min(b[Math.min(i - s + n, b.length - 1)], col.from + col.n)
-    for (let k = from; k < to; k++) {
-      const a = k - col.from, x = Math.round(col.x * dpr) + a % plan.wide * p, y = Math.round(col.y * dpr) + Math.floor(a / plan.wide) * p
-      where ||= [x / dpr, y / dpr]
-      ctx.fillRect(x, y, p, plan.line)
+  const fill = (color, i, n, start) => {
+    ctx.fillStyle = color
+    let where
+    for (const col of plan.cols) {
+      const s = plan.starts[col.g], b = plan.begin[col.g]
+      if (i < s || i >= s + b.length - 1) continue
+      const first = b[i - s], end = b[Math.min(i - s + n, b.length - 1)]
+      const from = Math.max(first + (start ? blues(end - first) : 0), col.from), to = Math.min(end, col.from + col.n)
+      for (let k = from; k < to; k++) {
+        const a = k - col.from, x = Math.round(col.x * dpr) + a % plan.wide * p, y = Math.round(col.y * dpr) + Math.floor(a / plan.wide) * p
+        where ||= [x / dpr, y / dpr]
+        ctx.fillRect(x, y, p, plan.line)
+      }
     }
+    return where
   }
-  return where
+  const t = n === 1 && !many() && V.parts.find(t => i >= t.from && i < t.from + t.n)
+  if (t) fill(getComputedStyle(half).color, t.from, t.n, true)
+  return fill(getComputedStyle(fig).color, i, n)
 }
 
 function pick(i, spot, touch) {
