@@ -93,14 +93,15 @@ type Ref struct {
 type Leaf struct{ Label, To string }
 
 var (
-	parentRe  = regexp.MustCompile(`^(\[\[[^\]\n]+\]\])\. `)
-	workRe    = regexp.MustCompile(`^\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\], `)
-	leafRe    = regexp.MustCompile(`\[\[([^\]|\n]+)\|([^\]\n]+)\]\]|\[([^\]\[\n]+)\]\(([^)\s]+)\)`)
-	volumeRe  = regexp.MustCompile(`\[\[[^\]|\n]* - Volume ([IVXLC]+|\d+)\b`)
-	copiedRe  = regexp.MustCompile(`^(?:Transcribed (?:by machine )?from the .*? \(\d{4}\)[^.]*\.) ?`)
-	yearRe    = regexp.MustCompile(`\b1[5-9]\d\d\b`)
-	spanRe    = regexp.MustCompile(`(?:^|, )(1[5-9]\d\d)(?: to (1[5-9]\d\d))?$`)
-	bracketRe = regexp.MustCompile(`\([^()]*\)`)
+	parentRe   = regexp.MustCompile(`^(\[\[[^\]\n]+\]\])\. `)
+	workRe     = regexp.MustCompile(`^\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\], `)
+	leafRe     = regexp.MustCompile(`\[\[([^\]|\n]+)\|([^\]\n]+)\]\]|\[([^\]\[\n]+)\]\(([^)\s]+)\)`)
+	volumeRe   = regexp.MustCompile(`\[\[[^\]|\n]* - Volume ([IVXLC]+|\d+)\b`)
+	volumePage = regexp.MustCompile(`^(?:vol\. \S+, )?pp?\. \w+`)
+	copiedRe   = regexp.MustCompile(`^(?:Transcribed (?:by machine )?from the .*? \(\d{4}\)[^.]*\.) ?`)
+	yearRe     = regexp.MustCompile(`\b1[5-9]\d\d\b`)
+	spanRe     = regexp.MustCompile(`(?:^|, )(1[5-9]\d\d)(?: to (1[5-9]\d\d))?$`)
+	bracketRe  = regexp.MustCompile(`\([^()]*\)`)
 )
 
 // parseHead takes the lines about the source from the beginning of a text. body is the text without its
@@ -149,7 +150,7 @@ func parseRef(p string) (r Ref, ok bool) {
 	r.Work = m[1]
 	l := refSentences(p[len(m[0]):])
 	r.Place, r.Rest = strings.Replace(l[0], " page ", " p. ", -1), l[1:]
-	if len(r.Rest) == 0 || !leafRe.MatchString(r.Place) {
+	if len(r.Rest) == 0 || !leafRe.MatchString(r.Place) && !volumePage.MatchString(r.Place) {
 		return Ref{}, false
 	}
 	return r, true
@@ -209,6 +210,9 @@ func (h Head) Year() string {
 
 func (r Ref) Year() string {
 	for _, t := range r.Rest {
+		if from, ok := strings.CutPrefix(t, "Published "); ok && strings.Contains(from, " to ") {
+			t = from
+		}
 		if m := spanRe.FindStringSubmatch(t); m != nil && !strings.HasPrefix(t, "Published") {
 			if m[2] != "" && m[2] != m[1] {
 				return m[1] + "-" + m[2]
@@ -397,7 +401,7 @@ func (h Head) remarks(x *Source) string {
 		}
 	}
 	for _, t := range h.Rest {
-		if strings.HasPrefix(t, "Published ") {
+		if strings.HasPrefix(t, "Published ") || t == "Published" {
 			continue
 		}
 		for _, c := range x.Says {
@@ -417,14 +421,14 @@ func (h Head) remarks(x *Source) string {
 
 // shortHead gives the text of a page without the lines that stand above the title or below the text now.
 func shortHead(s *Server, p *Page) string {
-	if !strings.Contains(p.Text, "]], ") {
+	if !strings.Contains(p.Text, "]], ") && !strings.Contains(p.Text, "[@") {
 		return p.Text
 	}
 	all, err := s.sources()
 	if err != nil || len(all) == 0 {
 		return p.Text
 	}
-	h, body, ok := parseHead(p.Text)
+	h, body, ok := parseHead(longNotes(s.Store, p.Text))
 	if ok {
 		if x, _ := sourceOf(all, h.Work); x == nil {
 			return p.Text
@@ -469,7 +473,8 @@ func sourceData(s *Server, _ *http.Request, _ *User, page string, d map[string]a
 	if p == nil || page != "view" || d["Missing"] == true {
 		return nil
 	}
-	h, _, ok := parseHead(p.Text)
+	long := longNotes(s.Store, p.Text)
+	h, _, ok := parseHead(long)
 	if !ok {
 		return nil
 	}
@@ -498,7 +503,11 @@ func sourceData(s *Server, _ *http.Request, _ *User, page string, d map[string]a
 	// Comments and corrections find their words by counting them in the stored text, so the page keeps
 	// the lines that are not shown, out of sight.
 	if body, ok := d["Body"].(template.HTML); ok {
-		gone, err := on.render(strings.Join(append(slices.Clone(h.Notes), h.Line), "\n\n"))
+		line := h.Line
+		if long != p.Text && !strings.Contains(p.Text, line) { // a citation, of which these words are in the stored text
+			line = strings.Join(append(slices.Clone(h.Parents), h.Rest[1:]...), ". ")
+		}
+		gone, err := on.render(strings.Join(append(slices.Clone(h.Notes), line), "\n\n"))
 		if err != nil {
 			return err
 		}

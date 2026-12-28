@@ -125,18 +125,19 @@ const noGroup = "-" // pages outside the subwikis and collections
 
 // Things a module can do in place of the basic version.
 var (
-	embedImage  = basicImage                          // writes ![[file.jpg|label]]
-	sendImage   = basicFile                           // answers /f/NAME
-	plainBoxes  = basicBoxes                          // writes out :::infobox blocks as lines
-	merge       = basicMerge                          // joins two edits of the same version
-	pick        = basicPick                           // finds the version that ?rev= asks for
-	newest      = "r.id desc"                         // puts the versions r of a page in order, the current one first
-	signed      = basicSigned                         // says who wrote a version
-	dated       = basicDated                          // gives the date of a text published long ago; "" for an ordinary one
-	leads       = basicLeads                          // says which names that s.page links to exist, and which of them lead to another title than they say
-	laidOut     = basicLaidOut                        // gives the text that a view of p lays out
-	mayAdd      = func(p *Page) bool { return false } // whether admins may add p by hand where pages come in bulk
-	notArticles = "0"                                 // the pages that no topical tag is missing from, in SQL
+	embedImage  = basicImage                                         // writes ![[file.jpg|label]]
+	sendImage   = basicFile                                          // answers /f/NAME
+	plainBoxes  = basicBoxes                                         // writes out :::infobox blocks as lines
+	merge       = basicMerge                                         // joins two edits of the same version
+	pick        = basicPick                                          // finds the version that ?rev= asks for
+	newest      = "r.id desc"                                        // puts the versions r of a page in order, the current one first
+	signed      = basicSigned                                        // says who wrote a version
+	dated       = basicDated                                         // gives the date of a text published long ago; "" for an ordinary one
+	leads       = basicLeads                                         // says which names that s.page links to exist, and which of them lead to another title than they say
+	longNotes   = func(_ *Store, text string) string { return text } // writes citations above an article as longer notes
+	laidOut     = basicLaidOut                                       // gives the text that a view of p lays out
+	mayAdd      = func(p *Page) bool { return false }                // whether admins may add p by hand where pages come in bulk
+	notArticles = "0"                                                // the pages that no topical tag is missing from, in SQL
 )
 
 func basicLaidOut(s *Server, p *Page) string { return p.Text }

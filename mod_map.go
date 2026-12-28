@@ -121,7 +121,8 @@ type placed struct {
 var (
 	mapVolume  = regexp.MustCompile(`(?i)\bvol(?:ume|\.)?\s+([IVXLC]+|\d+)\b`)
 	mapLeaf    = regexp.MustCompile(`\b(?:pp?\.|pages?)\s+(?:\[(?:\[[^\]|]*\|)?(?:scan )?)?(\d+)`)
-	mapParent  = regexp.MustCompile(`^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]\. \[\[`)
+	mapParent  = regexp.MustCompile(`^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]\. \[[\[@]`)
+	mapCite    = regexp.MustCompile(`^(?:\[\[[^\]]+\]\]\. )*\[@[^\s,\]]+,? (?:(\d+):|\pL[^:\],]*:)?(\d+)[^\]]*\]`) // [@eb3, 4:861]
 	mapSubject = regexp.MustCompile(` \([^()]*, ([^()]+)\)$`)
 )
 
@@ -131,7 +132,9 @@ func (p *placed) place(text string) {
 	_, body := split(text)
 	for _, l := range strings.SplitN(body, "\n", 24) {
 		leaf, vol := mapLeaf.FindStringSubmatch(l), mapVolume.FindStringSubmatch(l)
-		if !strings.HasPrefix(l, "[[") || leaf == nil && vol == nil {
+		if m := mapCite.FindStringSubmatch(l); m != nil {
+			leaf, vol = []string{"", m[2]}, []string{"", m[1]}
+		} else if !strings.HasPrefix(l, "[[") || leaf == nil && vol == nil {
 			continue
 		}
 		p.found = true
@@ -881,7 +884,7 @@ func afterPlace(text string) (body, leaf string) {
 	_, body = split(text)
 	lines := strings.Split(body, "\n")
 	for i, l := range lines[:min(24, len(lines))] {
-		if !strings.HasPrefix(l, "[[") || mapLeaf.FindString(l) == "" && mapVolume.FindString(l) == "" {
+		if !mapCite.MatchString(l) && (!strings.HasPrefix(l, "[[") || mapLeaf.FindString(l) == "" && mapVolume.FindString(l) == "") {
 			continue
 		}
 		if m := leafLink.FindStringSubmatch(l); m != nil {

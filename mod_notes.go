@@ -195,7 +195,7 @@ func (s *Store) note(id int64) (*Note, error) {
 
 // ---- Finding words of the shown page in its Markdown
 
-var hiddenMarkup = regexp.MustCompile("^(?:\\[\\^[^\\]\\s]+\\]|!\\[\\[[^\\]\n]*\\]\\]|\\[\\[[^\\]|\n]*\\||\\[\\[|\\]\\]|\\]\\([^)\\s]*\\)|\\[|\\*+|`+|~~)")
+var hiddenMarkup = regexp.MustCompile("^(?:\\[@[\\pL\\pN_][^\\]\\[\n]*\\]|\\[\\^[^\\]\\s]+\\]|!\\[\\[[^\\]\n]*\\]\\]|\\[\\[[^\\]|\n]*\\||\\[\\[|\\]\\]|\\]\\([^)\\s]*\\)|\\[|\\*+|`+|~~)")
 var lineMarkup = regexp.MustCompile(`^[ \t]*(?:\[\^[^\]\s]+\]:[ \t]*|#{1,6} +|(?:> ?)+|[-*+] +|\d+[.)] +|\|[ :|-]*\|[ \t]*(?:\n|$)|\|)`)
 
 // shown gives the words of a text without its markup, and where each byte came from.

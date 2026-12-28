@@ -42,7 +42,7 @@ func withoutNotes(body string) string {
 				_, p, _ = strings.Cut(p, "\n")
 				p = strings.TrimSpace(p)
 			}
-			if p == "" || strings.HasPrefix(p, "*") && strings.HasSuffix(p, "*") && !strings.HasPrefix(p, "**") || strings.HasPrefix(p, "[[") && strings.Contains(p, ". Published ") {
+			if p == "" || strings.HasPrefix(p, "*") && strings.HasSuffix(p, "*") && !strings.HasPrefix(p, "**") || strings.HasPrefix(p, "[[") && strings.Contains(p, ". Published ") || citeLine.MatchString(p) {
 				continue
 			}
 		}

@@ -525,6 +525,7 @@ func (s *Store) shortTexts(ids []int64, edition string) (map[int64]*shortText, e
 		if err != nil {
 			return nil, err
 		}
+		t = longNotes(s, t)
 		x.body, x.leaf = afterPlace(t)
 		if h, body, ok := parseHead(t); ok {
 			x.head, x.body = h, strings.TrimSpace(body)

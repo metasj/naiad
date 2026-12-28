@@ -239,7 +239,7 @@ func basicBoxes(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-var boxMark = regexp.MustCompile(`^:::\s*[a-z]`)
+var boxMark = regexp.MustCompile(`^:::[ \t]*[a-z][\w-]*$`) // one word: ":::yes, I agree" is a reply in a MediaWiki talk page
 
 // render turns Markdown into HTML. More options can be given, made from the text and what goldmark gets to read.
 func (s *Server) render(text string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
@@ -479,7 +479,8 @@ func snippet(text, q string) string {
 
 var (
 	sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
-	boxBlock   = regexp.MustCompile(`(?ms)^:::\w.*?^:::[ \t]*$`)
+	citeLine   = regexp.MustCompile(`^\[@[^\]\n]+\](?: |$)`) // such as "[@eb3, 4:308]" above a text
+	boxBlock   = regexp.MustCompile(`(?ms)^:::[ \t]*[a-z][\w-]*[ \t]*$.*?^:::[ \t]*$`)
 )
 
 // brief gives the first line of a page's own text, passing over notes in italics, pictures, tables and boxes, and its source:
@@ -497,6 +498,10 @@ func brief(text string) (first, source string) {
 		note := strings.HasPrefix(p, "*") && !strings.HasPrefix(p, "**") && !strings.HasPrefix(p, "* ") && strings.HasSuffix(p, "*")
 		switch t := snippet(p, ""); {
 		case t == "" || note || strings.HasPrefix(p, "![") || strings.HasPrefix(p, "|"):
+		case citeLine.MatchString(p):
+			if source == "" {
+				source = p
+			}
 		case strings.HasPrefix(p, "[[") && (strings.Contains(p, "Published ") || strings.Contains(p, "vol. ")):
 			if source == "" {
 				source = t
