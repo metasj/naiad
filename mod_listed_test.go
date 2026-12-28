@@ -77,7 +77,7 @@ func TestListed(t *testing.T) {
 		t.Error("a list without a page")
 	}
 	st.save("Eleventh", "---\nkind: published\n---\n# Eleventh\n\nThe 11th edition.\n", "mod", "", 0)
-	source := "---\narticle: " + far.URL + "/wiki/1911/{}\ntext: " + far.URL + "/api?t={}\n---\n# Eleventh\n\nEncyclopædia, 1911.\n"
+	source := "---\nwork: \"Eleventh\"\nlabel: 11th Ed.\narticle: " + far.URL + "/wiki/1911/{}\ntext: " + far.URL + "/api?t={}\n---\n# Eleventh\n\nEncyclopædia, 1911.\n"
 	if _, _, err := st.save("d/source/eb11", source, "ann", "", 0); err == nil && hasModule("sources") {
 		t.Error("anyone can say where texts are fetched")
 	}
@@ -123,6 +123,9 @@ func TestListed(t *testing.T) {
 	see("", "/w/Eleventh/Barley?raw", "# Barley\n\n[@eb11, 3:405]\n\nBARLEY, a grain.\n\n## Use\nBeer.\n")
 	see("", "/w/Eleventh/Barley", "Editors can clean it up here", far.URL+"/wiki/1911/Barley")
 	see("", "/w/Eleventh/Contents", "1 pages · 3 titles")
+	if _, b := ask("", "GET", "/w/Eleventh/Barley", ""); hasModule("sources") && (!strings.Contains(b, "11th Ed.</a>, vol. 3, p. 405.") || strings.Contains(b, "doc-endnotes")) {
+		t.Error("no line above the title", b)
+	}
 	// Annotated: the text may not be copied.
 	st.save("Yearbook", "# Yearbook\n", "mod", "", 0)
 	st.save("d/source/yb", strings.Replace(source, "---\n", "---\ncopy: no\n", 1), "mod", "", 0)

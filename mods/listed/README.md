@@ -12,11 +12,14 @@ A title is in one of four states:
 **The source** is described on its page `d/source/eb11`, as the module `cites` has it. These lines at its top say where the texts are, and only moderators can change them:
 
     ---
+    work: "X"
+    label: 11th Ed.
     article: https://en.wikisource.org/wiki/1911_Encyclopædia_Britannica/{}
     text: https://en.wikisource.org/w/api.php?action=query&prop=extracts&explaintext=1&format=json&titles=1911_Encyclopædia_Britannica/{}
     copy: no
     ---
 
+- `work` names the page X that has the list, and `label` is how the line above its articles calls the work (module `sources`).
 - `article` is the address for readers, with `{}` for the end that differs.
 - `text` is where a program gets the text: plain text, Markdown, or JSON with a field `text`, `extract` or `content`. Without it, editors copy the text by hand. A web page is refused.
 - `copy: no` goes in only where it holds.

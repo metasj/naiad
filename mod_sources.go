@@ -244,6 +244,7 @@ func editionText(title, text string) bool {
 }
 
 var archiveRe = regexp.MustCompile(`(?m)^(?:article|text|copy):`) // where the module listed fetches texts
+var workOf = regexp.MustCompile(`(?m)^work:[ \t]*"?([^"/\n]+?)"?[ \t]*$`)
 var editionRe = regexp.MustCompile(`(?m)^(?:label:[ \t]*\S|hide:[ \t]*$)`)
 var sourceField = regexp.MustCompile(`(?m)^(of|in|short|label):[ \t]*(.+?)[ \t]*$`)
 var saysRe = regexp.MustCompile(`(?m)^(?:says|hide):[ \t]*\n((?:[ \t]*- .*(?:\n|$))+)`)
@@ -252,6 +253,12 @@ func readSource(title, text string) (x Source) {
 	head, _ := split(text)
 	x.Title = title
 	x.In, x.Of, _ = strings.Cut(title, "/")
+	if strings.HasPrefix(fold(title), "d/source/") { // the page of a citation speaks for the work that it names
+		x.In, x.Of = "", ""
+		if m := workOf.FindStringSubmatch(head); m != nil {
+			x.In, x.Of = m[1], m[1]
+		}
+	}
 	for _, m := range sourceField.FindAllStringSubmatch(head+"\n", -1) {
 		v := strings.Trim(m[2], `"`)
 		switch m[1] {
