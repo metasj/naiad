@@ -473,7 +473,7 @@ func subwikiData(s *Server, _ *http.Request, u *User, page string, d map[string]
 	} else if name, ok := charterOf(p.Title); ok {
 		d["Charter"] = name
 	}
-	if page == "view" {
+	if page == "view" && fold(p.Title) != "index" { // the front page is not about a subject
 		t, err := s.topics([]string{fold(bare)})
 		if err != nil {
 			return err
