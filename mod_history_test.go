@@ -4,12 +4,17 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestDatedHistory(t *testing.T) {
@@ -116,7 +121,7 @@ func TestDatedHistory(t *testing.T) {
 	if c, _ := get("/w/Kinross?at=1600"); c != 404 {
 		t.Error("1600 should have nothing", c)
 	}
-	if g := string(diffHTML("a b <c>\n", "a x <c>\n")); !strings.Contains(g, "<del>b</del><ins>x</ins>") || strings.Contains(g, "<c>") {
+	if g := string(diffHTML("a b <c>\n", "a x <c>\n", false)); !strings.Contains(g, "<del>b</del><ins>x</ins>") || strings.Contains(g, "<c>") {
 		t.Error(g)
 	}
 
@@ -133,7 +138,7 @@ func TestDatedHistory(t *testing.T) {
 		"/w/Usury?at=1790":                           "Combined text. It was put together on",
 		"/w/Usury?rev=raaaaaaaaaa":                   "gain",
 		"/w/Usury?history":                           `Combines <a href="/v/raaaaaaaaaa">raaaaaaaaaa</a> &lt;b&gt;`,
-		"/w/Usury?diff=raaaaaaaaaa&with=rcccccccccc": "the combined text, 1784",
+		"/w/Usury?diff=raaaaaaaaaa&with=rcccccccccc": "the combined text of 1784",
 	} {
 		if c, b := get(url); c != 200 || !strings.Contains(b, want) {
 			t.Errorf("%s: %d %s", url, c, b)
@@ -250,10 +255,154 @@ func TestCorrections(t *testing.T) {
 		t.Error(clashes)
 	}
 	clear(clashes)
-	load(1, line("r0000000007", "1771-08-31T00:00:04", "EB1", "", "war, by machine, later"))
-	load(0, first) // the text itself is there already
-	load(1, `{"title":"War","to":"1771-08-31","source":"EB1","text":"no time\n"}`)
-	shows("at=1771", "no time")
+	load(0, line("r0000000007", "1771-08-31T00:00:04", "EB1", "", "war, by machine, later")) // a later second doesn't help
+	clear(clashes)
+	load(1, line("r0000000007", "1771-08-31T00:00:04", "EB1", `"after":"`+l[4].Key+`",`, "war, by machine, later")) // made from bob's
+	load(0, first)                                                                                                  // the text itself is there already
+	load(0, `{"title":"War","to":"1771-08-31","source":"EB1","text":"no time\n"}`)
+	clear(clashes)
+	shows("at=1771", "war, by machine, later")
+}
+
+// A correction made on the wiki stays in every newer text of a file, unless both changed the same words.
+func TestKeptCorrections(t *testing.T) {
+	const was = "One ])*ari passu* with tbis.\n\n## Next\n\nThe fecond part.\n"
+	fixed := strings.Replace(was, "])*ari", "*pari", 1)
+	clean := strings.Replace(strings.Replace(was, "tbis", "this", 1), "fecond", "second", 1)
+	both := strings.Replace(clean, "])*ari", "*pari", 1)
+	put := func(to, text string) string {
+		b, _ := json.Marshal(Dated{Title: "Mind", From: "1886-01-01", To: to, Source: "EB9", Text: text, Comment: "Clean-up."})
+		return string(b)
+	}
+	for name, x := range map[string]struct {
+		file  []string
+		added int
+		want  string
+	}{
+		"no time":        {[]string{put("1886-12-31", clean)}, 1, both},
+		"same second":    {[]string{put("1886-12-31T00:00:01", clean)}, 1, both},
+		"later second":   {[]string{put("1886-12-31T00:00:02", clean)}, 1, both},
+		"two steps":      {[]string{put("1886-12-31T00:00:01", strings.Replace(was, "tbis", "this", 1)), put("1886-12-31T00:00:02", clean)}, 2, both},
+		"has it already": {[]string{put("1886-12-31T00:00:01", both)}, 1, both},
+		"the old text":   {[]string{put("1886-12-31", was)}, 0, fixed},
+		"same words":     {[]string{put("1886-12-31T00:00:02", strings.Replace(clean, "])*ari", "[*ari", 1))}, 0, fixed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clear(clashes)
+			clear(kept)
+			defer clear(clashes)
+			defer clear(kept)
+			s, do := setup(t)
+			bob := account(t, s, "bob", false)
+			load := func() int {
+				n, _, _, err := s.importHistory(strings.NewReader(strings.Join(x.file, "\n")))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			s.importHistory(strings.NewReader(put("1886-12-31", was)))
+			if w, b := do("PUT", "/w/Mind?fix=1", bob, fixed, "If-Match", revOf(s, "Mind")); w.StatusCode >= 300 {
+				t.Fatal(w.Status, b)
+			}
+			if n := load(); n != x.added {
+				t.Error(n, "added, want", x.added)
+			}
+			if _, b := do("GET", "/w/Mind?raw", "", ""); b != x.want {
+				t.Errorf("shows %q", b)
+			}
+			if (len(clashes) == 1) != (name == "same words") {
+				t.Error("clashes", clashes)
+			}
+			clear(clashes)
+			if n := load(); n != 0 {
+				t.Error("the same file again added", n)
+			}
+			clear(clashes)
+			// another correction by hand, and the file's maker goes on without knowing of either
+			p, _ := s.load("Mind")
+			do("PUT", "/w/Mind?fix=1", bob, strings.Replace(p.Text, "One", "First", 1), "If-Match", revOf(s, "Mind"))
+			x.file = []string{put("1886-12-31", strings.Replace(clean, "part.", "part, whole.", 1))}
+			if n := load(); n != 1 {
+				t.Error("second clean-up:", n)
+			}
+			if _, b := do("GET", "/w/Mind?raw", "", ""); b != strings.Replace(strings.Replace(both, "One", "First", 1), "part.", "part, whole.", 1) {
+				t.Errorf("then shows %q", b)
+			}
+		})
+	}
+}
+
+func revOf(s *Server, title string) string {
+	p, _ := s.load(title)
+	return strconv.FormatInt(p.Rev, 10)
+}
+
+func TestDiffPage(t *testing.T) {
+	s, do := setup(t)
+	bob := account(t, s, "bob", false)
+	long := strings.Repeat("Many words stand here. ", 100)
+	was := "---\ntags: [x]\n---\n# Mind\n\nFirst.\n\n## Senses\n\n" + long + "Here ])*ari passu* it is. " + long + "\n\n## Later\n\nLast words.\n"
+	b, _ := json.Marshal(Dated{Title: "Mind", From: "1886-01-01", To: "1886-12-31", Source: "Ninth edition", Text: was})
+	s.importHistory(strings.NewReader(string(b)))
+	do("PUT", "/w/Mind?fix=1&comment=Typo", bob, strings.Replace(was, "])*ari", "*pari", 1), "If-Match", revOf(s, "Mind"))
+	do("PUT", "/w/Plain", bob, "A page.\n")
+	has := func(b string, want bool, l ...string) {
+		t.Helper()
+		for _, x := range l {
+			if strings.Contains(b, x) != want {
+				t.Errorf("%q: want %v in %s", x, want, b)
+			}
+		}
+	}
+	_, r := do("GET", "/recent", "", "")
+	has(r, true, "Ninth edition, 1886</a>", ">changes</a>", "new page")
+	m := regexp.MustCompile(`href="(/w/Mind\?diff=[^"]+)"`).FindStringSubmatch(r)
+	if m == nil {
+		t.Fatal(r)
+	}
+	at := html.UnescapeString(m[1])
+	_, d := do("GET", at, "", "")
+	has(d, true, "<b>bob</b>", " UTC", "In Ninth edition, 1886", "<del>])*ari</del><ins>*pari</ins>", "Under “Senses”")
+	has(d, false, "First.", "Last words", "Older", "Tags and details")
+	if n := strings.Count(d, "Many words"); n < 10 || n > 30 {
+		t.Error(n, "sentences around the change")
+	}
+	_, d = do("GET", at+"&whole", "", "")
+	has(d, true, "First.", "Last words", "Only the changes")
+
+	p, _ := s.load("Mind")
+	do("PUT", "/w/Mind", bob, strings.Replace(p.Text, "[x]", "[x, y]", 1), "If-Match", revOf(s, "Mind"))
+	_, r = do("GET", "/recent", "", "")
+	at = html.UnescapeString(regexp.MustCompile(`href="(/w/Mind\?diff=[^"]+)"`).FindStringSubmatch(r)[1])
+	_, d = do("GET", at, "", "")
+	has(d, true, "Tags and details", "y]", "Older text: Ninth edition, 1886")
+	has(d, false, `<article class="edits">`)
+}
+
+// Whatever is left out, the pieces shown stay in order, and every tag closes.
+func TestDiffPieces(t *testing.T) {
+	gap := strings.Repeat("É stays as it was; ", 60)
+	for _, x := range [][2]string{{"", "new\n"}, {"old\n", ""}, {"a\n" + gap, "b\n" + gap}, {gap + "\na\n", gap + "\nb\n"},
+		{"a " + gap + " c " + gap + "\n\n## H\n\n" + gap + "e", "b " + gap + " d " + gap + "\n\n## H\n\n" + gap + "f"}, {strings.Repeat("漢", 900) + " a", strings.Repeat("漢", 900) + " b"}} {
+		for _, whole := range []bool{true, false} {
+			h := string(diffHTML(x[0], x[1], whole))
+			for _, tag := range []string{"div", "span", "del", "ins", "p"} {
+				if a, b := len(regexp.MustCompile("<"+tag+"[ >]").FindAllString(h, -1)), strings.Count(h, "</"+tag+">"); a != b {
+					t.Errorf("%d <%s>, %d closed: %s", a, tag, b, h)
+				}
+			}
+			if !utf8.ValidString(h) || !strings.Contains(h, "<del>") && !strings.Contains(h, "<ins>") {
+				t.Error(h)
+			}
+			if whole && strings.Contains(h, "…") {
+				t.Error("the whole page has gaps")
+			}
+		}
+	}
+	if h := diffHTML("same\n", "same\n", false); h != "" {
+		t.Error(h)
+	}
 }
 
 func TestEarlierPictures(t *testing.T) {

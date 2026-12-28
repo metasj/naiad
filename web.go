@@ -112,10 +112,11 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 		w.WriteString("</a>")
 		return ast.WalkContinue, nil
 	}
-	href, class := "", ""
+	href, class, part := "", "", ""
 	if target != "" {
 		href = pageURL(cleanTitle(target))
 		if t, ok := l.to[fold(target)]; ok {
+			t, part, _ = strings.Cut(t, "#")
 			href = pageURL(t)
 		}
 		if !l.exist[fold(target)] {
@@ -123,7 +124,10 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 		}
 	}
 	if len(n.Fragment) > 0 {
-		href += "#" + slug(string(n.Fragment))
+		part = string(n.Fragment)
+	}
+	if part != "" {
+		href += "#" + slug(part)
 	}
 	fmt.Fprintf(w, `<a href="%s"%s>`, template.HTMLEscapeString(href), class)
 	return ast.WalkContinue, nil
@@ -216,7 +220,7 @@ func (s *Server) renderInside(text string) (template.HTML, error) {
 func (s *Server) layOut(text string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
 	_, body := split(text)
 	names := linksOf(body)
-	exist, to, err := leads(s, names)
+	exist, to, err := leadOn(s, names)
 	if err != nil {
 		return "", err
 	}
@@ -537,24 +541,22 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		s.html(w, r, "history", p.Title, map[string]any{"P": p, "Rows": l})
 	default:
 		if strings.Contains(p.Text, "redirect") && !q.Has("redirect") && rev == p.Rev {
-			for _, t := range tagsOf(p.Text) {
-				if t == "redirect" {
-					_, b := split(p.Text)
-					if m := redirectRe.FindStringSubmatch(b); m != nil && fold(m[1]) != fold(p.Title) {
-						to := pageURL(cleanTitle(m[1])) + "?redirect"
-						if _, l, _ := leads(s.on(p.Title), []string{fold(m[1])}); l[fold(m[1])] != "" {
-							to = pageURL(l[fold(m[1])]) + "?redirect"
-						}
-						if q.Has("brief") {
-							to += "&brief"
-						}
-						if m[2] != "" {
-							to += "#" + slug(m[2])
-						}
-						http.Redirect(w, r, to, http.StatusFound)
-						return
+			if t, part := redirectOf(p.Text); t != "" && fold(t) != fold(p.Title) {
+				if _, l, _ := leadOn(s.on(p.Title), []string{fold(t)}); l[fold(t)] != "" {
+					var deeper string
+					if t, deeper, _ = strings.Cut(l[fold(t)], "#"); part == "" {
+						part = deeper
 					}
 				}
+				to := pageURL(t) + "?redirect"
+				if q.Has("brief") {
+					to += "&brief"
+				}
+				if part != "" {
+					to += "#" + slug(part)
+				}
+				http.Redirect(w, r, to, http.StatusFound)
+				return
 			}
 		}
 		if q.Has("brief") && missing {
@@ -575,7 +577,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		body, err := s.on(p.Title).render(p.Text)
+		body, err := s.on(p.Title).render(laidOut(s, p))
 		if err != nil {
 			fail(w, err)
 			return
@@ -601,6 +603,19 @@ func basicPick(s *Server, p *Page, q url.Values) (rev int64, err error) {
 }
 
 var redirectRe = regexp.MustCompile(`\[\[([^\]|#\n]+)#?([^\]|\n]*)`)
+
+// redirectOf gives the title, and the section if any, that a page tagged "redirect" leads to.
+func redirectOf(text string) (title, section string) {
+	for _, t := range tagsOf(text) {
+		if t == "redirect" {
+			_, b := split(text)
+			if m := redirectRe.FindStringSubmatch(b); m != nil {
+				return cleanTitle(m[1]), cleanTitle(m[2])
+			}
+		}
+	}
+	return
+}
 
 // linked lists pages that link to p, in order of page number, a screen at a time.
 func (s *Server) linked(p *Page, title string, after int64, limit int) (out []string, last int64, err error) {
@@ -664,11 +679,11 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 type Change struct {
 	Title, Author, Comment string
 	Kind, Place            string // "comment", and where it is on the page: "#note-7"
-	Time                   int64
+	Time, Rev              int64  // Rev is the version an edit made
 }
 
 func (s *Server) recent(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.r.Query(`select p.title, r.author, r.comment, r.time from revisions r join pages p on p.id=r.page where p.deleted=0 and r.hidden=0 and r.author<>'import' order by r.id desc limit 100`)
+	rows, err := s.r.Query(`select p.title, r.author, r.comment, r.time, r.id from revisions r join pages p on p.id=r.page where p.deleted=0 and r.hidden=0 and r.author<>'import' order by r.id desc limit 100`)
 	if err != nil {
 		fail(w, err)
 		return
@@ -676,7 +691,7 @@ func (s *Server) recent(w http.ResponseWriter, r *http.Request) {
 	var l []Change
 	for rows.Next() {
 		var x Change
-		rows.Scan(&x.Title, &x.Author, &x.Comment, &x.Time)
+		rows.Scan(&x.Title, &x.Author, &x.Comment, &x.Time, &x.Rev)
 		l = append(l, x)
 	}
 	rows.Close()

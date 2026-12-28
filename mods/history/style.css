@@ -1,4 +1,5 @@
 .edits{white-space:pre-wrap;margin:6px 0}.edits del,.edits ins{text-decoration:none;padding:1px 3px;border-radius:3px}.edits del{text-decoration:line-through}
+.edits>div+.dim,.edits>div+div{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}.edits>.dim{margin:0 0 4px}.was{background:light-dark(#fbdcd8,#5a2722)}.now{background:light-dark(#d6f2dc,#1d4527)}
 .earlier{float:right;width:220px;margin:8px 0 12px 20px;font-size:.92em}.earlier figure,.earlier p{margin:0 0 4px}.earlier~article>:nth-child(-n+9){content-visibility:visible}
 .pictures{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:flex-start}.pictures figure{margin:6px 0}
 @media(max-width:520px){.earlier{width:120px;margin-left:12px;font-size:.8em}}
