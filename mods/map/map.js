@@ -73,7 +73,7 @@ function controls() {
 // a definition, a short article, and then lengths from 1,000 to 250,000 words in equal steps of their logarithm.
 // Colors come from the style sheet, so that they follow the reader's light or dark setting.
 const steps = 64, longest = 250
-const stops = [1, 16, longest] // thousands of words at the colors --r0 to --r2, from gray to slate blue
+const stops = [1, 100, longest] // thousands of words at the colors --r0 to --r2: light beige, light umber, burnt umber
 function colors() {
   const probe = el("i"), c = document.createElement("canvas").getContext("2d", {willReadFrequently: true})
   fig.append(probe)
