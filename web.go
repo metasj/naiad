@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"embed"
@@ -82,7 +83,27 @@ func (pictures) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
 	})
 }
 
-type linkRenderer struct{ exist map[string]bool }
+var existKey = parser.NewContextKey()
+
+// markMissing cleans table-escaped backslashes on wikilinks and marks links to pages that do not exist yet.
+type markMissing struct{}
+
+func (markMissing) Transform(doc *ast.Document, _ text.Reader, pc parser.Context) {
+	exist, _ := pc.Get(existKey).(map[string]bool)
+	ast.Walk(doc, func(node ast.Node, enter bool) (ast.WalkStatus, error) {
+		if n, ok := node.(*wikilink.Node); ok && enter {
+			// In a table the bar inside a link is written \|, and the backslash stays with the target.
+			n.Target, n.Fragment = bytes.TrimSuffix(n.Target, []byte(`\`)), bytes.TrimSuffix(n.Fragment, []byte(`\`))
+			target := string(n.Target)
+			if !(n.Embed && imageRe.MatchString(target)) && target != "" && !exist[fold(target)] {
+				n.SetAttributeString("missing", true)
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+}
+
+type linkRenderer struct{}
 
 func (l linkRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 	r.Register(wikilink.Kind, l.render)
@@ -92,8 +113,6 @@ var imageRe = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|webp)$`)
 
 func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter bool) (ast.WalkStatus, error) {
 	n := node.(*wikilink.Node)
-	// In a table the bar inside a link is written \|, and the backslash stays with the target.
-	n.Target, n.Fragment = bytes.TrimSuffix(n.Target, []byte(`\`)), bytes.TrimSuffix(n.Fragment, []byte(`\`))
 	target := string(n.Target)
 	if n.Embed && imageRe.MatchString(target) {
 		if enter {
@@ -117,7 +136,7 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 	href, class := "", ""
 	if target != "" {
 		href = pageURL(cleanTitle(target))
-		if !l.exist[fold(target)] {
+		if _, miss := n.AttributeString("missing"); miss {
 			class = ` class="new"`
 		}
 	}
@@ -261,17 +280,26 @@ func (s *Server) render(text string) (template.HTML, error) {
 	return s.layOut(text)
 }
 
+var md = goldmark.New(
+	goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.Footnote, extension.TaskList),
+	goldmark.WithParserOptions(
+		parser.WithAutoHeadingID(),
+		parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199)),
+		parser.WithASTTransformers(util.Prioritized(pictures{}, 500), util.Prioritized(markMissing{}, 501)),
+	),
+	goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{}, 199))),
+)
+
 func (s *Server) layOut(text string) (template.HTML, error) {
 	_, body := split(text)
 	exist, err := s.exist(linksOf(text))
 	if err != nil {
 		return "", err
 	}
-	md := goldmark.New(goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.Footnote, extension.TaskList),
-		goldmark.WithParserOptions(parser.WithAutoHeadingID(), parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199)), parser.WithASTTransformers(util.Prioritized(pictures{}, 500))),
-		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{exist}, 199))))
+	pc := parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))
+	pc.Set(existKey, exist)
 	var b bytes.Buffer
-	err = md.Convert([]byte(tables(boxes(body))), &b, parser.WithContext(parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))))
+	err = md.Convert([]byte(tables(boxes(body))), &b, parser.WithContext(pc))
 	return template.HTML(b.String()), err // raw HTML in a page is dropped by goldmark
 }
 
@@ -282,10 +310,28 @@ type User struct {
 	Admin bool
 }
 
+type userCtxKey struct{}
+type reqUser struct {
+	done bool
+	u    *User
+}
+
 func hash(t string) string { h := sha256.Sum256([]byte(t)); return hex.EncodeToString(h[:]) }
 func secret() string       { b := make([]byte, 18); rand.Read(b); return hex.EncodeToString(b) }
 
 func (s *Server) user(r *http.Request) *User {
+	c, _ := r.Context().Value(userCtxKey{}).(*reqUser)
+	if c != nil && c.done {
+		return c.u
+	}
+	u := s.lookupUser(r)
+	if c != nil {
+		c.u, c.done = u, true
+	}
+	return u
+}
+
+func (s *Server) lookupUser(r *http.Request) *User {
 	t := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if t == "" {
 		if c, err := r.Cookie("naiad"); err == nil {
@@ -303,8 +349,10 @@ func (s *Server) user(r *http.Request) *User {
 }
 
 func (s *Server) newSession(user string, d time.Duration) (string, error) {
+	now := time.Now()
+	s.w.Exec(`delete from sessions where expires<=?`, now.Unix())
 	t := secret()
-	_, err := s.w.Exec(`insert into sessions values(?,?,?)`, hash(t), user, time.Now().Add(d).Unix())
+	_, err := s.w.Exec(`insert into sessions values(?,?,?)`, hash(t), user, now.Add(d).Unix())
 	return t, err
 }
 
@@ -606,7 +654,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
-		back, _, err := s.linked(p, title, 0, 1)
+		back, _, err := s.linked(p, 0, 1)
 		if err != nil {
 			fail(w, err)
 			return
@@ -626,7 +674,12 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 var redirectRe = regexp.MustCompile(`(?:^|[^!])\[\[([^\[\]|#\n\\]+)(?:#([^\[\]|\n\\]*))?(?:\|[^\]\n]*)?\]\]`)
 
 // linked lists pages that link to p, in order of page number, a screen at a time.
-func (s *Server) linked(p *Page, title string, after int64, limit int) (out []string, last int64, err error) {
+func (s *Server) linked(p *Page, after int64, limit int) (out []string, last int64, err error) {
+	if p.Name != 0 {
+		rows, err := s.r.Query(`select p.id, p.title from links l join pages p on p.id=l.page
+			where l.name=? and l.page>? order by l.page limit ?`, p.Name, after, limit)
+		return scanTitles(rows, err)
+	}
 	rows, err := s.r.Query(`select p.id, p.title from links l join pages p on p.id=l.page
 		where l.name=(select id from names where name=?) and l.page>? order by l.page limit ?`, fold(p.Title), after, limit)
 	return scanTitles(rows, err)
@@ -664,7 +717,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	case "links":
 		key = cleanTitle(key)
 		head = "Pages that link to " + key
-		l, last, err = s.linked(&Page{Title: key}, key, after, n)
+		l, last, err = s.linked(&Page{Title: key}, after, n)
 	case "tag":
 		head = "Pages tagged " + key
 		rows, e := s.r.Query(`select p.id, p.title from tags t join pages p on p.id=t.page where tag=? and t.page>? order by t.page limit ?`, fold(key), after, n)
@@ -912,6 +965,7 @@ func (s *Server) handler() http.Handler {
 	})
 	cross := http.NewCrossOriginProtection()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(context.WithValue(r.Context(), userCtxKey{}, &reqUser{}))
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' https: data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")

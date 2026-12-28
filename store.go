@@ -22,6 +22,7 @@ create table if not exists names(id integer primary key, name text not null uniq
 create table if not exists pages(id integer primary key, title text not null unique, name integer not null,
   rev integer not null, deleted integer not null default 0);
 create index if not exists pages_name on pages(name);
+create index if not exists pages_deleted on pages(id) where deleted=1;
 create table if not exists revisions(id integer primary key, page integer not null, time integer not null,
   author text not null, comment text not null, size integer not null, text blob not null, hidden integer not null default 0);
 create index if not exists revisions_page on revisions(page, id);
@@ -33,6 +34,7 @@ create index if not exists tags_page on tags(page);
 create virtual table if not exists search using fts5(title, body, content='', contentless_delete=1, tokenize="unicode61 remove_diacritics 2");
 create table if not exists users(name text primary key, hash text not null, admin integer not null default 0);
 create table if not exists sessions(token text primary key, user text not null, expires integer not null);
+create index if not exists sessions_expires on sessions(expires);
 `
 
 type Store struct{ r, w *sql.DB }
@@ -369,7 +371,11 @@ func unindex(tx *sql.Tx, id int64) error {
 	return nil
 }
 func index(tx *sql.Tx, id int64, title, text string) error {
-	for _, l := range linksOf(text) {
+	return indexPrepared(tx, id, title, linksOf(text), tagsOf(text), plain(text))
+}
+
+func indexPrepared(tx *sql.Tx, id int64, title string, links, tags []string, body string) error {
+	for _, l := range links {
 		n, err := nameID(tx, l)
 		if err != nil {
 			return err
@@ -378,12 +384,12 @@ func index(tx *sql.Tx, id int64, title, text string) error {
 			return err
 		}
 	}
-	for _, t := range tagsOf(text) {
+	for _, t := range tags {
 		if _, err := tx.Exec(`insert or ignore into tags values(?,?)`, fold(t), id); err != nil {
 			return err
 		}
 	}
-	_, err := tx.Exec(`insert into search(rowid,title,body) values(?,?,?)`, id, title, plain(text))
+	_, err := tx.Exec(`insert into search(rowid,title,body) values(?,?,?)`, id, title, body)
 	return err
 }
 
@@ -396,6 +402,15 @@ func tidy(text string) string {
 	return text
 }
 
+func (s *Store) baseText(pageID, curRev, rev int64) (string, error) {
+	var b []byte
+	// Not a hidden version: whether a merge with it succeeds would tell what is in it.
+	if err := s.r.QueryRow(`select text from revisions where id=? and page=? and (hidden=0 or id=?)`, rev, pageID, curRev).Scan(&b); err != nil {
+		return "", err
+	}
+	return unpack(b)
+}
+
 // save stores a new revision. base is the revision the author started from
 // (0 for a new page). If the page moved on since then, the changes are merged.
 // A title that differs only in capitals from a page's is that page, as in find.
@@ -404,19 +419,72 @@ func (s *Store) save(title, text, author, comment string, base int64) (*Page, bo
 	if !validTitle(title) {
 		return nil, false, ErrTitle
 	}
-	text = tidy(text)
-	if err := tooLarge(text); err != nil {
+	orig := tidy(text)
+	if err := tooLarge(orig); err != nil {
 		return nil, false, err
 	}
+	for range 8 {
+		next, merged, existed, wantRev := orig, false, false, int64(0)
+		// Do decompression, 3-way merge, compression and tokenization outside the write lock.
+		cur, err := s.find(title)
+		if err == nil {
+			if cur.Deleted {
+				return nil, false, ErrDeleted
+			}
+			existed, wantRev = true, cur.Rev
+			now, _, err := s.text(cur.Rev)
+			if err != nil {
+				return nil, false, err
+			}
+			if base != cur.Rev && now != next {
+				old, err := s.baseText(cur.ID, cur.Rev, base)
+				if err != nil {
+					return nil, false, ErrConflict
+				}
+				m, err := diff3.Merge(strings.NewReader(next), strings.NewReader(old), strings.NewReader(now), false, "", "")
+				if err != nil || m.Conflicts {
+					return nil, false, ErrConflict
+				}
+				var b strings.Builder
+				if err := copyAll(&b, m.Result); err != nil {
+					return nil, false, err
+				}
+				next, merged = b.String(), true
+				if err = tooLarge(next); err != nil {
+					return nil, false, err
+				}
+				if next != "" && !strings.HasSuffix(next, "\n") {
+					next += "\n"
+				}
+			}
+			if now == next {
+				cur.Text = next
+				return cur, merged, nil
+			}
+		} else if err != sql.ErrNoRows {
+			return nil, false, err
+		}
+		p, retry, err := s.commitSave(title, next, pack(next), linksOf(next), tagsOf(next), plain(next), author, comment, existed, wantRev)
+		if retry {
+			continue
+		}
+		return p, merged, err
+	}
+	return nil, false, ErrConflict
+}
+
+func (s *Store) commitSave(title, text string, blob []byte, links, tags []string, body, author, comment string, existed bool, wantRev int64) (*Page, bool, error) {
 	tx, err := s.w.Begin()
 	if err != nil {
 		return nil, false, err
 	}
 	defer tx.Rollback()
-	merged, fresh := false, false
 	p, err := findIn(tx, title)
 	if err == sql.ErrNoRows {
-		fresh, p.Title = true, title
+		if existed {
+			return nil, true, nil
+		}
+		p.Title = title
 		if p.Name, err = nameID(tx, fold(title)); err != nil {
 			return nil, false, err
 		}
@@ -427,53 +495,18 @@ func (s *Store) save(title, text, author, comment string, base int64) (*Page, bo
 		p.ID, _ = r.LastInsertId()
 	} else if err != nil {
 		return nil, false, err
-	}
-	if p.Deleted {
-		return nil, false, ErrDeleted
-	}
-	if !fresh {
-		get := func(rev int64) (string, error) {
-			var b []byte
-			// Not a hidden version: whether a merge with it succeeds would tell what is in it.
-			if err := tx.QueryRow(`select text from revisions where id=? and page=? and (hidden=0 or id=?)`, rev, p.ID, p.Rev).Scan(&b); err != nil {
-				return "", err
-			}
-			return unpack(b)
+	} else {
+		if p.Deleted {
+			return nil, false, ErrDeleted
 		}
-		now, err := get(p.Rev)
-		if err != nil {
-			return nil, false, err
-		}
-		if base != p.Rev && now != text {
-			old, err := get(base)
-			if err != nil {
-				return nil, false, ErrConflict
-			}
-			m, err := diff3.Merge(strings.NewReader(text), strings.NewReader(old), strings.NewReader(now), false, "", "")
-			if err != nil || m.Conflicts {
-				return nil, false, ErrConflict
-			}
-			var b strings.Builder
-			if err := copyAll(&b, m.Result); err != nil {
-				return nil, false, err
-			}
-			text, merged = b.String(), true
-			if err = tooLarge(text); err != nil {
-				return nil, false, err
-			}
-			if text != "" && !strings.HasSuffix(text, "\n") {
-				text += "\n"
-			}
-		}
-		if now == text {
-			p.Text = text
-			return p, merged, nil
+		if !existed || p.Rev != wantRev {
+			return nil, true, nil
 		}
 		if err := unindex(tx, p.ID); err != nil {
 			return nil, false, err
 		}
 	}
-	r, err := tx.Exec(`insert into revisions(page,time,author,comment,size,text) values(?,?,?,?,?,?)`, p.ID, time.Now().Unix(), author, comment, len(text), pack(text))
+	r, err := tx.Exec(`insert into revisions(page,time,author,comment,size,text) values(?,?,?,?,?,?)`, p.ID, time.Now().Unix(), author, comment, len(text), blob)
 	if err != nil {
 		return nil, false, err
 	}
@@ -481,11 +514,11 @@ func (s *Store) save(title, text, author, comment string, base int64) (*Page, bo
 	if _, err = tx.Exec(`update pages set rev=? where id=?`, p.Rev, p.ID); err != nil {
 		return nil, false, err
 	}
-	if err = index(tx, p.ID, p.Title, text); err != nil {
+	if err = indexPrepared(tx, p.ID, p.Title, links, tags, body); err != nil {
 		return nil, false, err
 	}
 	p.Text = text
-	return p, merged, tx.Commit()
+	return p, false, tx.Commit()
 }
 
 // setDeleted hides a page from everyone but admins, or brings it back.
