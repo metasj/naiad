@@ -44,9 +44,13 @@ type Server struct {
 
 func copyAll(w io.Writer, r io.Reader) error { _, err := io.Copy(w, r); return err }
 
-func pageURL(title string) string {
-	parts := strings.Split(strings.ReplaceAll(url.PathEscape(title), "%20", "_"), "%2F")
-	out := "/w/"
+func pageURL(title string) string { return "/w/" + strings.ReplaceAll(inPath(title), "%20", "_") }
+
+// inPath writes a title or a tag so that it can end an address, such as /list/links/ and the title.
+// Templates have it too. Without it, a ? or # in the title would cut the address short.
+func inPath(title string) string {
+	parts := strings.Split(url.PathEscape(title), "%2F")
+	out := ""
 	for i, p := range parts {
 		if i > 0 { // an empty or dotted part would be tidied away by browsers and servers
 			if q := parts[i-1]; p == "" || p == "." || p == ".." || q == "" || q == "." || q == ".." {
@@ -269,11 +273,22 @@ func from(r *http.Request) string {
 	return ip.String()
 }
 
-func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	next := r.FormValue("next")
-	if !strings.HasPrefix(next, "/w/") {
-		next = "/"
+// nextPage gives the address to go to after signing in: a page of this wiki, or else the front page.
+// The address is written anew, because http.Redirect shortens /w/../\x to /\x, which browsers read as another site.
+func nextPage(next string) string {
+	u, err := url.Parse(next)
+	if err != nil || !strings.HasPrefix(next, "/w/") {
+		return "/"
 	}
+	to := pageURL(strings.TrimPrefix(u.Path, "/w/"))
+	if u.RawQuery != "" {
+		to += "?" + u.RawQuery
+	}
+	return to
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	next := nextPage(r.FormValue("next"))
 	bad := ""
 	if r.Method == "POST" {
 		// Counted before the check, so that many at once do not get past it.
@@ -307,7 +322,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 // ---- Pages
 
 var tpl = template.Must(template.New("").Funcs(template.FuncMap{
-	"url": pageURL, "esc": url.QueryEscape, "css": styles,
+	"url": pageURL, "inpath": inPath, "esc": url.QueryEscape, "css": styles,
 	"date": func(t int64) string { return time.Unix(t, 0).UTC().Format("2006-01-02 15:04") },
 }).ParseFS(static, "static/*.html"))
 
@@ -318,7 +333,7 @@ func styles() (template.CSS, error) {
 }
 
 func (s *Server) html(w http.ResponseWriter, r *http.Request, name, title string, data map[string]any) {
-	data["Wiki"], data["Title"], data["User"], data["Path"] = s.name, title, s.user(r), r.URL.Path
+	data["Wiki"], data["Title"], data["User"], data["Path"] = s.name, title, s.user(r), r.URL.EscapedPath()
 	var b bytes.Buffer
 	if err := tpl.ExecuteTemplate(&b, name+".html", data); err != nil {
 		fail(w, err)
@@ -436,7 +451,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, p.Text)
 	case q.Has("edit"):
 		if u == nil {
-			http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.Path+"?edit"), http.StatusSeeOther)
+			http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.EscapedPath()+"?edit"), http.StatusSeeOther)
 			return
 		}
 		if missing {
