@@ -73,7 +73,7 @@ function controls() {
 // a definition, a short article, and then lengths from 1,000 to 250,000 words in equal steps of their logarithm.
 // Colors come from the style sheet, so that they follow the reader's light or dark setting.
 const steps = 64, longest = 250
-const stops = [1, 5, 25, 120, longest] // thousands of words at the colors --r0 to --r4: yellow-gray, yellow, orange, red, and red with some purple
+const stops = [1, 16, longest] // thousands of words at the colors --r0 to --r2, from gray to slate blue
 function colors() {
   const probe = el("i"), c = document.createElement("canvas").getContext("2d", {willReadFrequently: true})
   fig.append(probe)
@@ -89,10 +89,10 @@ function colors() {
       const at = longest ** (i / steps), k = Math.max(1, stops.findIndex(x => x >= at * .999)), part = Math.log(at / stops[k - 1]) / Math.log(stops[k] / stops[k - 1])
       const base = `color-mix(in oklab,var(--r${k}) ${part * 100}%,var(--r${k - 1}))`
       const c = rgb(base)
-      out.push([rgb(`oklch(from ${base} calc(l + .14) c h)`), c, c]) // the start is brighter by the same amount at every length
+      out.push([rgb(`oklab(from ${base} calc(l + .06) a b)`), c, c]) // the start is brighter by the same amount at every length
     }
   }
-  const blue = rgb("var(--kb)")
+  const blue = rgb("var(--ks)")
   probe.remove()
   return {out, blue}
 }
@@ -115,7 +115,7 @@ function look() {
 const many = () => V.views[V.view].kind === "new"
 const css = c => `rgb(${c})`
 
-const scale = 6000 // bytes in one cell, about 1,000 words
+const scale = 9000 // bytes in one cell, about 1,500 words
 
 // cells says how many cells each article has. On the whole map the texts run on from cell to cell, so that the picture
 // is as large as the work, and an article that shares its only cell may have none. A treatise counts as one article
@@ -217,6 +217,7 @@ function draw() {
     for (let k = 0; k < g.n; k++) b[k + 1] = b[k] + plan.count[plan.starts[i] + k]
     return b
   })
+  const flat = zoom < 0 && !many() // from afar, only treatises show their start: the label under the pointer names each article
   let k = 0, g = -1, blue = 0
   for (const col of cols) {
     if (col.g !== g) { g = col.g; k = blue = 0 }
@@ -225,9 +226,9 @@ function draw() {
       const at = col.from + i
       while (b[k + 1] <= at) k++
       const n = b[k + 1] - b[k], t = V.starts.get(s + k)
-      let c = shade[V.look[s + k]][at !== b[k] ? 1 : n > 1 ? 0 : 2]
-      // One cell in blue, and in a long treatise two or three, so that it is seen beside so much of another color.
-      if (t && at === b[k]) blue = at + Math.min(3, Math.ceil((b[k + t.n] - at) / 6))
+      let c = shade[V.look[s + k]][at !== b[k] || flat ? 1 : n > 1 ? 0 : 2]
+      // One cell in a color of its own, and in a long treatise two, so that it is seen beside so much of another color.
+      if (t && at === b[k]) blue = at + Math.min(2, Math.ceil((b[k + t.n] - at) / 12))
       if (at < blue) c = sky
       const x = X + i % wide * p, y = Y + Math.floor(i / wide) * p
       for (let r = 0; r < line; r++) px.fill(c, (y + r) * map.width + x, (y + r) * map.width + x + p)
@@ -282,7 +283,7 @@ function keys(C) {
     if (some) key(css(C.blue), "start of a treatise, an article with parts of its own: " + number(some))
     const ramp = el("span", "key ramp"), bar = el("i")
     bar.style.background = `linear-gradient(90deg,${C.out.slice(2).map(c => css(c[1]))})`
-    ramp.append("1,000", bar, `${longest},000 words, brighter where an article starts`)
+    ramp.append("1,000", bar, `${longest},000 words` + (zoom >= 0 ? ", brighter where an article starts" : ""))
     legend.append(ramp)
   }
   legend.append(el("span", "key", `one cell is about ${number(scale / 6)} words` + (zoom < 0 && small() ? "; where several entries share one, the first shows" : "")))
