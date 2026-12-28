@@ -5,6 +5,16 @@ if(page&&notes){
   const HL=typeof CSS!="undefined"&&CSS.highlights
   const wide=matchMedia("(min-width:1120px)")
   const block=n=>n.parentElement?.closest("p,li,td,th,h1,h2,h3,h4,h5,h6,blockquote,pre,div,article")
+  const ago=s=>{const d=Math.max(0,Math.floor(Date.now()/1000-s))
+    if(d<60) return "now"
+    if(d<3600) return Math.floor(d/60)+" min"
+    if(d<86400){const h=Math.floor(d/3600);return h+(h==1?" hr":" hrs")}
+    if(d<2592000){const n=Math.floor(d/86400);return n+(n==1?" day":" days")}
+    if(d<31536000) return Math.floor(d/2592000)+" mo"
+    const n=Math.floor(d/31536000);return n+(n==1?" yr":" yrs")}
+  for(const t of notes.querySelectorAll("time[data-ts]")){const ts=+t.dataset.ts;if(!ts)continue
+    t.textContent=ago(ts);t.title=new Date(ts*1000).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"})}
+
   // The page's words as one line, and where each letter is (skipping footnote refs and accessible note markers).
   function words(){let t="",at=[],last=null;const w=document.createTreeWalker(page,NodeFilter.SHOW_TEXT)
     for(let n;n=w.nextNode();){if(n.parentElement.closest(".footnote-ref,.footnote-backref,.note-mark"))continue;const b=block(n);if(last&&b!=last&&t&&!t.endsWith(" ")){t+=" ";at.push([n,0])}last=b
@@ -30,10 +40,11 @@ if(page&&notes){
 
   const margin=document.createElement("aside");margin.id="margin";margin.setAttribute("aria-label","Comments in the margin")
   const chooser=document.createElement("div");chooser.id="note-pick";chooser.hidden=true;chooser.setAttribute("role","menu")
+  const diffTip=document.createElement("div");diffTip.id="note-diff";diffTip.hidden=true;diffTip.setAttribute("role","tooltip")
   const sheet=document.createElement("dialog");sheet.id="note-sheet";sheet.setAttribute("aria-label","Comment")
-  sheet.innerHTML='<div class="panel"><div class="head"><b id="sheet-title">Comment</b><button type="button" class="close">Close</button></div><div class="body"></div></div>'
-  const sheetBody=sheet.querySelector(".body"), sheetTitle=sheet.querySelector("#sheet-title")
-  document.body.append(chooser,sheet)
+  sheet.innerHTML='<div class="panel"><button type="button" class="close" aria-label="Close" title="Close">×</button><div class="body"></div></div>'
+  const sheetBody=sheet.querySelector(".body")
+  document.body.append(chooser,diffTip,sheet)
   if(main) main.append(margin)
 
   const visible=it=>!quiet&&it.open&&(filter=="all"||it.kind==filter)&&(!query||it.text.includes(query))
@@ -72,7 +83,7 @@ if(page&&notes){
     placed.sort((a,b)=>a.y-b.y||(+a.it.el.dataset.ord)-(+b.it.el.dataset.ord))
     placed.forEach((p,i)=>{const cur=margin.children[i];if(cur!=p.it.el)margin.insertBefore(p.it.el,cur||null)})
     // Position cards without overlap; if one is active, keep it aligned with its highlight.
-    const gap=10, fi=placed.findIndex(p=>p.it.id==activeId), tops=new Array(placed.length)
+    const gap=8, fi=placed.findIndex(p=>p.it.id==activeId), tops=new Array(placed.length)
     if(fi>=0){
       tops[fi]=placed[fi].y
       for(let i=fi-1;i>=0;i--) tops[i]=Math.min(placed[i].y,tops[i+1]-placed[i].it.el.offsetHeight-gap)
@@ -88,11 +99,14 @@ if(page&&notes){
     main.style.minHeight=bottom+"px"}
   const schedule=()=>{if(!raf)raf=requestAnimationFrame(layoutMargin)}
 
-  function applyFilter(){
+  function applyFilter(anchorBtn){
+    const y0=anchorBtn?anchorBtn.getBoundingClientRect().top:null
     for(const el of allOpen){const k=el.dataset.kind||"comment"
       el.hidden=(filter!="all"&&k!=filter)||(query&&!el._txt.includes(query))}
     for(const it of items) if(it.mark) it.mark.hidden=!visible(it)
-    paintHighlights();schedule()}
+    paintHighlights()
+    if(anchorBtn){layoutMargin();const dy=anchorBtn.getBoundingClientRect().top-y0;if(dy)scrollBy(0,dy)}
+    else schedule()}
 
   function focusItem(it,scroll){chooser.hidden=true
     for(const x of items) x.el.classList.toggle("active",x==it)
@@ -100,10 +114,14 @@ if(page&&notes){
     if(HL&&!quiet) HL.set("chosen",new Highlight(it.range))
     if(scroll) it.range.startContainer.parentElement.scrollIntoView({block:"center"})
     if(wide.matches&&!quiet&&it.open){layoutMargin();it.el.focus({preventScroll:true})}
-    else if(it.open&&!wide.matches){closeSheet();sheetTitle.textContent="Comment by "+it.author;sheetBody.append(it.el);it.el.classList.add("active");sheet.showModal();sheet.querySelector(".close").focus()}
+    else if(it.open&&!wide.matches){closeSheet();sheetBody.append(it.el);it.el.classList.add("active");sheet.showModal();sheet.querySelector(".close").focus()}
     else{it.el.scrollIntoView({block:"center"})}}
 
-  // Filter and quiet-view controls (only shown when open notes exist).
+  // Filter and Hide/Show highlights controls (synced between nav and #note-bar so the toggle never jumps away).
+  const hlBtns=[]
+  const syncHL=()=>{for(const b of hlBtns){b.textContent=quiet?"Show highlights":"Hide highlights";b.setAttribute("aria-pressed",quiet?"true":"false")}}
+  const toggleHL=btn=>{quiet=!quiet;try{sessionStorage.setItem("notes-quiet",quiet?"1":"0")}catch{}
+    syncHL();applyFilter(btn)}
   if(allOpen.length){
     const bar=document.createElement("div");bar.id="note-bar"
     const addBtn=(label,pressed,fn)=>{const b=document.createElement("button");b.type="button";b.textContent=label;b.setAttribute("aria-pressed",pressed?"true":"false")
@@ -111,13 +129,37 @@ if(page&&notes){
     const kinds=new Set(allOpen.map(e=>e.dataset.kind||"comment"))
     if(kinds.size>1){const btns=[]
       for(const [k,lbl] of [["all","All ("+allOpen.length+")"],["comment","Comments"],["suggestion","Suggestions"]]){
-        btns.push(addBtn(lbl,k=="all",b=>{filter=k;for(const x of btns)x.setAttribute("aria-pressed",x==b?"true":"false");applyFilter()}))}}
+        btns.push(addBtn(lbl,k=="all",b=>{filter=k;for(const x of btns)x.setAttribute("aria-pressed",x==b?"true":"false");applyFilter(b)}))}}
     if(allOpen.length>10){const inp=document.createElement("input");inp.type="search";inp.placeholder="Filter comments";inp.setAttribute("aria-label","Filter comments")
       inp.oninput=()=>{query=inp.value.trim().toLowerCase();applyFilter()};bar.append(inp)}
-    addBtn(quiet?"Show highlights":"Quiet view",quiet,b=>{quiet=!quiet;try{sessionStorage.setItem("notes-quiet",quiet?"1":"0")}catch{}
-      b.textContent=quiet?"Show highlights":"Quiet view";b.setAttribute("aria-pressed",quiet?"true":"false");applyFilter()})
+    const qb=addBtn("",quiet,b=>toggleHL(b));qb.title="Hide highlights and margin comments while reading";hlBtns.push(qb)
     notes.querySelector("h2").after(bar)
+    const navLink=document.querySelector('nav a[href="#notes"]')
+    if(navLink){const nb=document.createElement("button");nb.type="button";nb.className="hl-toggle";nb.title=qb.title
+      nb.onclick=()=>toggleHL();navLink.after(nb);hlBtns.push(nb)}
+    syncHL()
   }
+
+  // Hover/focus word-level diff tooltip on "(quoted text has changed)".
+  function showDiff(el){const was=el.dataset.was||"", now=el.dataset.now||"";if(!was||!now||was==now)return
+    const a=was.split(/(\s+)/), b=now.split(/(\s+)/);let i=0,j=0
+    while(i<a.length&&i<b.length&&a[i]==b[i])i++
+    while(j<a.length-i&&j<b.length-i&&a[a.length-1-j]==b[b.length-1-j])j++
+    const frag=document.createDocumentFragment()
+    if(i) frag.append(a.slice(0,i).join(""))
+    const oldMid=a.slice(i,a.length-j).join(""), newMid=b.slice(i,b.length-j).join("")
+    if(oldMid){const d=document.createElement("del");d.textContent=oldMid;frag.append(d)}
+    if(oldMid&&newMid) frag.append(" ")
+    if(newMid){const ins=document.createElement("ins");ins.textContent=newMid;frag.append(ins)}
+    if(j) frag.append(a.slice(a.length-j).join(""))
+    diffTip.replaceChildren(frag);diffTip.hidden=false
+    const r=el.getBoundingClientRect()
+    diffTip.style.left=Math.max(6,Math.min(innerWidth-diffTip.offsetWidth-8,r.left+scrollX))+"px"
+    diffTip.style.top=(r.bottom+scrollY+4)+"px"}
+  document.addEventListener("pointerover",e=>{const c=e.target.closest?.(".changed[data-was]");if(c)showDiff(c)})
+  document.addEventListener("pointerout",e=>{if(e.target.closest?.(".changed[data-was]"))diffTip.hidden=true})
+  document.addEventListener("focusin",e=>{const c=e.target.closest?.(".changed[data-was]");if(c)showDiff(c)})
+  document.addEventListener("focusout",e=>{if(e.target.closest?.(".changed[data-was]"))diffTip.hidden=true})
 
   const noted=[...document.querySelectorAll(".note[data-quote]")]
   if(noted.length) (window.requestIdleCallback||setTimeout)(()=>{const ws=words()
@@ -126,7 +168,7 @@ if(page&&notes){
       if(isOpen) el.tabIndex=-1
       const it={el,id:el.id,range:r,open:isOpen,kind:el.dataset.kind||"comment",status:el.dataset.status||"ok",author:el.dataset.author||"",quote:el.dataset.quote,text:el._txt||el.textContent.toLowerCase(),mark:null}
       items.push(it)
-      const q=el.querySelector("blockquote");if(q){q.style.cursor="pointer";q.title="Show in the page";q.onclick=()=>focusItem(it,true)}
+      const q=el.querySelector("blockquote.q");if(q){q.style.cursor="pointer";q.title="Show in the page";q.onclick=()=>focusItem(it,true)}
       el.addEventListener("click",e=>{if(e.target.closest("a,button,textarea,input,label"))return;if(it.open&&wide.matches&&!quiet)focusItem(it,false)})
       // Screen-reader and keyboard marker appended at the end of the containing block (leaves text nodes untouched).
       if(isOpen){const blk=block(r.endContainer);if(blk){const m=document.createElement("button");m.type="button";m.className="note-mark"
@@ -153,7 +195,7 @@ if(page&&notes){
     chooser.hidden=false;chooser.style.left=Math.max(4,Math.min(innerWidth-260,e.pageX))+"px";chooser.style.top=(e.pageY+8)+"px";chooser.firstChild?.focus()})
   document.addEventListener("click",e=>{if(!chooser.hidden&&!chooser.contains(e.target)&&!page.contains(e.target))chooser.hidden=true})
   sheet.addEventListener("click",e=>{if(e.target==sheet||e.target.closest(".close"))closeSheet()})
-  document.addEventListener("keydown",e=>{if(e.key=="Escape")chooser.hidden=true})
+  document.addEventListener("keydown",e=>{if(e.key=="Escape"){chooser.hidden=true;diffTip.hidden=true}})
 
   if(say){
     const f=say.elements, about=document.getElementById("about"), reword=document.getElementById("reword"), pick=document.createElement("button");pick.id="pick";pick.type="button";pick.textContent="Comment";pick.hidden=true;document.body.append(pick)
