@@ -82,12 +82,10 @@ function colors() {
     const ink = rgb("--k" + (i >> 1) % 7)
     out.push([mix(ink, .9), mix(ink, i % 2 ? .6 : .2), mix(ink, .42)])
   } else {
-    const ink = rgb("--k0"), red = rgb("--kt"), light = rgb("--kh"), blue = rgb("--ks")
-    out.push([ink, mix(ink, .25), mix(ink, .5)])
-    for (const c of [mix(red, .5), light]) { // a part of a treatise starts quietly, the treatise itself in blue
-      const part = c.map((x, i) => Math.round(x * .55 + red[i] * .45))
-      out.push([part, c, c], [blue, c, blue])
-    }
+    const one = v => { const c = rgb(v); return [c, c, c] }, two = v => { const c = rgb(v); return [rgb(v + "1"), c, c] }, blue = rgb("--ks")
+    out.push(one("--ka"))
+    for (const v of ["--kt", "--kh"]) { const c = two(v); out.push(c, [blue, c[1], blue]) } // a part of a treatise starts brighter, the treatise itself in blue
+    out.push(one("--kf"), two("--kg"))
   }
   probe.remove()
   return {out, paper, ink: rgbOf()}
@@ -95,6 +93,12 @@ function colors() {
 }
 const many = () => V.views[V.view].kind === "new"
 const css = c => `rgb(${c})`
+
+// How many cells article i has: one for a definition or a short article, at least two for a longer one, so that its start shows.
+const cellsOf = (i, scale) => {
+  const k = many() ? "" : V.kinds[i]
+  return k === "a" || k === "f" ? 1 : Math.max(k === "g" ? 2 : 1, Math.round(V.sizes[i] * V.unit / scale))
+}
 
 // arrange finds the finest scale at which the groups fit into the width, in bands of columns.
 function arrange(taller = 1) {
@@ -112,7 +116,7 @@ function arrange(taller = 1) {
     const heads = []
     for (let g = 0; g < groups.length; g++) {
       let n = 0, a = zoom < 0 ? starts[g] : first
-      for (let i = 0; i < groups[g].n; i++) n += Math.max(1, Math.round(V.sizes[a + i] * V.unit / scale))
+      for (let i = 0; i < groups[g].n; i++) n += cellsOf(a + i, scale)
       cells += n
       if (x > 0 && x + Math.max(step, labels[g]) > W) { x = 0; band++ }
       const x0 = x
@@ -129,11 +133,12 @@ function arrange(taller = 1) {
   let best
   for (const cell of dpr >= 2 && narrow ? [8, 6, 5, 4, 3, 2, 1.5, 1] : [8, 6, 5, 4, 3, 2]) {
     const wide = zoom < 0 ? (narrow ? 8 : 10) : Math.round(96 / cell)
-    let lo = 1, hi = 1e7
+    let lo = many() ? 1 : 1500, hi = 1e7 // a cell is never finer than 250 words, or articles of 1,000 words would dwarf the short ones
     if (!fit(cell, wide, hi).fits) continue
+    if (fit(cell, wide, lo).fits) hi = lo
     while (hi / lo > 1.02) { const m = Math.sqrt(lo * hi); fit(cell, wide, m).fits ? hi = m : lo = m }
     best = fit(cell, wide, hi)
-    if (total / best.cells < .4) break
+    if (total / best.cells < .4 || !many() && best.scale < 3600) break
   }
   // So many articles or groups need more room. On a phone the picture may grow until long articles stand out.
   return best && (!narrow || taller > 2 || best.cells > total * 1.3) ? best : arrange(taller * 1.25)
@@ -149,7 +154,7 @@ function draw() {
   const word = c => (255 << 24 | c[2] << 16 | c[1] << 8 | c[0]) >>> 0, shade = C.out.map(x => x.map(word))
   plan.begin = groups.map((g, i) => { // the first cell of each article in its group
     const b = new Uint32Array(g.n + 1)
-    for (let k = 0; k < g.n; k++) b[k + 1] = b[k] + Math.max(1, Math.round(V.sizes[plan.starts[i] + k] * V.unit / scale))
+    for (let k = 0; k < g.n; k++) b[k + 1] = b[k] + cellsOf(plan.starts[i] + k, scale)
     return b
   })
   const all = many()
@@ -213,12 +218,13 @@ function keys(C) {
     V.views.slice(2).forEach((x, i) => key(pair(C.out[i * 2]), (i ? "new in " : "in ") + x.name.replace(/^./, c => c.toLowerCase())))
     if (/[bdfhjlnprtvx]/.test(V.kinds)) key(css(C.out[1][1]), "stronger: " + treat)
   } else {
-    key(pair(C.out[0]), "article, dark where it starts")
-    if (plan.begin.some((b, g) => b[plan.groups[g].n] < plan.groups[g].n * 3)) key(css(C.out[0][2]), "short article, one cell")
-    const some = count(/[ce]/g), huge = count(/e/g)
+    const some = count(/[ce]/g), huge = count(/e/g), small = count(/f/g)
+    if (small) key(css(C.out[5][0]), "definition, under 200 words: " + number(small))
+    if (count(/a/g)) key(css(C.out[0][0]), "short article, under 1,000 words")
+    if (count(/g/g)) key(pair(C.out[6]), "article, brighter where it starts, up to 10,000 words")
     if (some) key(css(C.out[2][0]), "start of a treatise: " + number(some))
-    if (some > huge) key(pair(C.out[1]), treat + ", and its parts")
-    if (huge) key(pair(C.out[3]), "over 50,000 words: " + number(huge))
+    if (some > huge) key(pair(C.out[1]), treat)
+    if (huge) key(pair(C.out[3]), "long treatise, over 50,000 words: " + number(huge))
   }
   legend.append(el("span", "key", `one cell is about ${number(Math.max(1, Math.round(plan.scale / 60) * 10))} words`))
 }
