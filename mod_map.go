@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,10 +34,12 @@ import (
 // each edition added.
 
 const (
-	mapUnit = 64        // bytes of text for each step of a length
-	mapLong = 60_000    // bytes, about 10,000 words: a treatise, on one page or divided into several
-	mapHuge = 300_000   // bytes, about 50,000 words
-	mapAge  = time.Hour // a map is made again at most this often, and only after an edit
+	mapUnit       = 64        // bytes of text for each step of a length
+	mapDefinition = 200       // words, counted as for the pages of definitions: anything shorter is one
+	mapPlain      = 6_000     // bytes, about 1,000 words: from here on an article is as long as its text, below it one cell
+	mapLong       = 60_000    // bytes, about 10,000 words: a treatise, on one page or divided into several
+	mapHuge       = 300_000   // bytes, about 50,000 words
+	mapAge        = time.Hour // a map is made again at most this often, and only after an edit
 )
 
 func init() {
@@ -61,7 +64,7 @@ type mapView struct {
 	Unit   int        `json:"unit"`
 	Groups []mapGroup `json:"groups"`
 	Sizes  []int      `json:"sizes"`
-	Kinds  string     `json:"kinds"` // a letter: a article, b part of a treatise, c its start, d and e the same over 50,000 words; in "new" twice the edition's number, and one more for a treatise
+	Kinds  string     `json:"kinds"` // a letter: a short article, b part of a treatise, c its start, d and e the same over 50,000 words, f definition, g article from 1,000 words; in "new" twice the edition's number, and one more for a treatise
 	Parts  []mapPart  `json:"parts"` // the treatises that are divided into pages
 	titles []string
 }
@@ -104,6 +107,8 @@ type placed struct {
 	opens, huge     bool   // the first page of a treatise; one over 50,000 words
 	first, nth      int    // the edition that has the page first, and the one of this text
 	of              string // the treatise it is a part of
+	words           int    // how many it has, where all of it is short; else 0
+	head            string // the capitals it opens with
 }
 
 var (
@@ -434,7 +439,10 @@ func readPlaces(q queryer, all []*placed, sourced bool) ([]*placed, error) {
 		}
 		for _, p := range some {
 			t := texts[p.rev]
-			if p.place(t); sourced && !p.found && !mapSubject.MatchString(p.title) {
+			if p.place(t); len(t) < len(head) {
+				p.words, p.head = shortWords(t)
+			}
+			if sourced && !p.found && !mapSubject.MatchString(p.title) {
 				continue // a list, or a page about a volume; an article of a subject may have no page number
 			}
 			keep = append(keep, p)
@@ -675,6 +683,11 @@ func drawing(name string, l []*placed, editions bool) *mapView {
 		if !editions && p.huge {
 			k += 2
 		}
+		if !editions && !p.treatise && p.size >= mapPlain {
+			k = 'g'
+		} else if !editions && !p.treatise && p.words > 0 && p.words < mapDefinition {
+			k = 'f'
+		}
 		kinds[i] = k
 		if n := len(v.Parts); !editions && p.of != "" {
 			if n > 0 && v.Parts[n-1].Name == p.of {
@@ -754,6 +767,16 @@ func (s *Server) mapOf(sub Subwiki) ([][]byte, error) {
 	return *k.views.Load(), nil
 }
 
+// sparing keeps memory low during a job that reads every text and leaves much waste behind. The function
+// that it gives ends that, and hands back what the job had.
+func sparing() func() {
+	was := debug.SetGCPercent(25)
+	return func() {
+		debug.SetGCPercent(was)
+		debug.FreeOSMemory()
+	}
+}
+
 func (k *keptMap) make(s *Server, sub Subwiki) error {
 	making.Lock()
 	defer making.Unlock()
@@ -762,6 +785,7 @@ func (k *keptMap) make(s *Server, sub Subwiki) error {
 		return err
 	}
 	if k.views.Load() == nil || now != k.state {
+		defer sparing()()
 		l, err := makeMap(s.r, sub)
 		if err != nil {
 			return err
@@ -825,4 +849,45 @@ func (s *Server) sendMap(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, err)
 	}
+}
+
+var leafLink = regexp.MustCompile(`\b(?:pp?\.|pages?)\s+(\[\[[^\]]*\]\]|\[[^\]]*\]\([^)\s]*\)|\d+)`)
+
+// afterPlace gives a text without the lines that say where it comes from, and the link to its printed page.
+func afterPlace(text string) (body, leaf string) {
+	_, body = split(text)
+	lines := strings.Split(body, "\n")
+	for i, l := range lines[:min(24, len(lines))] {
+		if !strings.HasPrefix(l, "[[") || mapLeaf.FindString(l) == "" && mapVolume.FindString(l) == "" {
+			continue
+		}
+		if m := leafLink.FindStringSubmatch(l); m != nil {
+			leaf = m[1]
+		}
+		return strings.TrimSpace(strings.Join(lines[i+1:], "\n")), leaf
+	}
+	return strings.TrimSpace(body), ""
+}
+
+var capitals = regexp.MustCompile(`^(?:\p{Lu}[\p{Lu}'’\-]+|\p{Lu}\.?)(?:[ -]+\p{Lu}[\p{Lu}'’\-]+)*`)
+
+// opening finds the capitals at the start of the first paragraph, below any headings: its headword in print.
+func opening(body string) string {
+	for strings.HasPrefix(body, "#") {
+		_, body, _ = strings.Cut(body, "\n")
+		body = strings.TrimSpace(body)
+	}
+	m := capitals.FindString(body)
+	if rest := body[len(m):]; len(m) < 2 || rest != "" && rest[0] >= 'a' && rest[0] <= 'z' { // STERN-Mast
+		if i := strings.LastIndexAny(m, " -"); i > 1 {
+			return m[:i]
+		}
+		return ""
+	}
+	return m
+}
+
+func shortWords(text string) (int, string) {
+	body, _ := afterPlace(text)
+	return len(strings.Fields(plain(body))), opening(body)
 }
