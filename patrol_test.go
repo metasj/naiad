@@ -131,3 +131,45 @@ func TestPatrolPage(t *testing.T) {
 		t.Error(b)
 	}
 }
+
+// What was hidden stays out when the edits of a second account on the same page are taken out.
+func TestCleanAfterHidden(t *testing.T) {
+	st, err := open(t.TempDir()+"/w.db", 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.r.Close(); st.w.Close() })
+	s := &Server{Store: st}
+	st.w.Exec(`insert into users values('mod','x',0),('bad','x',0),('bad2','x',0),('ann','x',0)`)
+	for _, e := range [][3]string{
+		{"A", "one\n", "ann"}, {"A", "one\nsecret\n", "bad"}, {"A", "one\nspam\n", "bad2"},
+		{"B", "secret\n", "bad"}, {"B", "spam\n", "bad2"}, // nobody else wrote here
+		{"C", "one\n\ntwo\n", "ann"}, {"C", "one\n\ntwo\nsecret\n", "bad"}, {"C", "one\n\ntwo\nspam\n", "bad2"}, {"C", "ONE\n\ntwo\nspam\n", "ann"},
+	} {
+		base := int64(0)
+		if p, e := st.find(e[0]); e == nil {
+			base = p.Rev
+		}
+		if _, _, err := st.save(e[0], e[1], e[2], "", base); err != nil {
+			t.Fatal(e, err)
+		}
+	}
+	for _, who := range []string{"bad", "bad2"} {
+		// Page B is left to a person, who hides the first version by hand.
+		if _, err := st.w.Exec(`update revisions set hidden=1 where author='bad'`); err != nil {
+			t.Fatal(err)
+		}
+		var c cleaned
+		if err := s.clean(who, &User{Name: "mod"}, &c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for title, want := range map[string]string{"A": "one\n", "C": "ONE\n\ntwo\n"} {
+		if p, err := st.load(title); err != nil || p.Text != want {
+			t.Errorf("%s is %q, want %q", title, p.Text, want)
+		}
+	}
+	if p, err := st.load("B"); err != nil || !p.Deleted {
+		t.Errorf("B is %q and not deleted", p.Text)
+	}
+}

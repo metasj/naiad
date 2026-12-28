@@ -533,7 +533,7 @@ func cleanPage(tx *sql.Tx, name string, u *User, page int64, ready *rejoined, c 
 		return err
 	}
 	var l []step
-	rows, err := tx.Query(`select r.id, r.author=? or r.hidden from revisions r where r.page=? and r.id>=coalesce((select max(r.id) from revisions r where r.page=? and r.id<?`+plain+`),0)`+plain+` order by r.id`, name, page, page, first)
+	rows, err := tx.Query(`select r.id, r.author=? or r.hidden from revisions r where r.page=? and r.id>=coalesce((select max(r.id) from revisions r where r.page=? and r.id<? and r.hidden=0`+plain+`),0)`+plain+` order by r.id`, name, page, page, first)
 	if err != nil {
 		return err
 	}
@@ -559,7 +559,7 @@ func cleanPage(tx *sql.Tx, name string, u *User, page int64, ready *rejoined, c 
 		c.Undone += undone
 		return err
 	}
-	if l[0].id == first { // no undated version is older
+	if l[0].bad { // no undated version is older, or only hidden ones
 		var below int64
 		if dates {
 			if err = tx.QueryRow(`select coalesce((select r.id from revisions r where r.page=? and r.hidden=0 and r.asof is not null order by `+newest+` limit 1),0)`, page).Scan(&below); err != nil {
