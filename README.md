@@ -1,24 +1,64 @@
 # Naiad Light
 
-The smallest Naiad: it reads and edits Markdown pages. Until 26 December 2026 it was called the basic version, and older tags and files (`basic-1` to `basic-5`) keep that name.
+Naiad is a minimal editor for reading and editing Markdown pages, with a single program and one SQLite file. Optimized for wikis with millions of pages (so: no client-side indexing). Search, links and tags are indexed on the server; the browser loads only the page being read or edited.
 
-One program and one SQLite file. Search, links and tags are indexed on the server; the browser loads only the page being read or edited.
+**Usage**
 
     ./naiad -db wiki.db import FOLDER      # every .md file becomes a page; the path is the title
     ./naiad -db wiki.db user NAME admin    # prints a password
     ./naiad -db wiki.db -files FOLDER serve
 
-Then open http://127.0.0.1:3000. `-files` is the folder that holds the pictures. Run `./naiad` alone for all commands and settings.
+`-files` is a folder that holds the pictures. 
+Run `./naiad` alone for all commands and settings.
+Open http://127.0.0.1:3000 in a browser to browse.
 
-**In it:** reading, visual editing (text, links, tables and pictures shown in place, with a button for the Markdown), title completion after `[[`, preview, history, merging of edits made at the same time, linked pages, tags, redirect pages (`tags: redirect`), marked links to missing pages, search, recent changes, accounts (ten wrong passwords from an address, then a wait), soft deletion that admins can undo, hidden versions, backup, import and export of a folder of Markdown files.
 
-**Limits:** a page can hold 2 MB, 20,000 links and 500 tags. Pages above 100 KB, and tables or markup that take much work, are laid out by a second process with its own limits on time and memory, one at a time; if it fails, readers get a link to the plain text. On Linux the system keeps those limits; on a Mac and on Windows the process watches itself, which is less strict.
+**Features:** 
+Reading:  
+* history
+* redlinks to missing pages
+* linked pages, tags
+* redirect pages (`tags: redirect`), 
 
-**Left to fuller versions:** tags as categories, comments, infoboxes, navigation boxes, picture upload, drafts. This version keeps what they write; see `FORMAT.md`. Raw HTML in a page is dropped on purpose.
+Editing
+* visual editing: text, links, tables and pictures shown in place w/ a button for the Markdown, title completion after `[[` 
+* previews 
+* merging edits 
 
-**For agents:** `./naiad token NAME` prints a token. `GET /w/TITLE?raw` returns the text and its version in `ETag`. `PUT /w/TITLE` with `Authorization: Bearer TOKEN`, `If-Match: VERSION` and the new text saves it. Without the version, an existing page is refused, so nothing is overwritten by accident. `GET /w/TITLE?brief` gives four lines of plain text for slow lines and small screens: title, first line, last change (UTC) and source.
+Exploration
+* search
+* recent changes 
 
-**Editor:** `ed/` uses the Atomic Editor component on CodeMirror 6. `ed/blocks.js` shows tables and pictures; an edit in a table cell changes only that cell. The lines between `---` at the top of a page are edited under "Tags and details". No text is rewritten unless someone edits it.
+Basic moderation and admin
+* Protection from password spam
+* Rate limiting of weird actors
+* soft deletion that admins can undo, hidden revisions 
+* backups, import and export of a folder of .md files
+
+**Limitations:** 
+Page size is capped at 2MB, 20,000 links, and 500 tags. 
+Pages above 100 KB, and tables or markup that take much work, are laid out by a second process with its own limits on time and memory, one at a time; if it fails, readers get a link to the plain text. On Linux the system keeps those limits; on a Mac and on Windows the process watches itself, which is less strict.
+
+Raw HTML in a page is dropped on purpose.
+
+**Left to heavier flavors of Naiad:** 
+* tags as categories, 
+* comments, 
+* infoboxes, navigation boxes, 
+* picture uploads, 
+* drafts 
+This version will aim to be able to read the output of more complex md editors; see `FORMAT.md`. 
+
+**For agents:** 
+`./naiad token NAME` prints a token. 
+`GET /w/TITLE?raw` returns the text and its version in `ETag`. 
+`PUT /w/TITLE` with `Authorization: Bearer TOKEN`, `If-Match: VERSION` and the new text saves it. This requires a version, else an existing page is refused, so nothing is overwritten by accident. 
+`GET /w/TITLE?brief` returns four lines of plain text, for slow lines and small screens: title, first line, last change (UTC) and source.
+
+**Editor:** 
+`ed/` uses the Atomic Editor component on CodeMirror 6. 
+`ed/blocks.js` shows tables and pictures; an edit in a table cell changes only that cell. 
+The lines between `---` at the top of a page are edited under "Tags and details". No text is rewritten unless someone edits it.
 
 **Search:** all words must occur. Quotes make a phrase, and `plou*` matches beginnings. Pages with the words in the title come first. For very common words only the first 20,000 matches are ranked.
 
