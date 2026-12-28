@@ -114,6 +114,7 @@ func (k *keptShort) make(s *Server, sub string) error {
 	if k.books.Load() == nil || now != k.state {
 		var out []shortBook
 		if limit > 0 {
+			defer sparing()()
 			books, err := readBooks(s.r, sub, "")
 			if err != nil {
 				return err
