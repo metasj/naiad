@@ -64,6 +64,14 @@ func TestShort(t *testing.T) {
 			t.Error(u, w.StatusCode)
 		}
 	}
+	// With a page about the import, the shared line stands above, with all printed pages of this page.
+	do("PUT", "/w/source:Britannica 3rd Ed", ann, "---\nof: "+work+"\nin: Britannica\nshort: 3rd Ed.\n---\nWho made it.\n")
+	_, b = do("GET", "/w/Britannica/Steris", "", "")
+	for _, want := range []string{`class="srcline"`, "<i>source</i>", `vol. 17, pp. <a href="https://example.org/2">2</a>-<a href="https://example.org/3">3</a>.`} {
+		if !strings.Contains(b, want) {
+			t.Errorf("no %s in the source line", want)
+		}
+	}
 	// A correction shows at once, on the pages of its neighbours too.
 	_, raw := do("GET", "/w/Britannica/Steris?raw", "", "")
 	change("/w/Britannica/Steris", strings.Replace(raw, "a plant", "a genus of plants", 1))

@@ -172,6 +172,7 @@ type shortRow struct {
 	Title, Name, At string
 	Leaf            template.HTML // where it is in print, on the first entry of a printed page
 	Body            template.HTML
+	Remarks         template.HTML // what the lines above the text say about this one alone
 	Hit             bool
 	Longer          []shortLink // longer articles that stand here in print
 }
@@ -227,6 +228,10 @@ func showShort(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev i
 				return true
 			}
 		}
+	}
+	if err := s.shortSource(d, in); err != nil {
+		fail(w, err)
+		return true
 	}
 	s.html(w, r, "short", p.Title, d)
 	return true
@@ -288,6 +293,13 @@ func (s *Server) shortData(sub string, b shortBook, at int, p *Page, rev int64) 
 		}
 		return l
 	}
+	if texts[b.list[from].page] == nil || texts[b.list[to].page] == nil {
+		return nil, nil // deleted since the list was made
+	}
+	sources, err := s.sources()
+	if err != nil {
+		return nil, err
+	}
 	var rows []shortRow
 	var longer []shortLink
 	leaf := int32(-1)
@@ -310,6 +322,13 @@ func (s *Server) shortData(sub string, b shortBook, at int, p *Page, rev int64) 
 		if row.Body, err = s.shortBody(x, row); err != nil {
 			return nil, err
 		}
+		if y, _ := sourceOf(sources, x.head.Work); y != nil {
+			if t := x.head.remarks(y); t != "" {
+				if row.Remarks, err = s.on(x.title).oneLine(t); err != nil {
+					return nil, err
+				}
+			}
+		}
 		if e.leaf != leaf || row.Hit {
 			if row.Leaf, err = s.on(x.title).renderInside(x.leaf); err != nil {
 				return nil, err
@@ -320,7 +339,7 @@ func (s *Server) shortData(sub string, b shortBook, at int, p *Page, rev int64) 
 		rows = append(rows, row)
 	}
 	d := map[string]any{"P": p, "Body": template.HTML(""), "Tags": tagsOf(p.Text), "Missing": false, "Old": false, "Rev": rev, "Key": s.version(rev).Key, "Rows": rows, "Work": b.name, "Name": shortName(b.name), "Year": b.at,
-		"WorkTitle": sub + "/" + b.name, "Vol": int(b.list[from].vol), "From": int(b.list[from].leaf), "To": int(b.list[to].leaf), "At": ""}
+		"First": texts[b.list[from].page], "Last": texts[b.list[to].page], "WorkTitle": sub + "/" + b.name, "Vol": int(b.list[from].vol), "From": int(b.list[from].leaf), "To": int(b.list[to].leaf), "At": ""}
 	if !me.now {
 		d["At"] = b.at
 	}
@@ -339,6 +358,37 @@ func (s *Server) shortData(sub string, b shortBook, at int, p *Page, rev int64) 
 	return d, nil
 }
 
+// shortSource puts the line about the source together, for all printed pages that are shown.
+func (s *Server) shortSource(d map[string]any, in *Subwiki) error {
+	delete(d, "Source") // that of the one entry
+	all, err := s.sources()
+	if err != nil {
+		return err
+	}
+	first, last := d["First"].(*shortText), d["Last"].(*shortText)
+	x, short := sourceOf(all, first.head.Work)
+	a, z := first.head.Leaves(), last.head.Leaves()
+	if x == nil || len(a) == 0 || len(z) == 0 {
+		return nil
+	}
+	link := func(l Leaf) string {
+		if strings.HasPrefix(l.To, "http") {
+			return "[" + l.Label + "](" + l.To + ")"
+		}
+		return "[[" + l.To + "|" + l.Label + "]]"
+	}
+	h := first.head
+	h.Parents, h.Place = nil, "p. "+link(a[0])
+	if a[0].Label != z[0].Label {
+		h.Place = "pp. " + link(a[0]) + "-" + link(z[0])
+	}
+	if v, _ := d["Vol"].(int); v > 0 {
+		h.Place = "vol. " + strconv.Itoa(v) + ", " + h.Place
+	}
+	d["Source"], err = s.on(d["P"].(*Page).Title).sourceLine(h, x, short, in)
+	return err
+}
+
 // shortName makes "3rd Ed" of "Encyclopædia Britannica, third edition".
 func shortName(work string) string {
 	_, l, ok := strings.Cut(work, ", ")
@@ -354,6 +404,7 @@ func shortName(work string) string {
 
 type shortText struct {
 	title, body, leaf string
+	head              Head
 	rev               int64
 	words             int
 	now               bool // the page shows this text by itself, without ?at=
@@ -389,6 +440,9 @@ func (s *Store) shortTexts(ids []int64, edition string) (map[int64]*shortText, e
 			return nil, err
 		}
 		x.body, x.leaf = afterPlace(t)
+		if h, body, ok := parseHead(t); ok {
+			x.head, x.body = h, strings.TrimSpace(body)
+		}
 	}
 	return out, rows.Err()
 }
