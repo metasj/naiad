@@ -247,6 +247,32 @@ func TestWrongPasswords(t *testing.T) {
 	}
 }
 
+func TestFrom(t *testing.T) {
+	const here, there = "127.0.0.1:5000", "203.0.113.9:5000"
+	for _, x := range []struct {
+		peer, want string
+		sent       []string // one header line each
+	}{
+		{here, "127.0.0.1", nil},
+		{here, "192.0.2.7", []string{"192.0.2.7"}},
+		{here, "192.0.2.7", []string{"198.51.100.1, 192.0.2.7"}},
+		{here, "192.0.2.7", []string{"198.51.100.1", "192.0.2.7"}}, // the server in front added a line of its own
+		{here, "192.0.2.7", []string{"198.51.100.1", "198.51.100.2, 192.0.2.7"}},
+		{here, "127.0.0.1", []string{"198.51.100.1", "unknown"}},
+		{"[::1]:5000", "2001:db8:1:2::", []string{"198.51.100.1", "2001:db8:1:2:3::4"}},
+		{there, "203.0.113.9", []string{"198.51.100.1", "192.0.2.7"}}, // no server in front
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = x.peer
+		for _, l := range x.sent {
+			r.Header.Add("X-Forwarded-For", l)
+		}
+		if a := from(r); a != x.want {
+			t.Errorf("%s with %q: %s, want %s", x.peer, x.sent, a, x.want)
+		}
+	}
+}
+
 func TestBrief(t *testing.T) {
 	for _, x := range [][3]string{
 		{"---\nid: 1\n---\n# Wheat\n*A note by script.*\n\n[[EB2|Britannica]], vol. 10. Published 1784.\n\n**WHEAT**, in botany.\n\nMore.", "WHEAT, in botany.", "Britannica, vol. 10. Published 1784."},

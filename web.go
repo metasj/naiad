@@ -254,11 +254,13 @@ func tries(from string, add int) int {
 	return wrong.n[from]
 }
 
-// from is the address a request comes from. Only a server in front on this machine is believed about it.
+// from is the address a request comes from. Only a server in front on this machine is believed about it,
+// and only its own word, the last one: a visitor can send this header too, even as lines of its own.
 func from(r *http.Request) string {
 	h, _, _ := net.SplitHostPort(r.RemoteAddr)
 	ip := net.ParseIP(h)
-	if f := r.Header.Get("X-Forwarded-For"); ip.IsLoopback() && f != "" {
+	if l := r.Header.Values("X-Forwarded-For"); ip.IsLoopback() && len(l) > 0 {
+		f := l[len(l)-1]
 		if p := net.ParseIP(strings.TrimSpace(f[strings.LastIndex(f, ",")+1:])); p != nil {
 			ip = p
 		}
