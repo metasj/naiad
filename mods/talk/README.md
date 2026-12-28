@@ -4,7 +4,7 @@ Needs `notes`. A reader picks a language above the comments. Each comment then s
 
 - **On first read.** A translation is made when someone first has the comment open in that language, and is then kept in the wiki file. Only the page's script asks for it, so a crawler sets nothing to work.
 - **While the page is open,** new comments and finished translations come in every two seconds, and every fifteen after some quiet minutes. Half-written comments are left alone.
-- **To correct one,** use the pencil below it. Every version stays, an earlier one can be used again, and corrections are in recent changes. An admin can hide a version. A machine never writes over an editor.
+- **To correct one,** use the pencil below it. Every version stays, an earlier one can be used again, and corrections are in recent changes. A moderator can hide a version. A machine never writes over an editor.
 - **Closed comments** show the translations they have, but no new ones are made.
 
 The wiki does no translating. It keeps a list of what readers wait for, and `translator.py` fetches from it, on any machine that can reach the wiki:

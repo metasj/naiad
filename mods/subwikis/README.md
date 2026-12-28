@@ -16,7 +16,7 @@ Any page can have others under it. `Britannica/Wheat` is a page under `Britannic
 
 **Standard layout.** A page with others under it that has none of these blocks shows the standard one below its text, and `X/Contents` has the standard text until someone writes it. The standard texts are pages too: `d/template/Contents`, `d/template/Overview`, `d/template/Overview (published)` and `d/template/Overview (view)`. A change there shows on every page that uses them. Signed-in editors find the links at the foot of the page.
 
-**Lines at the top** of the article hold for all pages under it. Everyone can write the article, but only admins change these lines once it is a published work or a view, or make it one:
+**Lines at the top** of the article hold for all pages under it. Everyone can write the article, but only moderators change these lines once it is a published work or a view, or make it one:
 
     ---
     kind: published
@@ -27,7 +27,7 @@ Any page can have others under it. `Britannica/Wheat` is a page under `Britannic
 
 - `kind: published` is for texts published elsewhere: new pages come only from the commands `import-history` and `subwikis`, and keep the titles of their source. Every edit is a correction of the transcription: it keeps the date and source of the text, one second later than the version it corrects (see the module history).
 - `title` is the full name, shown to readers, for a page with a shorter name. `language` is the default language of the pages; titles then need no folder such as `fr/`. A single page can name another one with its own `language:` line, so that it does not count as the same word; the lists by language do not read that line yet.
-- `curators` lets only these editors and admins correct; without that line every editor can. Comments stay open.
+- `curators` lets only these editors and the moderators correct; without that line every editor can. Comments stay open.
 
 **Views.** `kind: view` with `draws: Britannica, Encyclopedie` and `before: 1800` is a look at other works: only texts from before that year. It has no pages of its own. `/w/Before_1800/Wheat` shows what they say about wheat, and the module map shows them all in one picture.
 

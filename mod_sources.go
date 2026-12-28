@@ -61,10 +61,10 @@ func init() {
 			if !is {
 				return nil
 			}
-			var admin bool // its top sets the first line of thousands of articles
-			tx.QueryRow(`select u.admin from users u join revisions r on r.author=u.name where r.id=?`, p.Rev).Scan(&admin)
-			if !admin {
-				return Refused("Only admins can change this page, because the first line of many articles comes from \"label:\" and \"hide:\" at its top. Everyone can comment on it.")
+			var may bool // its top sets the first line of thousands of articles
+			tx.QueryRow(`select u.admin or u.name in moderators from users u join revisions r on r.author=u.name where r.id=?`, p.Rev).Scan(&may)
+			if !may {
+				return Refused("Only moderators can change this page, because the first line of many articles comes from \"label:\" and \"hide:\" at its top. Everyone can comment on it.")
 			}
 			return nil
 		},

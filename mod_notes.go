@@ -196,7 +196,7 @@ func (s *Store) note(id int64) (*Note, error) {
 // ---- Finding words of the shown page in its Markdown
 
 var hiddenMarkup = regexp.MustCompile("^(?:\\[@[\\pL\\pN_][^\\]\\[\n]*\\]|\\[\\^[^\\]\\s]+\\]|!\\[\\[[^\\]\n]*\\]\\]|\\[\\[[^\\]|\n]*\\||\\[\\[|\\]\\]|\\]\\([^)\\s]*\\)|\\[|\\*+|`+|~~)")
-var lineMarkup = regexp.MustCompile(`^[ \t]*(?:\[\^[^\]\s]+\]:[ \t]*|#{1,6} +|(?:> ?)+(?:\[!\w+\][ \t]*)?|[-*+] +|\d+[.)] +|\|[ :|-]*\|[ \t]*(?:\n|$)|\|)`)
+var lineMarkup = regexp.MustCompile(`^[ \t]*(?:\[\^[^\]\s]+\]:[ \t]*|#{1,6} +|(?:> ?)+(?:\[!\w+\][+-]?[ \t]*)?|[-*+] +|\d+[.)] +|\|[ :|-]*\|[ \t]*(?:\n|$)|\|)`)
 
 // shown gives the words of a text without its markup, and where each byte came from.
 func shown(src string) (string, []int) {
@@ -563,8 +563,8 @@ func (s *Server) changeNote(w http.ResponseWriter, r *http.Request) {
 		}
 		_, err = s.w.Exec(`update notes set state=?, closed_by=? where id=?`, state, by, id)
 	case "hide", "show":
-		if !u.Admin {
-			http.Error(w, "Only admins can do this.", http.StatusForbidden)
+		if !u.Moderator {
+			http.Error(w, "Only moderators can do this.", http.StatusForbidden)
 			return
 		}
 		_, err = s.w.Exec(`update notes set hidden=? where id=?`, do == "hide", id)
@@ -579,10 +579,10 @@ func (s *Server) changeNote(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, pageURL(n.Title)+"#note-"+fmt.Sprint(id), http.StatusSeeOther)
 }
 
-// pageNotes gives a page's notes with the replies under each. Hidden ones are for admins.
+// pageNotes gives a page's notes with the replies under each. Hidden ones are for moderators.
 func (s *Server) pageNotes(page int64, u *User) (open, closed []*Note, err error) {
 	where := `n.page=? order by n.id limit 1000`
-	if u == nil || !u.Admin {
+	if u == nil || !u.Moderator {
 		where = `n.page=? and n.hidden=0 order by n.id limit 1000`
 	}
 	l, err := s.notes(where, page)

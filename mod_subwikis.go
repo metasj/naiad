@@ -93,13 +93,13 @@ func init() {
 				return err
 			}
 			u := &User{}
-			tx.QueryRow(`select u.name, u.admin from users u join revisions r on r.author=u.name where r.id=?`, p.Rev).Scan(&u.Name, &u.Admin)
+			tx.QueryRow(`select u.name, u.admin or u.name in moderators from users u join revisions r on r.author=u.name where r.id=?`, p.Rev).Scan(&u.Name, &u.Moderator)
 			w, _ := within(all, p.Title)
 			if w != nil && w.View {
 				return Refused(w.Shown() + " is a view of other works and has no pages of its own.")
 			}
 			if w != nil && w.Source {
-				if was == 0 && !(u.Admin && mayAdd(p)) {
+				if was == 0 && !(u.Moderator && mayAdd(p)) {
 					return Refused("Pages of " + w.Name + " are only added in bulk, from a source.")
 				}
 				if err = w.refuses(u); err != nil {
@@ -110,7 +110,7 @@ func init() {
 				}
 				return keepDate(tx, p.Rev, was)
 			}
-			if u.Admin || strings.Contains(p.Title, "/") {
+			if u.Moderator || strings.Contains(p.Title, "/") {
 				return nil
 			}
 			old := ""
@@ -124,7 +124,7 @@ func init() {
 				}
 			}
 			if (charterText(p.Title, old) || charterText(p.Title, p.Text)) && workSettings(old) != workSettings(p.Text) {
-				return Refused("Only admins can change these lines at the top: kind, title, language, curators, draws, before. They hold for all pages under this one.")
+				return Refused("Only moderators can change these lines at the top: kind, title, language, curators, draws, before. They hold for all pages under this one.")
 			}
 			return nil
 		},
@@ -190,7 +190,7 @@ type Subwiki struct {
 
 // refuses says why someone can't correct a source text.
 func (w Subwiki) refuses(u *User) error {
-	if !w.Source || len(w.Curators) == 0 || u.Admin || slices.ContainsFunc(w.Curators, func(n string) bool { return strings.EqualFold(n, u.Name) }) {
+	if !w.Source || len(w.Curators) == 0 || u.Moderator || slices.ContainsFunc(w.Curators, func(n string) bool { return strings.EqualFold(n, u.Name) }) {
 		return nil
 	}
 	return Refused("Only its curators can correct the texts of " + w.Name + ". Say in a comment what is wrong.")

@@ -8,10 +8,10 @@ import {suggest} from "../../ed/links.js"
 import {open, close, button, oneLine, el} from "../../ed/popup.js"
 import "./editor.css"
 
-const OLD=/^ {0,3}:::[ \t]*(infobox|navbox)[ \t]*$/, NEW=/^ {0,3}> ?\[!(infobox|navbox)\][ \t]*(.*)$/, QUOTED=/^ {0,3}> ?/, END=/^ {0,3}:::[ \t]*$/, NAV=/^!\[\[([^\]|#\n]+)\]\]\s*$/, PIC=/\.(jpe?g|png|gif|webp|svg|tiff?)$/i
+const OLD=/^ {0,3}:::[ \t]*(infobox|navbox)[ \t]*$/, NEW=/^ {0,3}> ?\[!(infobox|navbox)\][+-]?[ \t]*(.*)$/i, OTHER=/^ {0,3}> ?(\||# |#{3,6} )/, QUOTED=/^ {0,3}> ?/, END=/^ {0,3}:::[ \t]*$/, NAV=/^!\[\[([^\]|#\n]+)\]\]\s*$/, PIC=/\.(jpe?g|png|gif|webp|svg|tiff?)$/i
 const TOP=["title","image","caption"]
 
-const kindOf=t=>(t.match(NEW)||t.match(OLD)||[])[1]
+const kindOf=t=>(t.match(NEW)||t.match(OLD)||[])[1]?.toLowerCase()
 // The number of the line after the box that starts at line i. line(k) gives a line, or undefined after the last one.
 function after(line,i){const quoted=NEW.test(line(i));let k=i+1
   for(let t;(t=line(k))!==undefined&&(quoted?QUOTED.test(t):t.trim());k++)if(!quoted&&END.test(t))return k+1
@@ -169,6 +169,7 @@ function choose(view,rect){
 hooks.kinds.push({name:"box",solid:true,
   match(doc,l){if(!/:::|\[!/.test(l.text)||!kindOf(l.text))return null
     const last=after(k=>k<=doc.lines?doc.line(k).text:undefined,l.number)-1
+    for(let k=l.number+1;k<=last;k++)if(OTHER.test(doc.line(k).text))return null // an Obsidian theme's box with headings and tables
     return {from:l.from,to:doc.line(last).to,last}},
   widget:(b,state)=>new Box(state.sliceDoc(b.from,b.to),inline)})
 hooks.kinds.push({name:"nav",solid:true,

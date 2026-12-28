@@ -339,7 +339,7 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request) {
 	}
 	cache := "max-age=86400"
 	if p, err := s.find(filepath.Base(path)); err == nil && p.Deleted {
-		if u := s.user(r); u == nil || !u.Admin {
+		if u := s.user(r); u == nil || !u.Moderator {
 			http.NotFound(w, r)
 			return
 		}

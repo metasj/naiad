@@ -309,15 +309,15 @@ func (s *Server) talkSay(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	n, err := s.note(id)
 	t := tongue(r.PostFormValue("lang"))
-	if err != nil || t == nil || n.Hidden && !u.Admin {
+	if err != nil || t == nil || n.Hidden && !u.Moderator {
 		http.NotFound(w, r)
 		return
 	}
 	text, model, from := strings.TrimSpace(strings.ToValidUTF8(r.PostFormValue("text"), "\uFFFD")), short(r.PostFormValue("model")), tongue(r.PostFormValue("from"))
 	switch do := r.PostFormValue("do"); {
 	case do == "hide" || do == "show":
-		if !u.Admin {
-			http.Error(w, "Only admins can do this.", http.StatusForbidden)
+		if !u.Moderator {
+			http.Error(w, "Only moderators can do this.", http.StatusForbidden)
 			return
 		}
 		_, err = s.w.Exec(`update talk_texts set hidden=? where id=? and note=?`, do == "hide", r.PostFormValue("said"), id)
@@ -382,7 +382,7 @@ func (s *Server) talkOne(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	n, err := s.note(id)
 	t := tongue(r.FormValue("lang"))
-	if err != nil || t == nil || n.Hidden && (u == nil || !u.Admin) {
+	if err != nil || t == nil || n.Hidden && (u == nil || !u.Moderator) {
 		http.NotFound(w, r)
 		return
 	}
@@ -404,7 +404,7 @@ func (s *Server) talkOne(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
-		if x.Hidden && (u == nil || !u.Admin) {
+		if x.Hidden && (u == nil || !u.Moderator) {
 			continue
 		}
 		if now == "" && !x.Hidden {

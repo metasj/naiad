@@ -51,8 +51,8 @@ var standardTexts = map[string]string{
 var liveBlocks = map[string]func(s *Server, w util.BufWriter, of string, set map[string]string) error{"contents": contentsBlock}
 
 var (
-	liveOpen = regexp.MustCompile(`^ {0,3}> ?\[!(contents|map)\]`)
-	liveAny  = regexp.MustCompile(`(?m)^ {0,3}> ?\[!(contents|map)\]`)
+	liveOpen = regexp.MustCompile(`^ {0,3}> ?\[!(?i:(contents|map))\]`)
+	liveAny  = regexp.MustCompile(`(?m)^ {0,3}> ?\[!(?i:contents|map)\]`)
 	liveKind = ast.NewNodeKind("Live")
 )
 
@@ -71,10 +71,10 @@ func (*liveBlock) RegisterFuncs(renderer.NodeRendererFuncRegisterer) {}
 func (*liveBlock) Open(_ ast.Node, r text.Reader, _ parser.Context) (ast.Node, parser.State) {
 	line, _ := r.PeekLine()
 	m := liveOpen.FindSubmatch(line)
-	if m == nil || liveBlocks[string(m[1])] == nil {
+	if m == nil || liveBlocks[strings.ToLower(string(m[1]))] == nil {
 		return nil, parser.NoChildren
 	}
-	return &liveBlock{kind: string(m[1]), set: map[string]string{}}, parser.NoChildren
+	return &liveBlock{kind: strings.ToLower(string(m[1])), set: map[string]string{}}, parser.NoChildren
 }
 func (*liveBlock) Continue(n ast.Node, r text.Reader, _ parser.Context) parser.State {
 	line, _ := r.PeekLine()

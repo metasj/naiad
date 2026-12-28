@@ -53,6 +53,9 @@ const (
 )
 
 func init() {
+	distrust = func(s *Server, name string) error {
+		return s.setClass(name, messy, "A moderator took out its edits")
+	}
 	register(Module{Name: "hold", Schema: holdSchema, Take: takeHeld, Own: ownHeld, Guard: holdGuard, Data: holdData,
 		Start: func(s *Store) error {
 			var n int64
@@ -139,7 +142,7 @@ func (s *Server) doubt(name, title, text string) string {
 }
 
 func takeHeld(s *Server, u *User, title, text, comment string, base int64) (bool, error) {
-	if u.Admin {
+	if u.Moderator {
 		return false, nil
 	}
 	class, _ := s.class(u.Name)
@@ -333,7 +336,7 @@ func holdData(s *Server, r *http.Request, u *User, page string, d map[string]any
 }
 
 func holdGuard(s *Server, r *http.Request, u *User) error {
-	if u == nil || u.Admin {
+	if u == nil || u.Moderator {
 		return nil
 	}
 	for _, x := range []string{"/note", "/report/", "/upload", "/correct/", "/undo", "/rename", "/talk/"} {
@@ -351,7 +354,7 @@ func holdGuard(s *Server, r *http.Request, u *User) error {
 // reviewer says how much u's judgement counts: 2 for moderators, 1 for clean accounts whose first edit
 // has stood for an hour. senior is true for accounts older than a week, who also hear appeals.
 func (s *Server) reviewer(u *User) (level int, senior bool) {
-	if s.moderates(u) {
+	if u != nil && u.Moderator {
 		return 2, true
 	}
 	if class, _ := s.class(u.Name); class != "" {

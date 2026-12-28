@@ -253,9 +253,9 @@ func basicBoxes(s string) string {
 
 var (
 	boxMark   = regexp.MustCompile(`^:::[ \t]*[a-z][\w-]*$`) // one word: ":::yes, I agree" is a reply in a MediaWiki talk page
-	quotedBox = regexp.MustCompile(`(?m)^ {0,3}> ?\[!(?:infobox|navbox)\].*(?:\n {0,3}>.*)*$`)
-	ownBox    = regexp.MustCompile(`(?m)^ {0,3}> ?\[!(?:infobox|navbox|map|contents)\].*(?:\n {0,3}>.*)*$`)
-	quoteMark = regexp.MustCompile(`^ {0,3}> ?(?:\[!\w+\])?`)
+	quotedBox = regexp.MustCompile(`(?m)^ {0,3}> ?\[!(?i:infobox|navbox)\].*(?:\n {0,3}>.*)*$`)
+	ownBox    = regexp.MustCompile(`(?m)^ {0,3}> ?\[!(?i:infobox|navbox|map|contents)\].*(?:\n {0,3}>.*)*$`)
+	quoteMark = regexp.MustCompile(`^ {0,3}> ?(?:\[!\w+\][+-]?)?`)
 )
 
 // render turns Markdown into HTML. More options can be given, made from the text and what goldmark gets to read.
@@ -310,8 +310,8 @@ func (s *Server) layOut(text string, more ...func(body, src string) goldmark.Opt
 // ---- Accounts
 
 type User struct {
-	Name  string
-	Admin bool
+	Name             string
+	Admin, Moderator bool // moderators curate; admins also block accounts. Every admin is a moderator
 }
 
 func hash(t string) string { h := sha256.Sum256([]byte(t)); return hex.EncodeToString(h[:]) }
@@ -328,7 +328,7 @@ func (s *Server) user(r *http.Request) *User {
 		return nil
 	}
 	u := &User{}
-	if s.r.QueryRow(`select name, admin from sessions join users on name=user where token=? and expires>?`, hash(t), time.Now().Unix()).Scan(&u.Name, &u.Admin) != nil {
+	if s.r.QueryRow(`select name, admin, admin or name in moderators from sessions join users on name=user where token=? and expires>?`, hash(t), time.Now().Unix()).Scan(&u.Name, &u.Admin, &u.Moderator) != nil {
 		return nil
 	}
 	return u
@@ -543,7 +543,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 	u := s.user(r)
 	p, err := s.find(title)
 	missing := err != nil || p.Deleted
-	if err == nil && p.Deleted && u != nil && u.Admin && !q.Has("edit") {
+	if err == nil && p.Deleted && u != nil && u.Moderator && !q.Has("edit") {
 		missing = false
 	}
 	if err != nil && !strings.Contains(err.Error(), "no rows") {
@@ -577,8 +577,8 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
-		if hidden && (u == nil || !u.Admin) {
-			http.Error(w, "An admin has hidden this version.", http.StatusForbidden)
+		if hidden && (u == nil || !u.Moderator) {
+			http.Error(w, "A moderator has hidden this version.", http.StatusForbidden)
 			return
 		}
 	}
@@ -630,7 +630,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		for rows.Next() {
 			var x row
 			rows.Scan(&x.ID, &x.Time, &x.Size, &x.Author, &x.Comment, &x.Hidden)
-			if x.Hidden && (u == nil || !u.Admin) {
+			if x.Hidden && (u == nil || !u.Moderator) {
 				x.Author, x.Comment = "", ""
 			}
 			l = append(l, x)
@@ -910,8 +910,8 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 	u := s.user(r)
-	if u == nil || !u.Admin {
-		http.Error(w, "Only admins can do this.", http.StatusForbidden)
+	if u == nil || !u.Moderator {
+		http.Error(w, "Only moderators can do this.", http.StatusForbidden)
 		return
 	}
 	if t := r.URL.Query().Get("delete"); r.Method == "GET" && t != "" {

@@ -34,6 +34,7 @@ create table if not exists tags(tag text not null, page integer not null, primar
 create index if not exists tags_page on tags(page);
 create virtual table if not exists search using fts5(title, body, content='', contentless_delete=1, tokenize="unicode61 remove_diacritics 2");
 create table if not exists users(name text primary key, hash text not null, admin integer not null default 0);
+create table if not exists moderators(name text primary key) without rowid;
 create table if not exists sessions(token text primary key, user text not null, expires integer not null);
 `
 
@@ -51,7 +52,7 @@ var (
 	zr, _       = zstd.NewReader(nil)
 	ErrConflict = errors.New("Someone else changed the same lines. Your text is still here: copy it, reload, and add your change again.")
 	ErrTitle    = errors.New("A title needs 1 to 250 bytes and cannot contain [ ] | # < > or line breaks.")
-	ErrDeleted  = errors.New("This page was deleted. An admin can restore it.")
+	ErrDeleted  = errors.New("This page was deleted. A moderator can restore it.")
 )
 
 func pack(s string) []byte { return zw.EncodeAll([]byte(s), nil) }
@@ -444,7 +445,7 @@ func basicSigned(s *Store, rev int64) (name, day string) {
 	return name, time.Unix(t, 0).UTC().Format("2 January 2006")
 }
 
-// setDeleted hides a page from everyone but admins, or brings it back.
+// setDeleted hides a page from everyone but moderators, or brings it back.
 func (s *Store) setDeleted(p *Page, del bool) error {
 	tx, err := s.w.Begin()
 	if err != nil {

@@ -37,7 +37,7 @@ func TestClean(t *testing.T) {
 	say("D", "rubbish\n", "bad")
 	say("D", "rubbish\n\nmore\n", "ann") // needs a person
 	var c cleaned
-	if err := s.clean("bad", &User{Name: "mod"}, &c); err != nil {
+	if err := s.clean("bad", &User{Name: "mod", Admin: true}, &c); err != nil {
 		t.Fatal(err)
 	}
 	if p, _ := st.load("A"); p.Text != "one\n\ntwo\n\nthree\n\nfour\n" {
@@ -55,7 +55,7 @@ func TestClean(t *testing.T) {
 	if b, _ := accountState(st.r, "bad"); !b {
 		t.Error("not blocked")
 	}
-	if s.clean("ann", &User{Name: "mod"}, &c) != nil || s.clean("nobody", nil, &c) == nil {
+	if s.clean("ann", &User{Name: "mod", Admin: true}, &c) != nil || s.clean("nobody", &User{Name: "mod", Admin: true}, &c) == nil {
 		t.Error("who can be cleaned")
 	}
 }
@@ -71,7 +71,8 @@ func TestPatrolPage(t *testing.T) {
 	for _, n := range []string{"boss", "mod", "bad", "ann"} {
 		st.w.Exec(`insert into users values(?,'x',?)`, n, n == "boss")
 	}
-	st.w.Exec(`insert into joined values('mod',?,'moderator'),('bad',?,'')`, now, now)
+	st.w.Exec(`insert into joined values('mod',?,''),('bad',?,'')`, now, now)
+	st.w.Exec(`insert into moderators values('mod')`)
 	keys := map[string]string{"": ""}
 	for _, n := range []string{"boss", "mod", "bad", "ann"} {
 		keys[n], _ = s.newSession(n, time.Hour)
@@ -127,8 +128,47 @@ func TestPatrolPage(t *testing.T) {
 	if b := ask("mod", "POST", "do=slow&minutes=0&page=1").Body.String(); strings.Contains(b, "more min") {
 		t.Error("still slow")
 	}
-	if b := ask("mod", "POST", "do=clean&name=bad&page=1").Body.String(); !strings.Contains(b, "Blocked bad. Edits taken out: 6.") || strings.Contains(b, `value="bad"`) {
+	// A moderator takes the edits out, and only an admin blocks.
+	if b := ask("mod", "POST", "do=clean&name=bad&page=1").Body.String(); !strings.Contains(b, "Cleaned up after bad. Edits taken out: 6.") || strings.Contains(b, `value="bad"`) {
 		t.Error(b)
+	}
+	if b, _ := accountState(st.r, "bad"); b {
+		t.Error("a moderator blocked")
+	}
+	account := func(who, do string) int {
+		r := httptest.NewRequest("POST", "/accounts", strings.NewReader("name="+do))
+		r.Header.Set("Authorization", "Bearer "+keys[who])
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	for _, x := range []struct {
+		who, do string
+		code    int
+	}{{"ann", "bad&do=trust", 403}, {"mod", "bad&do=block", 403}, {"mod", "bad&do=trust", 303}, {"boss", "bad&do=block", 303}, {"mod", "bad&do=trust", 403}, {"mod", "bad&do=unblock", 403}} {
+		if c := account(x.who, x.do); c != x.code {
+			t.Error(x, c)
+		}
+	}
+	if b := ask("boss", "POST", "do=clean&name=ann&page=1").Body.String(); !strings.Contains(b, "Blocked ann.") {
+		t.Error(b)
+	}
+	// Moderators delete and restore; blocking one ends the role.
+	st.save("Page", "text\n", "boss", "", 0)
+	admin := func(who, form string) int {
+		r := httptest.NewRequest("POST", "/admin", strings.NewReader(form))
+		r.Header.Set("Authorization", "Bearer "+keys[who])
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if a, b, c := admin("mod", "title=Page&do=delete"), admin("mod", "title=Page&do=restore"), account("boss", "mod&do=block"); a != 303 || b != 303 || c != 303 {
+		t.Error("moderator", a, b, c)
+	}
+	if c := admin("mod", "title=Page&do=delete"); c != 403 {
+		t.Error("still a moderator after the block", c)
 	}
 }
 
@@ -160,7 +200,7 @@ func TestCleanAfterHidden(t *testing.T) {
 			t.Fatal(err)
 		}
 		var c cleaned
-		if err := s.clean(who, &User{Name: "mod"}, &c); err != nil {
+		if err := s.clean(who, &User{Name: "mod", Admin: true}, &c); err != nil {
 			t.Fatal(err)
 		}
 	}

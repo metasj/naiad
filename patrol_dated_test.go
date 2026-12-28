@@ -51,7 +51,7 @@ func TestCleanDated(t *testing.T) {
 	s.save("D", "ann first\n\nthird [[D3]]\n\nrubbish\n", "ann", "", p.Rev)
 
 	var c cleaned
-	if err := s.clean("bad", &User{Name: "mod"}, &c); err != nil {
+	if err := s.clean("bad", &User{Name: "mod", Admin: true}, &c); err != nil {
 		t.Fatal(err)
 	}
 	for x, want := range map[string]string{"A": "third [[A3]]\n", "B": "rubbish and a repair\n", "C": "third [[C3]]\n", "D": "ann first\n\nthird [[D3]]\n"} {

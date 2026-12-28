@@ -23,6 +23,8 @@ const usage = `naiad [-db FILE] COMMAND
   export FOLDER       write every page as a .md file
   backup FILE         write a complete copy while the wiki keeps running
   user NAME [admin]   add an account or change its password; prints the password
+  moderator NAME [off]  let an account delete, restore and hide, and set up published
+                      works; only admins block accounts
   token NAME          print a one-year access token for an agent or a tool
 `
 
@@ -110,6 +112,16 @@ func main() {
 		_, err = st.w.Exec(`insert into users values(?,?,?) on conflict(name) do update set hash=excluded.hash, admin=excluded.admin`, flag.Arg(1), string(h), flag.Arg(2) == "admin")
 		check(err)
 		fmt.Println(pw)
+	case "moderator":
+		q := `insert or ignore into moderators select name from users where name=?`
+		if flag.Arg(2) == "off" {
+			q = `delete from moderators where name=?`
+		}
+		_, err := st.w.Exec(q, flag.Arg(1))
+		check(err)
+		var is bool
+		check(st.r.QueryRow(`select admin or name in moderators from users where name=?`, flag.Arg(1)).Scan(&is))
+		fmt.Println(map[bool]string{true: "may moderate", false: "may not moderate"}[is])
 	case "token":
 		var n string
 		check(st.r.QueryRow(`select name from users where name=?`, flag.Arg(1)).Scan(&n))

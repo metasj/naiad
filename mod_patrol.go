@@ -17,33 +17,21 @@ import (
 
 // ---- For moderators
 //
-// A moderator is an account that may block, clean up and slow down, and nothing else an admin can do.
+// Moderators can take out all edits of an account and slow new ones down. Only admins also block the account.
 // GET /patrol shows the accounts to check, once each however much they write. POST /patrol cleans up
 // after an account in one step, slows all new accounts down together, or pauses sign-ups.
 
 func init() {
 	register(Module{Name: "patrol", Guard: patrolGuard,
 		Data: func(s *Server, r *http.Request, u *User, page string, d map[string]any) error {
-			d["Moderates"] = u != nil && s.moderates(u) // for the link in the top line
+			d["Moderates"] = u != nil && u.Moderator // for the link in the top line
 			return nil
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /patrol", s.patrol)
 			m.HandleFunc("POST /patrol", s.patrolDo)
 		},
-		Usage: "  moderator NAME      let an account block others and clean up after them\n",
-		Commands: map[string]func(*Server, []string) error{"moderator": func(s *Server, a []string) error {
-			if len(a) != 1 {
-				return errors.New("naiad moderator NAME")
-			}
-			x, err := s.w.Exec(`insert into joined(name,state) select name,'moderator' from users where name=? on conflict(name) do update set state='moderator'`, a[0])
-			if err == nil {
-				if n, _ := x.RowsAffected(); n == 0 {
-					err = errors.New("there is no such account")
-				}
-			}
-			return err
-		}}})
+	})
 }
 
 // brake holds the limits a moderator has set. They end by themselves, and with the program.
@@ -65,7 +53,7 @@ func patrolGuard(s *Server, r *http.Request, u *User) error {
 		}
 		return nil
 	}
-	if u.Admin || r.URL.Path == "/logout" || r.URL.Path == "/login" || r.URL.Path == "/exists" || r.URL.Path == "/welcome" {
+	if u.Moderator || r.URL.Path == "/logout" || r.URL.Path == "/login" || r.URL.Path == "/exists" || r.URL.Path == "/welcome" {
 		return nil
 	}
 	brake.Lock()
@@ -123,7 +111,7 @@ func (s *Server) watch(after, since int64, newFirst bool, skip, limit int) (l []
 	}
 	rows, err := s.r.Query(`select r.author, coalesce(j.made,0), count(*), sum(not exists(select 1 from revisions x where x.page=r.page and x.id<r.id))
 		from revisions r left join joined j on j.name=r.author join users u on u.name=r.author
-		where r.id>? and r.time>=? and r.author<>'import' and r.hidden=0 and u.admin=0 and coalesce(j.state,'') not in ('blocked','moderator')
+		where r.id>? and r.time>=? and r.author<>'import' and r.hidden=0 and u.admin=0 and u.name not in moderators and coalesce(j.state,'')<>'blocked'
 		group by r.author order by `+order+` limit ? offset ?`, after, since, limit+1, skip)
 	if err != nil {
 		return nil, false, err
@@ -144,7 +132,7 @@ func (s *Server) watch(after, since int64, newFirst bool, skip, limit int) (l []
 // patrol shows moderators the accounts to check. ?json gives those that have edited after version ?after=,
 // with their first six edits still standing.
 func (s *Server) patrol(w http.ResponseWriter, r *http.Request) {
-	if !s.moderates(s.user(r)) {
+	if u := s.user(r); u == nil || !u.Moderator {
 		http.Error(w, "Only moderators can see this.", http.StatusForbidden)
 		return
 	}
@@ -247,7 +235,7 @@ type cleaned struct {
 
 func (s *Server) patrolDo(w http.ResponseWriter, r *http.Request) {
 	u := s.user(r)
-	if !s.moderates(u) {
+	if u == nil || !u.Moderator {
 		http.Error(w, "Only moderators can do this.", http.StatusForbidden)
 		return
 	}
@@ -286,7 +274,7 @@ func (s *Server) patrolDo(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		out, left = c, c.Left
-		said = fmt.Sprintf("Blocked %s. Edits taken out: %d. Pages put back: %d. Pages deleted: %d.", strings.Join(r.PostForm["name"], ", "), c.Undone, c.Restored, c.Deleted)
+		said = fmt.Sprintf(map[bool]string{true: "Blocked", false: "Cleaned up after"}[u.Admin]+" %s. Edits taken out: %d. Pages put back: %d. Pages deleted: %d.", strings.Join(r.PostForm["name"], ", "), c.Undone, c.Restored, c.Deleted)
 	default:
 		http.Error(w, "There is no such action.", http.StatusBadRequest)
 		return
@@ -299,15 +287,19 @@ func (s *Server) patrolDo(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(out)
 }
 
-// clean blocks an account and takes out everything it wrote. Edits by others stay. Admins can still read it all.
+// clean takes out everything an account wrote. Edits by others stay, and moderators can still read it all.
+// An admin also blocks the account with it. After a moderator, its next edits wait for a review where the module hold is there.
 func (s *Server) clean(name string, u *User, c *cleaned) error {
-	var admin bool
-	var state string
-	if s.r.QueryRow(`select u.admin, coalesce(j.state,'') from users u left join joined j on j.name=u.name where u.name=?`, name).Scan(&admin, &state) != nil || admin || state == "moderator" {
+	var staff bool
+	if s.r.QueryRow(`select admin or name in moderators from users where name=?`, name).Scan(&staff) != nil || staff {
 		return Refused("There is no such account, or it is an admin's or a moderator's.")
 	}
-	// Blocked first, so that nothing new comes in while the rest is done.
-	if _, err := s.w.Exec(`insert into joined(name,state) values(?,'blocked') on conflict(name) do update set state='blocked'`, name); err != nil {
+	// This comes first, so that nothing new comes in while the rest is done.
+	if !u.Admin {
+		if err := distrust(s, name); err != nil {
+			return err
+		}
+	} else if _, err := s.w.Exec(`insert into joined(name,state) values(?,'blocked') on conflict(name) do update set state='blocked'`, name); err != nil {
 		return err
 	}
 	rows, err := s.r.Query(`select distinct page from revisions where author=? and author<>'import' and hidden=0`, name)

@@ -28,7 +28,9 @@ import (
 
 const joinSchema = `
 create table if not exists joined(name text primary key, made integer not null default 0, state text not null default '') without rowid;
-create index if not exists revisions_author on revisions(author, time) where author<>'import';`
+create index if not exists revisions_author on revisions(author, time) where author<>'import';
+insert or ignore into moderators select name from joined where state='moderator'; -- as older versions kept them
+update joined set state='trusted' where state='moderator';`
 
 const (
 	newFor      = 24 * time.Hour // an account is new until it is this old
@@ -46,6 +48,7 @@ const (
 // Things a module can do in place of the basic version.
 var (
 	afterJoin = func(next string) string { return next }          // where a new account goes first; next is the page it came from
+	distrust  = func(s *Server, name string) error { return nil } // hold: the account's next edits wait for a review
 	noted     = func(s *Server, name string) string { return "" } // what moderators should know about an account
 )
 
@@ -95,7 +98,7 @@ func accountState(q interface {
 }, name string) (blocked, fresh bool) {
 	var made int64
 	var state string
-	if q.QueryRow(`select made, state from joined where name=?`, name).Scan(&made, &state) != nil {
+	if q.QueryRow(`select made, case when state='' and name in moderators then 'trusted' else state end from joined where name=?`, name).Scan(&made, &state) != nil {
 		return false, false // an admin made it
 	}
 	if state != "" || made == 0 {
@@ -110,7 +113,7 @@ func accountState(q interface {
 }
 
 func joinGuard(s *Server, r *http.Request, u *User) error {
-	if u == nil || u.Admin || r.URL.Path == "/logout" || r.URL.Path == "/login" {
+	if u == nil || u.Moderator || r.URL.Path == "/logout" || r.URL.Path == "/login" {
 		return nil
 	}
 	blocked, fresh := accountState(s.r, u.Name)
@@ -324,7 +327,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, afterJoin(next), http.StatusSeeOther)
 }
 
-// ---- For admins
+// ---- For moderators, and blocking for admins
 
 type visitor struct {
 	Name, State string
@@ -334,8 +337,8 @@ type visitor struct {
 }
 
 func (s *Server) accounts(w http.ResponseWriter, r *http.Request) {
-	if u := s.user(r); u == nil || !u.Admin {
-		http.Error(w, "Only admins can see this.", http.StatusForbidden)
+	if u := s.user(r); u == nil || !u.Moderator {
+		http.Error(w, "Only moderators can see this.", http.StatusForbidden)
 		return
 	}
 	before, err := strconv.ParseInt(r.FormValue("before"), 10, 64)
@@ -365,7 +368,8 @@ func (s *Server) accounts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) changeAccount(w http.ResponseWriter, r *http.Request) {
-	if u := s.user(r); u == nil || !u.Admin {
+	u := s.user(r)
+	if do := r.PostFormValue("do"); u == nil || !u.Admin && (do != "trust" || !u.Moderator) {
 		http.Error(w, "Only admins can do this.", http.StatusForbidden)
 		return
 	}
@@ -374,6 +378,18 @@ func (s *Server) changeAccount(w http.ResponseWriter, r *http.Request) {
 	if s.r.QueryRow(`select admin from users where name=?`, name).Scan(&admin) != nil || admin {
 		http.Error(w, "There is no such account, or it is an admin's.", http.StatusBadRequest)
 		return
+	}
+	if !u.Admin {
+		if blocked, _ := accountState(s.r, name); blocked {
+			http.Error(w, "Only admins can unblock an account.", http.StatusForbidden)
+			return
+		}
+	}
+	if state == "blocked" {
+		if _, err := s.w.Exec(`delete from moderators where name=?`, name); err != nil {
+			fail(w, err)
+			return
+		}
 	}
 	if _, err := s.w.Exec(`insert into joined(name,state) values(?,?) on conflict(name) do update set state=excluded.state`, name, state); err != nil {
 		fail(w, err)
@@ -408,7 +424,7 @@ func (s *Server) editsOf(w http.ResponseWriter, r *http.Request) {
 		rows.Scan(&x.ID, &x.Title, &x.Comment, &x.Time)
 		l = append(l, x)
 	}
-	if u := s.user(r); len(l) == 0 && (u == nil || !u.Admin && u.Name != a.Name) {
+	if u := s.user(r); len(l) == 0 && (u == nil || !u.Moderator && u.Name != a.Name) {
 		http.NotFound(w, r) // nothing by it is to be seen, so its name need not be either
 		return
 	}
@@ -464,14 +480,4 @@ func (s *Server) change(was, rev int64) (before, after int, removed, added strin
 		}
 	})
 	return before, after, del.String(), add.String(), nil
-}
-
-// moderates says whether u is an admin or an account with the state that the module patrol gives.
-func (s *Server) moderates(u *User) bool {
-	if u == nil || u.Admin {
-		return u != nil
-	}
-	var state string
-	s.r.QueryRow(`select state from joined where name=?`, u.Name).Scan(&state)
-	return state == "moderator"
 }

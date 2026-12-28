@@ -55,6 +55,7 @@ func TestQuotedBoxes(t *testing.T) {
 		{"# Plough\n\n:::infobox\ntitle: The *plough*\nimage: ![[no.jpg]]\n## Use\nMade of: [[Ash]][^a]\nEmpty:\nhttps://example.org/x\n:::\nText after.\n\n[^a]: A note.\n",
 			"# Plough\n\n> [!infobox] The *plough*\n> image: ![[no.jpg]]\n> ## Use\n>\n>Made of: [[Ash]][^a]\n> Empty:\n> https://example.org/x\nText after.\n\n[^a]: A note.\n"},
 		{":::infobox\nA: b\n:::\n\nEnd.\n", "> [!infobox]\n> A: b\n\nEnd.\n"},
+		{":::infobox\ntitle: Ash\nA: b\n:::\n", "> [!INFOBOX]- Ash\n> A: b\n"},
 		{":::navbox\ntitle: Tools\n:::\n\n> A quotation.\n", ">[!navbox] Tools\r\n\r\n> A quotation.\r\n"},
 	} {
 		old, err := s.render(c[0])
@@ -64,6 +65,9 @@ func TestQuotedBoxes(t *testing.T) {
 		if h, err := s.render(c[1]); err != nil || h != old || !strings.Contains(string(h), "<table>") {
 			t.Errorf("%v\n%s\nis not\n%s", err, h, old)
 		}
+	}
+	if h, _ := s.render("> [!infobox]\n> # Ash\n> ###### Facts\n> | Kind | Tree |\n> | - | - |\n> | Wood | hard |\n"); !strings.Contains(string(h), "<blockquote>") || !strings.Contains(string(h), "<td>hard</td>") {
+		t.Error("a theme's infobox lost its table", h)
 	}
 	if h, _ := s.render("> [!note] Read this\n> soon\n"); !strings.Contains(string(h), "<blockquote>") {
 		t.Error("another callout is not a quotation", h)

@@ -89,7 +89,7 @@ type Mine struct {
 	Base, Time        int64
 	Since             int  // versions others added after Base
 	New               bool // no such page yet
-	Gone              bool // discarded: only admins can read it
+	Gone              bool // discarded: only moderators can read it
 }
 
 func (s *Store) mine(user, title string) (*Mine, error) {
@@ -140,8 +140,8 @@ func (s *Store) draftsOf(title string) (l []Mine, err error) {
 func (s *Server) showDraft(w http.ResponseWriter, r *http.Request) {
 	m, err := s.mine(r.FormValue("by"), r.PathValue("title"))
 	u := s.user(r)
-	admin := u != nil && u.Admin
-	if err == nil && !admin {
+	mod := u != nil && u.Moderator
+	if err == nil && !mod {
 		if p, e := s.find(m.Title); m.Gone || e == nil && p.Deleted {
 			err = sql.ErrNoRows
 		}

@@ -46,7 +46,7 @@ func (s *Server) without(p *Page, rev int64, u *User) (now, text, comment string
 	}
 	rows.Close()
 	if before == 0 {
-		return "", "", "", errors.New("This edit made the page. An admin can delete the page.")
+		return "", "", "", errors.New("This edit made the page. A moderator can delete the page.")
 	}
 	var get [3]string
 	for i, id := range []int64{p.Rev, rev, before} {
@@ -54,8 +54,8 @@ func (s *Server) without(p *Page, rev int64, u *User) (now, text, comment string
 		if get[i], hidden, err = s.text(id); err != nil {
 			return "", "", "", err
 		}
-		if hidden && !u.Admin {
-			return "", "", "", errors.New("An admin has hidden this version or the one before it.")
+		if hidden && !u.Moderator {
+			return "", "", "", errors.New("A moderator has hidden this version or the one before it.")
 		}
 	}
 	now = get[0]

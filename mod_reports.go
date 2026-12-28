@@ -285,8 +285,8 @@ func (s *Server) changeReport(w http.ResponseWriter, r *http.Request) {
 	}
 	set := `state='not-an-error'`
 	if r.PostFormValue("do") == "hide" {
-		if set = `hidden=1`; !u.Admin {
-			http.Error(w, "Only admins can do this.", http.StatusForbidden)
+		if set = `hidden=1`; !u.Moderator {
+			http.Error(w, "Only moderators can do this.", http.StatusForbidden)
 			return
 		}
 	}

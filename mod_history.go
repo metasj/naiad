@@ -123,7 +123,7 @@ func dateViews(s *Server, w http.ResponseWriter, r *http.Request, p *Page, _ int
 			fail(w, err)
 			return true
 		}
-		if u := s.user(r); u == nil || !u.Admin {
+		if u := s.user(r); u == nil || !u.Moderator {
 			for i := range l {
 				if l[i].Hidden { // a name or a comment can be what had to be hidden
 					l[i].Author, l[i].Comment = "", ""
@@ -301,7 +301,7 @@ func (s *Server) correct(w http.ResponseWriter, r *http.Request) {
 	v := s.version(rev)
 	same := []any{p.ID, dayOf(v.Asof), v.Source, len(v.Combines) > 0}
 	if err = s.r.QueryRow(`select r.id from revisions r where `+sameText+` and r.hidden=0 order by r.asof desc, r.id desc limit 1`, same...).Scan(&newest); err != nil {
-		http.Error(w, "An admin has hidden this text.", http.StatusForbidden)
+		http.Error(w, "A moderator has hidden this text.", http.StatusForbidden)
 		return
 	}
 	if r.Method == "GET" {
@@ -891,8 +891,8 @@ func (s *Server) diff(w http.ResponseWriter, r *http.Request, p *Page, u *User) 
 			fail(w, err)
 			return
 		}
-		if hidden && (u == nil || !u.Admin) {
-			http.Error(w, "An admin has hidden this version.", http.StatusForbidden)
+		if hidden && (u == nil || !u.Moderator) {
+			http.Error(w, "A moderator has hidden this version.", http.StatusForbidden)
 			return
 		}
 		head[i], t[i] = split(text)

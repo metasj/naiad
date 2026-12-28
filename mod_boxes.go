@@ -53,12 +53,14 @@ func init() {
 
 var (
 	boxOpen = regexp.MustCompile(`^ {0,3}:::[ \t]*(infobox|navbox)[ \t]*\r?\n?$`)
-	boxTop  = regexp.MustCompile(`^ {0,3}> ?\[!(infobox|navbox)\][ \t]*`)
-	boxLine = regexp.MustCompile(`^ {0,3}> ?`)
-	boxEnd  = regexp.MustCompile(`^ {0,3}:::[ \t]*\r?\n?$`)
-	boxKind = ast.NewNodeKind("Box")
-	rowKind = ast.NewNodeKind("BoxRow")
-	navKind = ast.NewNodeKind("NavBox")
+	boxTop  = regexp.MustCompile(`^ {0,3}> ?\[!(?i:(infobox|navbox))\][+-]?[ \t]*`)
+	// Themes for Obsidian put headings and tables into [!infobox]. Such a box is no data, so it stays a quotation.
+	boxOther = regexp.MustCompile(`^(?: {0,3}>.*\n)*? {0,3}> ?(?:\||#{3,6} |# )`)
+	boxLine  = regexp.MustCompile(`^ {0,3}> ?`)
+	boxEnd   = regexp.MustCompile(`^ {0,3}:::[ \t]*\r?\n?$`)
+	boxKind  = ast.NewNodeKind("Box")
+	rowKind  = ast.NewNodeKind("BoxRow")
+	navKind  = ast.NewNodeKind("NavBox")
 )
 
 type box struct {
@@ -89,7 +91,10 @@ func (boxParser) Trigger() []byte { return []byte{':', '>'} }
 func (boxParser) Open(_ ast.Node, r text.Reader, _ parser.Context) (ast.Node, parser.State) {
 	line, seg := r.PeekLine()
 	if m := boxTop.FindSubmatch(line); m != nil {
-		b := &box{class: string(m[1]), quoted: true}
+		if boxOther.Match(r.Source()[seg.Stop:]) {
+			return nil, parser.NoChildren
+		}
+		b := &box{class: strings.ToLower(string(m[1])), quoted: true}
 		b.add(r, "", "title", text.NewSegment(seg.Start+len(m[0]), seg.Stop))
 		return b, parser.NoChildren
 	}
@@ -155,7 +160,7 @@ func boxOf(src string) string {
 	quoted := false
 	for _, l := range strings.SplitAfter(body, "\n") {
 		if len(out) == 0 {
-			if m := boxTop.FindStringSubmatch(l); m != nil && m[1] == "navbox" {
+			if m := boxTop.FindStringSubmatch(l); m != nil && strings.EqualFold(m[1], "navbox") {
 				out, quoted = append(out, l), true
 			} else if m := boxOpen.FindStringSubmatch(l); m != nil && m[1] == "navbox" {
 				out = append(out, l)

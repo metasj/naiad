@@ -134,7 +134,7 @@ func TestHold(t *testing.T) {
 	save("Wheat", old, "one changed\n\ntwo\n\nthree\n")
 	save("Oats", old, "one by Old\n")
 	mod := joined("Mod", 0)
-	s.w.Exec(`update joined set state='moderator' where name='Mod'`)
+	s.w.Exec(`insert into moderators values('Mod')`)
 	for _, x := range []string{"Wheat", "Oats"} {
 		if c := send("/review", mod, "do", "yes", "id", id("Eve", x)); c != 303 {
 			t.Error(x, c)
