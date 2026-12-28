@@ -252,3 +252,42 @@ func TestHighlight5000CleanUpSpeed(t *testing.T) {
 		t.Errorf("5,000-paragraph clean-up took %v (> 1s)", elapsed)
 	}
 }
+
+func TestHighlightGazetteerSimilarEntries(t *testing.T) {
+	names := []string{"Aberdeen", "Berwick", "Carlisle", "Dunbar", "Elgin", "Forfar", "Glasgow", "Hawick", "Inverness", "Jedburgh"}
+	line := func(n, verb string) string {
+		return fmt.Sprintf("%s, a town of Scotland, %s a market for corn and wool every week in summer, and the plough is made there.", n, verb)
+	}
+	var a, b []string
+	b = append(b, line("Aberfeldy", "holds"))
+	for _, n := range names {
+		a, b = append(a, line(n, "has")), append(b, line(n, "holds"))
+	}
+	old, now := strings.Join(a, "\n\n")+"\n", strings.Join(b, "\n\n")+"\n"
+	tm := buildTextMap(old, now)
+	osh, oat := shown(old)
+	nsh, nat := shown(now)
+	for i, n := range names {
+		x := anchorFromShown(int64(i+1), 1, 1, osh, oat, "plough", i, "", "", nil)
+		x = advanceAnchor(x, tm, nsh, nat, 2, nil)
+		if x.Status != "ok" {
+			t.Fatalf("%s: got status %q, want ok", n, x.Status)
+		}
+		start := strings.LastIndex(now[:x.FromPos], "\n") + 1
+		if !strings.HasPrefix(now[start:], n) {
+			t.Errorf("%s landed on %q", n, now[start:start+12])
+		}
+	}
+
+	// Near-equal repeated entries edited together must warn "edited", not silently stay "ok".
+	dupOld := "A small burgh has a weekly market for corn and the plough is made there.\n\nA small burgh has a weekly market for corn and the plough is made there.\n"
+	dupNew := "A small burgh holds a weekly market for corn and the plough is made there.\n\nA small burgh holds a weekly market for corn and the plough is made there.\n"
+	dtm := buildTextMap(dupOld, dupNew)
+	dosh, doat := shown(dupOld)
+	dnsh, dnat := shown(dupNew)
+	ax := anchorFromShown(1, 1, 1, dosh, doat, "plough", 0, "", "", nil)
+	ax = advanceAnchor(ax, dtm, dnsh, dnat, 2, nil)
+	if ax.Status != "edited" {
+		t.Errorf("ambiguous tie got status %q, want edited", ax.Status)
+	}
+}

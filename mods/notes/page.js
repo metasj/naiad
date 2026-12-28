@@ -222,7 +222,7 @@ if(page&&notes){
     const kind=()=>{const rep=!!f.parent.value, s=!rep&&f.kind.value=="suggestion";reword.hidden=!s||!f.quote.value;if(!rep) f.text.placeholder=s?"What should change, and why?":"Leave a comment"}
     for(const k of f.kind) k.onchange=()=>{kind();if(!reword.hidden&&!f.words.value)f.words.value=f.quote.value}
     if(cancelBtn) cancelBtn.onclick=()=>{returnSay(true);schedule()}
-    f.text.addEventListener("keydown",e=>{if(e.key=="Enter"&&!e.shiftKey&&say.classList.contains("replying")){e.preventDefault();if(f.text.value.trim())say.requestSubmit()}})
+    f.text.addEventListener("keydown",e=>{if(e.key=="Enter"&&!e.shiftKey&&!e.isComposing&&e.keyCode!=229&&say.classList.contains("replying")){e.preventDefault();if(f.text.value.trim())say.requestSubmit()}})
     let got=null
     document.addEventListener("selectionchange",()=>{const s=getSelection();if(!s.rangeCount||s.isCollapsed||!page.contains(s.getRangeAt(0).commonAncestorContainer)){pick.hidden=true;return}
       const r=s.getRangeAt(0),b=r.getBoundingClientRect(),q=squeeze(s.toString());if(!q||q.length>1500){pick.hidden=true;return}

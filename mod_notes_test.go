@@ -376,8 +376,9 @@ func TestNotesStep4InboxAndW3C(t *testing.T) {
 		t.Fatalf("w3c export status=%d ct=%q", w.StatusCode, w.Header.Get("Content-Type"))
 	}
 	for _, want := range []string{
-		`"@context":"http://www.w3.org/ns/anno.jsonld"`,
+		`"@context":["http://www.w3.org/ns/anno.jsonld",{"naiad":"https://naiad.wiki/ns/notes#"}]`,
 		`"type":"AnnotationCollection"`,
+		`"type":"AnnotationPage"`,
 		`"total":5`,
 		`"type":"TextQuoteSelector"`,
 		`"type":"TextPositionSelector","start":0,"end":5`,

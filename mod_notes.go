@@ -128,6 +128,7 @@ create table if not exists notes(id integer primary key, page integer not null, 
   rev integer not null default 0, hidden integer not null default 0, tried integer not null default 0, answer text not null default '');
 create index if not exists notes_page on notes(page, id);
 create index if not exists notes_parent on notes(parent, id) where parent<>0;
+create index if not exists notes_author on notes(author, parent, id);
 create index if not exists notes_open on notes(id) where suggestion=1 and state='open' and hidden=0;
 create table if not exists note_anchors(note integer primary key, page integer not null, rev integer not null,
   from_pos integer not null, to_pos integer not null, nth integer not null default 0,
@@ -310,8 +311,11 @@ func (s *Store) editNoteMarks(p *Page, origText string) string {
 			st = "ok"
 		}
 		if origText != p.Text {
-			if nf, nt, nst := tm.mapSpan(f, t); nst != "removed" {
+			if nf, nt, nst, ambig := tm.mapSpan(f, t); nst != "removed" {
 				f, t = nf, nt
+				if ambig || nst == "edited" {
+					st = "edited"
+				}
 			} else {
 				continue
 			}
@@ -602,6 +606,13 @@ func (s *Server) pageNotes(page int64, u *User) (open, closed []*Note, err error
 	return
 }
 
+func writeJSON(w http.ResponseWriter, ct string, v any) {
+	w.Header().Set("Content-Type", ct)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.Encode(v)
+}
+
 func noteLinks(title string, id, thread int64, suggestion bool) map[string]string {
 	u := pageURL(title)
 	tid := strconv.FormatInt(thread, 10)
@@ -649,10 +660,7 @@ func (s *Server) suggestions(w http.ResponseWriter, r *http.Request) {
 			u := pageURL(x.Title) + "#note-" + strconv.FormatInt(x.ID, 10)
 			out = append(out, item{x.ID, x.Title, x.Author, x.Text, x.Quote, x.Edits, u, noteLinks(x.Title, x.ID, x.ID, true)})
 		}
-		w.Header().Set("Content-Type", "application/json")
-		enc := json.NewEncoder(w)
-		enc.SetEscapeHTML(false)
-		enc.Encode(out)
+		writeJSON(w, "application/json", out)
 		return
 	}
 	s.html(w, r, "suggestions", "Open suggestions", map[string]any{"L": l, "Next": next})
@@ -694,11 +702,19 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 		Links      map[string]string `json:"links"`
 	}
 	replies := []replyRow{}
-	rows, err := s.r.Query(`select r.id, r.parent, r.time, r.author, r.text, p.title, root.quote, root.text, root.state, root.suggestion
-		from notes r join notes root on root.id=r.parent join pages p on p.id=r.page
-		where r.parent<>0 and r.hidden=0 and root.hidden=0 and p.deleted=0 and r.author<>?1
-		  and (root.author=?1 or exists(select 1 from notes m where m.parent=root.id and m.author=?1 and m.hidden=0 and m.id<r.id))
-		  and (?2=0 or r.id<?2)
+	rows, err := s.r.Query(`with mine(id, since) as (
+			select id, 0 from notes where author=?1 and parent=0 and hidden=0
+			union all
+			select parent, min(id) from notes where author=?1 and parent<>0 and hidden=0 group by parent
+		), followed(id, since) as (
+			select id, min(since) from mine group by id
+		)
+		select r.id, r.parent, r.time, r.author, r.text, p.title, root.quote, root.text, root.state, root.suggestion
+		from followed f
+		join notes root on root.id=f.id and root.parent=0 and root.hidden=0
+		join pages p on p.id=root.page and p.deleted=0
+		join notes r on r.parent=root.id and r.parent<>0 and r.hidden=0 and r.author<>?1 and r.id>f.since
+		where (?2=0 or r.id<?2)
 		order by r.id desc limit ?3`, who, before, lim)
 	if err != nil {
 		fail(w, err)
@@ -739,12 +755,18 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 		Links      map[string]string `json:"links"`
 	}
 	threads := []threadRow{}
-	trows, err := s.r.Query(`select root.id, p.title, root.author, root.suggestion, root.text, root.quote, root.state,
+	trows, err := s.r.Query(`with followed(id) as (
+			select id from notes where author=?1 and parent=0 and hidden=0
+			union
+			select parent from notes where author=?1 and parent<>0 and hidden=0
+		)
+		select root.id, p.title, root.author, root.suggestion, root.text, root.quote, root.state,
 			count(r.id), coalesce(max(r.time), root.time) as last_time
-		from notes root join pages p on p.id=root.page left join notes r on r.parent=root.id and r.hidden=0
-		where root.parent=0 and root.hidden=0 and p.deleted=0
-		  and (root.author=?1 or exists(select 1 from notes m where m.parent=root.id and m.author=?1 and m.hidden=0))
-		  and (?2='all' or root.state='open')
+		from followed f
+		join notes root on root.id=f.id and root.parent=0 and root.hidden=0
+		join pages p on p.id=root.page and p.deleted=0
+		left join notes r on r.parent=root.id and r.parent<>0 and r.hidden=0
+		where (?2='all' or root.state='open')
 		group by root.id order by last_time desc, root.id desc limit ?3`, who, state, lim)
 	if err != nil {
 		fail(w, err)
@@ -768,10 +790,7 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Form.Has("json") {
-		w.Header().Set("Content-Type", "application/json")
-		enc := json.NewEncoder(w)
-		enc.SetEscapeHTML(false)
-		enc.Encode(map[string]any{"user": who, "replies": replies, "threads": threads, "next": next})
+		writeJSON(w, "application/json", map[string]any{"user": who, "replies": replies, "threads": threads, "next": next})
 		return
 	}
 	s.html(w, r, "inbox", "Replies for "+who, map[string]any{
@@ -785,7 +804,8 @@ func noteView(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev in
 	if r.URL.Query().Get("format") != "w3c" {
 		return false
 	}
-	if rev == p.Rev {
+	isCur := rev == p.Rev
+	if isCur {
 		_ = s.catchUpPageAnchors(p)
 	}
 	l, err := s.notes(`n.page=? and n.hidden=0 order by n.id limit 1000`, p.ID)
@@ -802,7 +822,11 @@ func noteView(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev in
 		}
 		base = scheme + "://" + r.Host + base
 	}
-	sh, at := shown(p.Text)
+	var sh string
+	var at []int
+	if isCur {
+		sh, at = shown(p.Text)
+	}
 
 	type quoteSel struct {
 		Type   string `json:"type"`
@@ -816,9 +840,10 @@ func noteView(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev in
 		End   int    `json:"end"`
 	}
 	type body struct {
-		Type   string `json:"type"`
-		Value  string `json:"value"`
-		Format string `json:"format"`
+		Type    string `json:"type"`
+		Purpose string `json:"purpose,omitempty"`
+		Value   string `json:"value"`
+		Format  string `json:"format"`
 	}
 	type annotation struct {
 		ID         string `json:"id"`
@@ -826,11 +851,12 @@ func noteView(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev in
 		Motivation string `json:"motivation"`
 		Creator    string `json:"creator"`
 		Created    string `json:"created"`
-		Body       body   `json:"body"`
+		Body       any    `json:"body"`
 		Target     any    `json:"target"`
 		State      string `json:"naiad:state,omitempty"`
 		Status     string `json:"naiad:status,omitempty"`
 		WasRev     int64  `json:"naiad:wasRev,omitempty"`
+		Edits      []Edit `json:"naiad:edits,omitempty"`
 	}
 	items := []annotation{}
 	kept := map[int64]bool{}
@@ -853,21 +879,45 @@ func noteView(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev in
 		if n.Parent != 0 {
 			target = base + "#note-" + strconv.FormatInt(n.Parent, 10)
 		} else if n.Quote != "" {
-			exact := n.Exact
-			if exact == "" {
-				exact = n.Quote
-			}
-			sels := []any{quoteSel{Type: "TextQuoteSelector", Exact: exact, Prefix: n.Prefix, Suffix: n.Suffix}}
-			if n.Status != "removed" {
-				if a, z, ok := shownBounds(sh, at, int(n.FromPos), int(n.ToPos)); ok {
-					sels = append(sels, posSel{
-						Type:  "TextPositionSelector",
-						Start: utf8.RuneCountInString(sh[:a]),
-						End:   utf8.RuneCountInString(sh[:z]),
-					})
+			// For removed anchors or older revisions, export only the original quote so hidden context
+			// is never leaked and positions always match the requested revision.
+			var sels []any
+			if isCur && n.Status != "removed" {
+				exact := n.Exact
+				if exact == "" {
+					exact = n.Quote
 				}
+				sels = append(sels, quoteSel{Type: "TextQuoteSelector", Exact: exact, Prefix: n.Prefix, Suffix: n.Suffix})
+				if n.AnchorRev == p.Rev {
+					if a, z, ok := shownBounds(sh, at, int(n.FromPos), int(n.ToPos)); ok {
+						sels = append(sels, posSel{
+							Type:  "TextPositionSelector",
+							Start: utf8.RuneCountInString(sh[:a]),
+							End:   utf8.RuneCountInString(sh[:z]),
+						})
+					}
+				}
+			} else {
+				sels = append(sels, quoteSel{Type: "TextQuoteSelector", Exact: n.Quote})
 			}
 			target = map[string]any{"type": "SpecificResource", "source": base, "selector": sels}
+		}
+		var bod any
+		if len(n.Edits) == 0 {
+			bod = body{Type: "TextualBody", Value: n.Text, Format: "text/markdown"}
+		} else {
+			var parts []body
+			if n.Text != "" {
+				parts = append(parts, body{Type: "TextualBody", Purpose: "describing", Value: n.Text, Format: "text/markdown"})
+			}
+			for _, e := range n.Edits {
+				parts = append(parts, body{Type: "TextualBody", Purpose: "editing", Value: e.New, Format: "text/markdown"})
+			}
+			if len(parts) == 1 {
+				bod = parts[0]
+			} else {
+				bod = parts
+			}
 		}
 		ann := annotation{
 			ID:         base + "#note-" + strconv.FormatInt(n.ID, 10),
@@ -875,24 +925,30 @@ func noteView(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev in
 			Motivation: mot,
 			Creator:    n.Author,
 			Created:    time.Unix(n.Time, 0).UTC().Format(time.RFC3339),
-			Body:       body{Type: "TextualBody", Value: n.Text, Format: "text/markdown"},
+			Body:       bod,
 			Target:     target,
 		}
 		if n.Parent == 0 {
-			ann.State, ann.Status = n.State, n.Status
+			ann.State, ann.Status, ann.Edits = n.State, n.Status, n.Edits
 			if n.Status == "removed" || n.Status == "edited" {
 				ann.WasRev = n.WasRev
 			}
 		}
 		items = append(items, ann)
 	}
-	w.Header().Set("Content-Type", `application/ld+json; profile="http://www.w3.org/ns/anno.jsonld"; charset=utf-8`)
-	json.NewEncoder(w).Encode(map[string]any{
-		"@context": "http://www.w3.org/ns/anno.jsonld",
-		"id":       base + "?format=w3c",
-		"type":     "AnnotationCollection",
-		"total":    len(items),
-		"items":    items,
+	writeJSON(w, `application/ld+json; profile="http://www.w3.org/ns/anno.jsonld"; charset=utf-8`, map[string]any{
+		"@context": []any{
+			"http://www.w3.org/ns/anno.jsonld",
+			map[string]string{"naiad": "https://naiad.wiki/ns/notes#"},
+		},
+		"id":    base + "?format=w3c",
+		"type":  "AnnotationCollection",
+		"total": len(items),
+		"first": map[string]any{
+			"id":    base + "?format=w3c&page=0",
+			"type":  "AnnotationPage",
+			"items": items,
+		},
 	})
 	return true
 }
@@ -1121,7 +1177,7 @@ func locateShown(sh string, at []int, quote string, nth int, pre, suf string, ca
 
 type textSeg struct {
 	o0, o1, n0, n1 int
-	eq             bool
+	eq, ambig      bool
 }
 
 type textMap struct {
@@ -1138,23 +1194,37 @@ func (tm textMap) inInserted(from, to int) bool {
 	return false
 }
 
-func splitLines(s string) ([]string, []int) {
+// nonBlankLines returns the non-blank lines of s and their byte [start, end) ranges,
+// so blank separator lines never split neighboring paragraphs into isolated diff hunks.
+func nonBlankLines(s string) (lines []string, starts, ends []int) {
 	if s == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
-	lines := make([]string, 0, strings.Count(s, "\n")+1)
-	off := make([]int, 0, cap(lines)+1)
+	n := strings.Count(s, "\n") + 1
+	lines = make([]string, 0, n)
+	starts = make([]int, 0, n)
+	ends = make([]int, 0, n)
 	for i := 0; i < len(s); {
-		off = append(off, i)
 		j := strings.IndexByte(s[i:], '\n')
 		end := len(s)
 		if j >= 0 {
 			end = i + j + 1
 		}
-		lines = append(lines, s[i:end])
+		if strings.TrimSpace(s[i:end]) != "" {
+			lines = append(lines, s[i:end])
+			starts = append(starts, i)
+			ends = append(ends, end)
+		}
 		i = end
 	}
-	return lines, append(off, len(s))
+	return lines, starts, ends
+}
+
+func absInt(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
 }
 
 func buildTextMap(old, new string) textMap {
@@ -1162,30 +1232,26 @@ func buildTextMap(old, new string) textMap {
 		if old == "" {
 			return textMap{}
 		}
-		return textMap{segs: []textSeg{{0, len(old), 0, len(new), true}}}
+		return textMap{segs: []textSeg{{0, len(old), 0, len(new), true, false}}}
 	}
 	if old == "" || new == "" {
 		return textMap{}
 	}
-	la, oa := splitLines(old)
-	lb, ob := splitLines(new)
+	la, sa, ea := nonBlankLines(old)
+	lb, sb, eb := nonBlankLines(new)
 
 	type para struct {
 		hunk, start, end int
 		trim             string
 		words            map[string]struct{}
 	}
-	addParas := func(src string, lines []string, off []int, hunk, from, to int, dst *[]para) {
+	addParas := func(src string, starts, ends []int, hunk, from, to int, dst *[]para) {
 		for i := from; i < to; {
-			if strings.TrimSpace(lines[i]) == "" {
-				i++
-				continue
-			}
-			j := i
-			for j < to && strings.TrimSpace(lines[j]) != "" {
+			j := i + 1
+			for j < to && ends[j-1] == starts[j] {
 				j++
 			}
-			s, e := off[i], off[j]
+			s, e := starts[i], ends[j-1]
 			*dst = append(*dst, para{hunk, s, e, strings.TrimSpace(src[s:e]), wordSet(src[s:e])})
 			i = j
 		}
@@ -1197,25 +1263,32 @@ func buildTextMap(old, new string) textMap {
 	edits(la, lb, func(op byte, s []string) {
 		switch op {
 		case '=':
-			segs = append(segs, textSeg{oa[ai], oa[ai+len(s)], ob[bi], ob[bi+len(s)], true})
+			for k := range s {
+				o0, o1, n0, n1 := sa[ai+k], ea[ai+k], sb[bi+k], eb[bi+k]
+				if n := len(segs); n > 0 && segs[n-1].eq && old[segs[n-1].o1:o0] == new[segs[n-1].n1:n0] {
+					segs[n-1].o1, segs[n-1].n1 = o1, n1
+				} else {
+					segs = append(segs, textSeg{o0, o1, n0, n1, true, false})
+				}
+			}
 			ai, bi, hunk = ai+len(s), bi+len(s), hunk+1
 		case '-':
-			addParas(old, la, oa, hunk, ai, ai+len(s), &dels)
+			addParas(old, sa, ea, hunk, ai, ai+len(s), &dels)
 			ai += len(s)
 		case '+':
-			addParas(new, lb, ob, hunk, bi, bi+len(s), &inss)
+			addParas(new, sb, eb, hunk, bi, bi+len(s), &inss)
 			bi += len(s)
 		}
 	})
 
 	usedD, usedI := make([]bool, len(dels)), make([]bool, len(inss))
-	pair := func(di, ii int) {
+	pair := func(di, ii int, ambig bool) {
 		usedD[di], usedI[ii] = true, true
 		d, in := dels[di], inss[ii]
 		if old[d.start:d.end] == new[in.start:in.end] {
-			segs = append(segs, textSeg{d.start, d.end, in.start, in.end, true})
+			segs = append(segs, textSeg{d.start, d.end, in.start, in.end, true, ambig})
 		} else {
-			segs = append(segs, refinePair(old, new, d.start, d.end, in.start, in.end)...)
+			segs = append(segs, refinePair(old, new, d.start, d.end, in.start, in.end, ambig)...)
 		}
 	}
 
@@ -1230,37 +1303,13 @@ func buildTextMap(old, new string) textMap {
 	}
 	for di, d := range dels {
 		cands := insByTrim[d.trim]
-		if len(cands) == 1 && delCount[d.trim] == 1 && !usedI[cands[0]] && (len(d.trim) >= 12 || d.hunk == inss[cands[0]].hunk) {
-			pair(di, cands[0])
+		if len(cands) == 1 && delCount[d.trim] == 1 && !usedI[cands[0]] && (len(d.trim) >= 12 || absInt(d.hunk-inss[cands[0]].hunk) <= 1) {
+			pair(di, cands[0], false)
 		}
 	}
 
-	// Pass 2a: ordered local-window pairing within the same hunk (O(N) for large clean-ups).
-	hint := 0
-	for di, d := range dels {
-		if usedD[di] {
-			continue
-		}
-		lo, hi := max(0, hint-4), min(len(inss), hint+12)
-		bestI, bestSc := -1, 0.25
-		for ii := lo; ii < hi; ii++ {
-			if usedI[ii] || inss[ii].hunk != d.hunk {
-				continue
-			}
-			if sc, inter := wordJaccard(d.words, inss[ii].words); sc >= bestSc && inter >= 1 {
-				bestSc, bestI = sc, ii
-				if sc >= 0.65 && ii == hint {
-					break
-				}
-			}
-		}
-		if bestI >= 0 {
-			pair(di, bestI)
-			hint = bestI + 1
-		}
-	}
-
-	// Pass 2b: bounded fuzzy word-Jaccard pairing for remaining same-hunk edits and cross-hunk moves.
+	// Pass 2: best-match fuzzy pairing across same/neighboring hunks (and distant moves).
+	// Near-equal top candidates mark the paired paragraph as ambiguous so comments warn "changed".
 	var remD, remI []int
 	for di := range dels {
 		if !usedD[di] {
@@ -1272,37 +1321,80 @@ func buildTextMap(old, new string) textMap {
 			remI = append(remI, ii)
 		}
 	}
+	const ambigMargin = 0.05
 	if len(remD) > 0 && len(remI) > 0 {
-		full := len(remD)*len(remI) <= 50_000
-		for _, cross := range []bool{false, true} {
-			if cross && !full {
-				break
+		if len(remD)*len(remI) <= 50_000 {
+			type cand struct {
+				di, ii   int
+				sc       float64
+				hunkDist int
+				idxDist  int
 			}
-			for rdi, di := range remD {
-				if usedD[di] || (cross && len(dels[di].trim) < 20) {
-					continue
-				}
+			var cands []cand
+			top1, top2 := make([]float64, len(dels)), make([]float64, len(dels))
+			for _, di := range remD {
 				d := dels[di]
-				bestI, bestSc, minInter := -1, 0.25, 1
-				if cross {
-					bestSc, minInter = 0.50, 3
-				}
-				lo, hi := 0, len(remI)
-				if !full {
-					mid := rdi * len(remI) / len(remD)
-					lo, hi = max(0, mid-32), min(len(remI), mid+32)
-				}
-				for _, ii := range remI[lo:hi] {
+				for _, ii := range remI {
 					in := inss[ii]
-					if usedI[ii] || (in.hunk == d.hunk) == cross || (cross && len(in.trim) < 20) {
+					hd := absInt(d.hunk - in.hunk)
+					if hd > 1 && (len(d.trim) < 20 || len(in.trim) < 20) {
 						continue
 					}
-					if sc, inter := wordJaccard(d.words, in.words); sc >= bestSc && inter >= minInter {
-						bestSc, bestI = sc, ii
+					sc, inter := wordJaccard(d.words, in.words)
+					if (hd <= 1 && (sc < 0.25 || inter < 1)) || (hd > 1 && (sc < 0.50 || inter < 3)) {
+						continue
+					}
+					if sc > top1[di] {
+						top2[di], top1[di] = top1[di], sc
+					} else if sc > top2[di] {
+						top2[di] = sc
+					}
+					cands = append(cands, cand{di, ii, sc, hd, absInt(di - ii)})
+				}
+			}
+			sort.Slice(cands, func(i, j int) bool {
+				a, b := cands[i], cands[j]
+				if a.sc != b.sc {
+					return a.sc > b.sc
+				}
+				if a.hunkDist != b.hunkDist {
+					return a.hunkDist < b.hunkDist
+				}
+				return a.idxDist < b.idxDist
+			})
+			for _, c := range cands {
+				if !usedD[c.di] && !usedI[c.ii] {
+					pair(c.di, c.ii, top2[c.di] > 0 && top1[c.di]-top2[c.di] < ambigMargin)
+				}
+			}
+		} else {
+			// O(N) local-window pairing for huge multi-thousand-paragraph cleanups.
+			hint := 0
+			for _, di := range remD {
+				d := dels[di]
+				lo, hi := max(0, hint-8), min(len(remI), hint+16)
+				bestK, bestSc, secondSc := -1, 0.25, 0.0
+				for k := lo; k < hi; k++ {
+					ii := remI[k]
+					if usedI[ii] || absInt(inss[ii].hunk-d.hunk) > 1 {
+						continue
+					}
+					sc, inter := wordJaccard(d.words, inss[ii].words)
+					if inter < 1 {
+						continue
+					}
+					if sc > bestSc {
+						if bestK >= 0 {
+							secondSc = bestSc
+						}
+						bestSc, bestK = sc, k
+					} else if sc > secondSc {
+						secondSc = sc
 					}
 				}
-				if bestI >= 0 {
-					pair(di, bestI)
+				if bestK >= 0 {
+					pair(di, remI[bestK], secondSc > 0 && bestSc-secondSc < ambigMargin)
+					hint = bestK + 1
 				}
 			}
 		}
@@ -1339,11 +1431,11 @@ func tokenize(s string, base int) ([]string, []int) {
 	return toks, append(off, base+len(s))
 }
 
-func refinePair(old, new string, o0, o1, n0, n1 int) []textSeg {
+func refinePair(old, new string, o0, o1, n0, n1 int, ambig bool) []textSeg {
 	ta, oa := tokenize(old[o0:o1], o0)
 	tb, ob := tokenize(new[n0:n1], n0)
 	if len(ta)*len(tb) > 250_000 {
-		return []textSeg{{o0, o1, n0, n1, false}}
+		return []textSeg{{o0, o1, n0, n1, false, ambig}}
 	}
 	type run struct {
 		op     byte
@@ -1369,7 +1461,7 @@ func refinePair(old, new string, o0, o1, n0, n1 int) []textSeg {
 	for i := 0; i < len(ops); i++ {
 		op := ops[i]
 		if op.op == '=' {
-			segs = append(segs, textSeg{oa[op.a0], oa[op.a1], ob[op.b0], ob[op.b1], true})
+			segs = append(segs, textSeg{oa[op.a0], oa[op.a1], ob[op.b0], ob[op.b1], true, ambig})
 		} else if op.op == '-' && i+1 < len(ops) && ops[i+1].op == '+' {
 			nxt := ops[i+1]
 			i++
@@ -1384,7 +1476,7 @@ func refinePair(old, new string, o0, o1, n0, n1 int) []textSeg {
 				pre += w1
 			}
 			if pre > 0 {
-				segs = append(segs, textSeg{a0, a0 + pre, b0, b0 + pre, true})
+				segs = append(segs, textSeg{a0, a0 + pre, b0, b0 + pre, true, ambig})
 				a0, b0 = a0+pre, b0+pre
 			}
 			for a0 < a1-suf && b0 < b1-suf {
@@ -1396,32 +1488,32 @@ func refinePair(old, new string, o0, o1, n0, n1 int) []textSeg {
 				suf += w1
 			}
 			if a0 < a1-suf && b0 < b1-suf {
-				segs = append(segs, textSeg{a0, a1 - suf, b0, b1 - suf, false})
+				segs = append(segs, textSeg{a0, a1 - suf, b0, b1 - suf, false, ambig})
 			}
 			if suf > 0 {
-				segs = append(segs, textSeg{a1 - suf, a1, b1 - suf, b1, true})
+				segs = append(segs, textSeg{a1 - suf, a1, b1 - suf, b1, true, ambig})
 			}
 		}
 	}
 	return segs
 }
 
-func (tm textMap) mapSpan(from, to int) (int, int, string) {
+func (tm textMap) mapSpan(from, to int) (int, int, string, bool) {
 	if from < 0 || to <= from || len(tm.segs) == 0 {
-		return 0, 0, "removed"
+		return 0, 0, "removed", false
 	}
 	idx := sort.Search(len(tm.segs), func(i int) bool { return tm.segs[i].o1 > from })
 	if idx >= len(tm.segs) || tm.segs[idx].o0 >= to {
-		return 0, 0, "removed"
+		return 0, 0, "removed", false
 	}
 	if s := tm.segs[idx]; s.eq && s.o0 <= from && s.o1 >= to {
 		d := s.n0 - s.o0
-		return from + d, to + d, "ok"
+		return from + d, to + d, "ok", s.ambig
 	}
 	origLen, maxSpread := to-from, max(2*(to-from)+80, 200)
 	type piece struct {
 		n0, n1, eqBytes int
-		rep             bool
+		rep, ambig      bool
 	}
 	var ps []piece
 	for i := idx; i < len(tm.segs) && tm.segs[i].o0 < to; i++ {
@@ -1432,20 +1524,20 @@ func (tm textMap) mapSpan(from, to int) (int, int, string) {
 		}
 		if s.eq {
 			d := s.n0 - s.o0
-			ps = append(ps, piece{ov0 + d, ov1 + d, ov1 - ov0, false})
+			ps = append(ps, piece{ov0 + d, ov1 + d, ov1 - ov0, false, s.ambig})
 		} else if s.n1 > s.n0 {
-			ps = append(ps, piece{s.n0, s.n1, 0, true})
+			ps = append(ps, piece{s.n0, s.n1, 0, true, s.ambig})
 		}
 	}
 	if len(ps) == 0 {
-		return 0, 0, "removed"
+		return 0, 0, "removed", false
 	}
 	sort.Slice(ps, func(i, j int) bool { return ps[i].n0 < ps[j].n0 })
 	best := piece{}
 	cur := ps[0]
 	for _, p := range ps[1:] {
 		if p.n1-cur.n0 <= maxSpread {
-			cur.n1, cur.eqBytes, cur.rep = max(cur.n1, p.n1), cur.eqBytes+p.eqBytes, cur.rep || p.rep
+			cur.n1, cur.eqBytes, cur.rep, cur.ambig = max(cur.n1, p.n1), cur.eqBytes+p.eqBytes, cur.rep || p.rep, cur.ambig || p.ambig
 		} else {
 			if cur.eqBytes > best.eqBytes || (cur.eqBytes == best.eqBytes && best.n1 == 0) {
 				best = cur
@@ -1457,12 +1549,12 @@ func (tm textMap) mapSpan(from, to int) (int, int, string) {
 		best = cur
 	}
 	if best.n1 <= best.n0 || best.eqBytes == 0 || float64(best.eqBytes)/float64(origLen) < 0.40 {
-		return 0, 0, "removed"
+		return 0, 0, "removed", false
 	}
 	if best.eqBytes == origLen && !best.rep && best.n1-best.n0 == origLen {
-		return best.n0, best.n1, "ok"
+		return best.n0, best.n1, "ok", best.ambig
 	}
-	return best.n0, best.n1, "edited"
+	return best.n0, best.n1, "edited", best.ambig
 }
 
 func wordOverlap(orig, now string) float64 {
@@ -1512,9 +1604,9 @@ func advanceAnchor(a noteAnchor, tm textMap, sh string, at []int, rev int64, cac
 		return a
 	}
 
-	if nf, nt, st := tm.mapSpan(int(a.FromPos), int(a.ToPos)); st != "removed" {
+	if nf, nt, st, ambig := tm.mapSpan(int(a.FromPos), int(a.ToPos)); st != "removed" {
 		if out, ok := makeAnchor(a, rev, rev, nf, nt, "ok", sh, at, cache); ok {
-			if out.Exact == a.OrigQuote || (out.Exact == a.Exact && a.Status == "ok") {
+			if !ambig && (out.Exact == a.OrigQuote || (out.Exact == a.Exact && a.Status == "ok")) {
 				return out
 			}
 			if wordOverlap(a.OrigQuote, out.Exact) >= 0.40 {
@@ -1619,15 +1711,11 @@ func movePageAnchors(tx *sql.Tx, p *Page, was int64) error {
 	newShown, newAt := shown(p.Text)
 	occ := map[string][]int{}
 
-	var insStmt, updStmt *sql.Stmt
-	defer func() {
-		if insStmt != nil {
-			insStmt.Close()
-		}
-		if updStmt != nil {
-			updStmt.Close()
-		}
-	}()
+	stmt, err := tx.Prepare(`insert or replace into note_anchors(note,page,rev,from_pos,to_pos,nth,prefix,suffix,exact,status,was_rev) values(?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
 
 	for _, it := range list {
 		a := it.a
@@ -1657,22 +1745,7 @@ func movePageAnchors(tx *sql.Tx, p *Page, was int64) error {
 			}
 			a = advanceAnchor(a, tm, newShown, newAt, p.Rev, occ)
 		}
-		if it.hasRow {
-			if updStmt == nil {
-				if updStmt, err = tx.Prepare(`update note_anchors set rev=?,from_pos=?,to_pos=?,nth=?,prefix=?,suffix=?,exact=?,status=?,was_rev=? where note=?`); err != nil {
-					return err
-				}
-			}
-			_, err = updStmt.Exec(a.Rev, a.FromPos, a.ToPos, a.Nth, a.Prefix, a.Suffix, a.Exact, a.Status, a.WasRev, a.Note)
-		} else {
-			if insStmt == nil {
-				if insStmt, err = tx.Prepare(`insert or replace into note_anchors(note,page,rev,from_pos,to_pos,nth,prefix,suffix,exact,status,was_rev) values(?,?,?,?,?,?,?,?,?,?,?)`); err != nil {
-					return err
-				}
-			}
-			_, err = insStmt.Exec(a.Note, a.Page, a.Rev, a.FromPos, a.ToPos, a.Nth, a.Prefix, a.Suffix, a.Exact, a.Status, a.WasRev)
-		}
-		if err != nil {
+		if _, err = stmt.Exec(a.Note, a.Page, a.Rev, a.FromPos, a.ToPos, a.Nth, a.Prefix, a.Suffix, a.Exact, a.Status, a.WasRev); err != nil {
 			return err
 		}
 	}
