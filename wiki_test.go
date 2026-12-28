@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func setup(t *testing.T) (*Server, func(method, path, token, body string, h ...string) (*http.Response, string)) {
@@ -170,6 +173,77 @@ func TestAwkwardTitles(t *testing.T) {
 		}
 		if p, err := s.find(title); err != nil || p.Title != title {
 			t.Errorf("stored %q as %q", title, p.Title)
+		}
+	}
+}
+
+// hrefs gives the addresses of a page's links that start with start, as a browser would read them.
+func hrefs(body, start string) (l []string) {
+	for _, x := range strings.Split(body, ` href="`)[1:] {
+		if h := html.UnescapeString(x[:strings.Index(x, `"`)]); strings.HasPrefix(h, start) {
+			l = append(l, h)
+		}
+	}
+	return
+}
+
+func TestLinksToAwkwardNames(t *testing.T) {
+	s, do := setup(t)
+	k := account(t, s, "ed", false)
+	hash, _ := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
+	if _, err := s.w.Exec(`update users set hash=? where name='ed'`, hash); err != nil {
+		t.Fatal(err)
+	}
+	signIn := func(next string) string {
+		f := url.Values{"name": {"ed"}, "password": {"secret"}, "next": {next}}
+		w, _ := do("POST", "/login", "", f.Encode(), "Content-Type", "application/x-www-form-urlencoded")
+		if w.StatusCode != 303 {
+			t.Errorf("sign in for %q: %d", next, w.StatusCode)
+		}
+		return w.Header.Get("Location")
+	}
+	for i, title := range []string{"a//b", "/dev/zero", "x/", "//", "C++", "What?", "50% off", "100%25", "A & B", "vol.pdf/54", "\u00c9tat", "a \"b\"", "../up"} {
+		do("PUT", pageURL(title), k, "# T\nbody\n")
+		from := fmt.Sprint("/w/Linking", i)
+		do("PUT", from, k, "[["+title+"]]\n")
+		_, b := do("GET", pageURL(title), "", "")
+		if l := hrefs(b, "/list/links/"); len(l) != 1 {
+			t.Errorf("%q: links to all links: %q", title, l)
+		} else if w, b := do("GET", l[0], "", ""); w.StatusCode != 200 || !strings.Contains(b, `href="`+from+`"`) {
+			t.Errorf("%q: %s gives %d without the page that links here", title, l[0], w.StatusCode)
+		}
+		l := hrefs(b, "/login")
+		if len(l) == 0 {
+			t.Errorf("%q: no link to sign in", title)
+		}
+		for _, x := range l {
+			u, _ := url.Parse(x)
+			if to := signIn(u.Query().Get("next")); to != pageURL(title) {
+				t.Errorf("%q: signing in leads to %s, not %s", title, to, pageURL(title))
+			}
+		}
+		w, _ := do("GET", pageURL(title)+"?edit", "", "")
+		u, _ := url.Parse(w.Header.Get("Location"))
+		if to := signIn(u.Query().Get("next")); to != pageURL(title)+"?edit" {
+			t.Errorf("%q: signing in to edit leads to %s", title, to)
+		}
+	}
+	for i, tag := range []string{"C#", "why?", "a//b", "/top", "50%", "Old tools", "farm/tools"} {
+		page := fmt.Sprint("/w/Tagged", i)
+		do("PUT", page, k, "---\ntags:\n  - "+tag+"\n---\nbody\n")
+		_, b := do("GET", page, "", "")
+		if l := append(hrefs(b, "/list/tag/"), hrefs(b, "/w/tag:")...); len(l) != 1 { // the module tags has the second address
+			t.Errorf("tag %q: links %q", tag, l)
+		} else if w, b := do("GET", l[0], "", ""); w.StatusCode != 200 || !strings.Contains(b, `href="`+page+`"`) {
+			t.Errorf("tag %q: %s gives %d without its page", tag, l[0], w.StatusCode)
+		}
+	}
+	// Whatever next says, signing in stays on this wiki. Browsers read a backslash as a slash.
+	for _, next := range []string{"", "//evil.example", "https://evil.example/w/", `/\evil.example`, `/w/../\evil.example`, "/w/..//evil.example",
+		`/w/x/../../\evil.example`, "/w/%2e%2e//evil.example", "/w/..%5Cevil.example", "/w/../%5Cevil.example", "/w/%zz", "/w/\t/evil.example"} {
+		to := signIn(next)
+		if to != "/" && !strings.HasPrefix(to, "/w/") || strings.ContainsAny(to, `\`) {
+			t.Errorf("next=%q leads to %q", next, to)
 		}
 	}
 }
