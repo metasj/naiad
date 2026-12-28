@@ -71,7 +71,7 @@ func TestSubwikis(t *testing.T) {
 	}
 	for path, want := range map[string][]string{
 		"/w/Wheat":                            {"Both wheats", "New wheat", "1771, 1784", "2 subwikis"},
-		"/w/Britannica/Wheat":                 {"New wheat", `also in <a href="/w/Before_1800/Wheat">Before 1800</a>`, "Linked from", `href="/w/Britannica/Barley"`},
+		"/w/Britannica/Wheat":                 {"New wheat", `also in <a href="/w/Before_1800/Wheat">Before 1800</a>`, "What links here", `href="/list/links/Britannica/Wheat"`},
 		"/w/Britannica/Wheat?rev=raaaaaaaaaa": {`<a href="/w/Britannica/Barley">Barley</a>`, `<a href="/w/Rye">Rye</a>`},
 		"/w/Before_1800/Wheat":                {`<a href="/w/Barley">Barley</a>`},
 		"/w/Britannica/Barley":                {`<a href="/w/Britannica/Wheat">wheat</a>`},
