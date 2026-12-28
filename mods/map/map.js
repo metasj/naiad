@@ -101,23 +101,68 @@ function look() {
   const step = bytes => 2 + Math.round(Math.max(0, Math.min(1, Math.log(bytes / 6000) / Math.log(longest))) * steps)
   V.look = Uint8Array.from(V.sizes, (s, i) => many() ? V.kinds.charCodeAt(i) - 97 : V.kinds[i] === "f" ? 0 : V.kinds[i] === "a" ? 1 : step(s * V.unit))
   V.starts = new Map()
+  V.inside = new Set()
   if (!many()) for (const p of V.parts) {
     let n = 0
     for (let i = p.from; i < p.from + p.n; i++) n += V.sizes[i] * V.unit
     V.look.fill(step(n), p.from, p.from + p.n)
+    for (let i = p.from; i < p.from + p.n; i++) V.inside.add(i)
     V.starts.set(p.from, p)
   }
 }
 const many = () => V.views[V.view].kind === "new"
 const css = c => `rgb(${c})`
 
-// How many cells article i has: one for a definition or a short article, at least two for a longer one, so that its start shows.
-const cellsOf = i => {
-  const k = many() ? "" : V.kinds[i]
-  return k === "a" || k === "f" ? 1 : Math.max(k === "g" ? 2 : 1, Math.round(V.sizes[i] * V.unit / scale))
+const scale = 18000 // bytes in one cell, about 3,000 words
+
+// cells says how many cells each article has. On the whole map the texts run on from cell to cell, so that the picture
+// is as large as the work, and an article that shares its only cell may have none. A treatise counts as one article
+// there, and its cells then go to its pages in the same way. Looking closer, each article has cells of its own: one
+// for a definition or a short article, at least two for a longer one, so that its start shows.
+function cells() {
+  const near = zoom >= 0 || many(), is = near ? "near" : "far"
+  if (V[is]) return V[is]
+  const count = V[is] = new Uint32Array(V.sizes.length), size = i => V.sizes[i] * V.unit
+  const short = i => !many() && (V.kinds[i] === "a" || V.kinds[i] === "f")
+  if (near) return count.forEach((_, i) => count[i] = short(i) ? 1 : Math.max(many() || V.kinds[i] === "g" ? 2 : 1, Math.round(size(i) / scale))), count
+  let i = 0
+  for (const g of V.groups) {
+    const all = []
+    let at = 0
+    for (const end = i + g.n; i < end;) {
+      const from = at, n = V.starts.get(i)?.n || 1, pages = []
+      for (let k = 0; k < n; k++, i++) pages.push({i, from: at, to: at += size(i), long: !short(i)})
+      all.push({pages, from, to: at, long: n > 1 ? at - from >= 6000 : pages[0].long})
+    }
+    const own = new Map()
+    share(all, 0, Math.ceil(at / scale), (a, cell) => own.has(a) ? own.get(a).push(cell) : own.set(a, [cell]))
+    for (const [a, c] of own) {
+      count[a.pages[0].i]++ // where a treatise starts, whatever page the cell falls on
+      share(a.pages, c[0] + 1, c[0] + c.length, p => count[p.i]++)
+    }
+  }
+  return count
 }
 
-const scale = 12000 // bytes in one cell, about 2,000 words
+// share gives each cell to the long article that is running where the cell begins, or else to the first article that begins in it.
+function share(list, cell, end, give) {
+  for (let k = 0; cell < end; cell++) {
+    const x = cell * scale
+    while (k + 1 < list.length && list[k].to <= x) k++
+    const next = list[k + 1], a = list[k]
+    if (a.long || a.from >= x) give(a, cell)
+    else if (next && next.from < x + scale) give(next, cell)
+    else if (a.pages === undefined) give(a, cell) // the last page of a treatise
+  }
+}
+
+// shared says how many more articles are in the cell of article i.
+const shared = i => {
+  const g = plan.starts.findLastIndex(s => s <= i), end = plan.starts[g] + plan.groups[g].n
+  let n = 0
+  if (plan.count[i] === 1 && !V.inside.has(i)) while (i + n + 1 < end && !plan.count[i + n + 1]) n++
+  return n
+}
 
 // arrange finds the largest cells with which the groups fit into the width, in bands of columns.
 function arrange(taller = 1) {
@@ -128,14 +173,14 @@ function arrange(taller = 1) {
   const bands = Math.round((zoom >= 0 ? (narrow ? 3 : 2) : named ? (narrow ? 12 : 6) : narrow ? 5 : 1) * Math.sqrt(taller))
   const H = (narrow ? 780 : Math.max(480, Math.min(720, innerHeight - 170))) * taller, top = 18, gap = zoom < 0 ? 5 : 0
   const labels = groups.map(g => zoom >= 0 ? 0 : g.name.length > 3 ? Math.min(g.name.length * 7 + 6, narrow ? 100 : 130) : g.name.length * 9)
-  const first = zoom < 0 ? 0 : starts[zoom]
+  const first = zoom < 0 ? 0 : starts[zoom], count = cells()
   const fit = (cell, wide) => {
     const rows = Math.floor((H / bands - top - 6) / cell), step = wide * cell + Math.max(1, cell / 2), cols = []
     let x = 0, band = 0
     const heads = []
     for (let g = 0; g < groups.length; g++) {
       let n = 0, a = zoom < 0 ? starts[g] : first
-      for (let i = 0; i < groups[g].n; i++) n += cellsOf(a + i)
+      for (let i = 0; i < groups[g].n; i++) n += count[a + i]
       if (x > 0 && x + Math.max(step, labels[g]) > W) { x = 0; band++ }
       const x0 = x
       heads.push({g, x, y: band * H / bands})
@@ -146,10 +191,11 @@ function arrange(taller = 1) {
       }
       x = (x > x0 ? Math.max(x, x0 + labels[g]) : x) + gap
     }
-    return {W, H, cell, wide, rows, step, cols, heads, groups, starts: groups.map((g, i) => zoom < 0 ? starts[i] : first), fits: band < bands}
+    const used = Math.max(...cols.map(c => c.y + Math.ceil(c.n / wide) * cell)) + 6
+    return {count, W, H: used, cell, wide, rows, step, cols, heads, groups, starts: groups.map((g, i) => zoom < 0 ? starts[i] : first), fits: band < bands}
   }
-  for (const cell of narrow ? [8, 6, 5, 4, 3, 2, 1.5] : named ? [12, 10, 8, 6, 5, 4, 3] : [12, 10, 8, 6, 5, 4]) {
-    const best = fit(cell, zoom < 0 ? (narrow ? 8 : 10) : Math.round(96 / cell))
+  for (const cell of narrow ? [8, 6, 5, 4, 3] : [12, 10, 8, 7, 6, 5]) for (const wide of zoom >= 0 ? [Math.round(96 / cell)] : narrow ? [8] : named ? [10] : [10, 8, 7]) {
+    const best = fit(cell, wide)
     if (best.fits) return best
   }
   return arrange(taller * 1.15) // so many articles or groups need a taller picture
@@ -166,7 +212,7 @@ function draw() {
   const word = c => (255 << 24 | c[2] << 16 | c[1] << 8 | c[0]) >>> 0, shade = C.out.map(x => x.map(word)), sky = word(C.blue)
   plan.begin = groups.map((g, i) => { // the first cell of each article in its group
     const b = new Uint32Array(g.n + 1)
-    for (let k = 0; k < g.n; k++) b[k + 1] = b[k] + cellsOf(plan.starts[i] + k)
+    for (let k = 0; k < g.n; k++) b[k + 1] = b[k] + plan.count[plan.starts[i] + k]
     return b
   })
   let k = 0, g = -1, blue = 0
@@ -178,8 +224,8 @@ function draw() {
       while (b[k + 1] <= at) k++
       const n = b[k + 1] - b[k], t = V.starts.get(s + k)
       let c = shade[V.look[s + k]][at !== b[k] ? 1 : n > 1 ? 0 : 2]
-      // One cell in blue is too small to see, so the first three of a treatise have it, but never all of it.
-      if (t) blue = b[k] + Math.min(3, b[k + t.n] - b[k] - 1)
+      // One cell in blue, and in a long treatise two or three, so that it is seen beside so much of another color.
+      if (t && at === b[k]) blue = at + Math.min(3, Math.ceil((b[k + t.n] - at) / 6))
       if (at < blue) c = sky
       const x = X + i % wide * p, y = Y + Math.floor(i / wide) * p
       for (let r = 0; r < line; r++) px.fill(c, (y + r) * map.width + x, (y + r) * map.width + x + p)
@@ -227,9 +273,9 @@ function keys(C) {
     V.views.slice(2).forEach((x, i) => key(pair(C.out[i * 2]), (i ? "new in " : "in ") + x.name.replace(/^./, c => c.toLowerCase())))
     if (/[bdfhjlnprtvx]/.test(V.kinds)) key(css(C.out[1][1]), "stronger: over 10,000 words")
   } else {
-    const small = count(/f/g), from = plan.starts[0], to = plan.starts.at(-1) + plan.groups.at(-1).n
+    const defined = count(/f/g), from = plan.starts[0], to = plan.starts.at(-1) + plan.groups.at(-1).n
     const some = V.parts.filter(p => p.from >= from && p.from < to).length
-    if (small) key(css(C.out[0][0]), "definition, under 200 words: " + number(small))
+    if (defined) key(css(C.out[0][0]), "definition, under 200 words: " + number(defined))
     if (count(/a/g)) key(css(C.out[1][0]), "short article, under 1,000 words")
     if (some) key(css(C.blue), "start of a treatise, an article with parts of its own: " + number(some))
     const ramp = el("span", "key ramp"), bar = el("i")
@@ -237,8 +283,9 @@ function keys(C) {
     ramp.append("1,000", bar, `${longest},000 words, brighter where an article starts`)
     legend.append(ramp)
   }
-  legend.append(el("span", "key", `one cell is about ${number(scale / 6)} words`))
+  legend.append(el("span", "key", `one cell is about ${number(scale / 6)} words` + (zoom < 0 && small() ? "; where several entries share one, the first shows" : "")))
 }
+const small = () => !many() && /[af]/.test(V.kinds)
 
 function parts() {
   more.replaceChildren()
@@ -311,6 +358,8 @@ function pick(i, spot, touch) {
   if (p && p.from !== i) line.append("part of ", el("span", "treatise", bare(p.name)), " · ")
   line.append(say.join(" · "))
   tip.append(line)
+  const n = shared(i)
+  if (n) tip.append(el("div", "", `and ${number(n)} more here; look closer to see ${n > 1 ? "them" : "it"}`))
   tip.classList.toggle("touch", !!touch)
   if (touch && t) { tip.href = link(t, i); tip.append(el("span", "open", "Open →")) } else tip.removeAttribute("href")
   const [X, Y] = spot || where, w = tip.offsetWidth, h = tip.offsetHeight
@@ -329,7 +378,13 @@ go.addEventListener("click", e => {
 go.addEventListener("keydown", e => {
   const first = plan.starts[0], last = first + plan.groups.reduce((n, g) => n + g.n, 0) - 1
   const step = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1, PageDown: 100, PageUp: -100}[e.key]
-  if (step) { e.preventDefault(); pick(at < 0 ? first : Math.max(first, Math.min(last, at + step))) }
+  if (step) {
+    e.preventDefault()
+    let i = at < 0 ? first : Math.max(first, Math.min(last, at + step))
+    while (i > first && i < last && !plan.count[i]) i += Math.sign(step)
+    while (i > first && !plan.count[i]) i--
+    pick(i)
+  }
   else if (e.key === "Escape" && zoom >= 0) { zoom = -1; draw() }
 })
 let was = 0
