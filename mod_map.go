@@ -71,6 +71,8 @@ type mapName struct {
 	At    string `json:"at"` // for ?at=, to open the article as this edition has it
 	N     int    `json:"n"`
 	Kind  string `json:"kind"` // "all" editions one after another, or "new": each article once, by the edition it is first in
+	// What the addresses of this picture begin with, where it shows another subwiki.
+	Prefix string `json:"prefix,omitempty"`
 }
 
 type mapGroup struct {
@@ -175,8 +177,91 @@ func editionOf(source string) (string, string) {
 	return source, ""
 }
 
-// makeMap reads a subwiki and draws up its pictures.
-func makeMap(q queryer, name string) ([]*mapView, error) {
+// book is one edition, in the order of print.
+type book struct {
+	mapName
+	in   string // the subwiki that has it
+	list []*placed
+}
+
+// makeMap draws up the pictures of a subwiki. An overlay also shows what it draws on: every edition
+// from before its year, with links to the articles where they are.
+func makeMap(q queryer, w Subwiki) ([]*mapView, error) {
+	books, err := readBooks(q, w.Name, "")
+	if err != nil {
+		return nil, err
+	}
+	mixed := false
+	for _, from := range w.DrawsOn {
+		if fold(from) == fold(w.Name) {
+			continue
+		}
+		l, err := readBooks(q, from, w.Before)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range l {
+			b.Prefix = b.in + "/"
+			if !strings.Contains(fold(b.Name), fold(from)) {
+				b.Name = from + ", " + strings.ToLower(b.Name[:1]) + b.Name[1:]
+			}
+			books = append(books, b)
+			mixed = true
+		}
+	}
+	if mixed {
+		for i := range books {
+			if fold(books[i].Name) == fold(w.Name) {
+				books[i].Name = "Combined pages"
+			}
+		}
+		slices.SortStableFunc(books, func(a, b book) int { return cmp.Compare(a.At, b.At) })
+	}
+
+	// One picture for each edition, in the order of time.
+	var views []*mapView
+	var list []mapName
+	for _, b := range books {
+		views = append(views, drawing(b.in, b.list, false))
+		list = append(list, b.mapName)
+	}
+	if len(books) > 1 {
+		ahead := 1
+		if !mixed {
+			ahead = 2
+		}
+		var every, all []*placed
+		for i, b := range books {
+			for _, p := range b.list {
+				p.first, p.nth = i, i
+				x := *p
+				x.group = b.Name
+				every = append(every, &x)
+			}
+			all = append(all, b.list...)
+		}
+		each := drawing(w.Name, every, false)
+		for i := range each.Groups {
+			each.Groups[i].After, each.Groups[i].View = "", i+ahead
+		}
+		first, names := []*mapView{each}, []mapName{{Name: "All editions", N: len(every), Kind: "all"}}
+		if mixed {
+			names[0].Name = "All works"
+		} else {
+			l := together(all)
+			first = append(first, drawing(w.Name, l, true))
+			names = append(names, mapName{Name: "New in each edition", N: len(l), Kind: "new"})
+		}
+		views, list = append(first, views...), append(names, list...)
+	}
+	for i, v := range views {
+		v.Views, v.View = list, i
+	}
+	return views, nil
+}
+
+// readBooks reads the editions of a subwiki, or those of them that are older than a year.
+func readBooks(q queryer, name, before string) ([]book, error) {
 	f := fold(name)
 	skip := map[int64]bool{}
 	rows, err := q.Query(`select page from tags where tag in ('redirect','file','image','disambiguation','not an article')`)
@@ -222,7 +307,7 @@ func makeMap(q queryer, name string) ([]*mapView, error) {
 		if now {
 			newestOnes = append(newestOnes, p)
 		}
-		if source == "" || p.asof == "" {
+		if source == "" || p.asof == "" || before != "" && p.asof >= before {
 			continue
 		}
 		sourced = true
@@ -245,7 +330,9 @@ func makeMap(q queryer, name string) ([]*mapView, error) {
 		return nil, err
 	}
 	if !sourced {
-		all = newestOnes
+		if all = newestOnes; before != "" {
+			all = slices.DeleteFunc(all, func(p *placed) bool { return p.asof == "" || p.asof >= before })
+		}
 	}
 	newestOnes = nil
 
@@ -266,7 +353,6 @@ func makeMap(q queryer, name string) ([]*mapView, error) {
 	total := len(all)
 	all = slices.DeleteFunc(all, func(p *placed) bool { return count[p.edition]*1000 < total })
 
-	// One picture for each edition, in the order of time.
 	of := map[string][]*placed{}
 	for _, p := range all {
 		of[p.edition] = append(of[p.edition], p)
@@ -276,16 +362,9 @@ func makeMap(q queryer, name string) ([]*mapView, error) {
 		names = append(names, e)
 	}
 	slices.SortFunc(names, func(a, b string) int { return cmp.Or(cmp.Compare(years[a][1], years[b][1]), cmp.Compare(a, b)) })
-	var views []*mapView
-	var list []mapName
-	var books [][]*placed
-	for i, e := range names {
-		for _, p := range of[e] {
-			p.first, p.nth = i, i
-		}
+	var books []book
+	for _, e := range names {
 		l := printOrder(of[e])
-		books = append(books, l)
-		views = append(views, drawing(name, l, false))
 		n := mapName{Name: cmp.Or(e, name), N: len(l)}
 		if _, rest, ok := strings.Cut(e, ", "); ok {
 			n.Name = rest
@@ -297,29 +376,9 @@ func makeMap(q queryer, name string) ([]*mapView, error) {
 				n.Years += "–" + n.At
 			}
 		}
-		list = append(list, n)
+		books = append(books, book{n, name, l})
 	}
-	if len(names) > 1 {
-		var every []*placed
-		for i, l := range books {
-			for _, p := range l {
-				x := *p
-				x.group = list[i].Name
-				every = append(every, &x)
-			}
-		}
-		each := drawing(name, every, false)
-		for i := range each.Groups {
-			each.Groups[i].After, each.Groups[i].View = "", i+2
-		}
-		l := together(all)
-		views = append([]*mapView{each, drawing(name, l, true)}, views...)
-		list = append([]mapName{{Name: "All editions", N: len(every), Kind: "all"}, {Name: "New in each edition", N: len(l), Kind: "new"}}, list...)
-	}
-	for i, v := range views {
-		v.Views, v.View = list, i
-	}
-	return views, nil
+	return books, nil
 }
 
 func capital(s string) string {
@@ -619,6 +678,9 @@ func drawing(name string, l []*placed, editions bool) *mapView {
 			g := mapGroup{Name: p.group}
 			if len(p.group) == 1 {
 				g.After = fold(name) + "/" + strings.ToLower(p.group)
+				if strings.IndexByte(p.title, '/') == 2 { // fr/Abeille
+					g.After = fold(name) + "/" + p.title[:3] + strings.ToLower(p.group)
+				}
 			}
 			v.Groups = append(v.Groups, g)
 		}
@@ -659,15 +721,15 @@ var (
 
 // mapOf gives the pictures of a subwiki, compressed. Only the first reader ever waits: later ones get
 // the old pictures while new ones are made.
-func (s *Server) mapOf(name string) ([][]byte, error) {
-	x, _ := keptMaps.LoadOrStore(fmt.Sprintf("%p %s", s.r, fold(name)), &keptMap{})
+func (s *Server) mapOf(sub Subwiki) ([][]byte, error) {
+	x, _ := keptMaps.LoadOrStore(fmt.Sprintf("%p %s", s.r, fold(sub.Name)), &keptMap{})
 	k := x.(*keptMap)
 	if v := k.views.Load(); v != nil {
 		if time.Since(time.Unix(k.made.Load(), 0)) > mapAge && k.mu.TryLock() {
 			go func() {
 				defer k.mu.Unlock()
-				if err := k.make(s, name); err != nil {
-					log.Print("map of ", name, ": ", err)
+				if err := k.make(s, sub); err != nil {
+					log.Print("map of ", sub.Name, ": ", err)
 				}
 			}()
 		}
@@ -676,14 +738,14 @@ func (s *Server) mapOf(name string) ([][]byte, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.views.Load() == nil {
-		if err := k.make(s, name); err != nil {
+		if err := k.make(s, sub); err != nil {
 			return nil, err
 		}
 	}
 	return *k.views.Load(), nil
 }
 
-func (k *keptMap) make(s *Server, name string) error {
+func (k *keptMap) make(s *Server, sub Subwiki) error {
 	making.Lock()
 	defer making.Unlock()
 	var now [2]int64 // an edition that is taken out leaves the newest version as it was
@@ -691,7 +753,7 @@ func (k *keptMap) make(s *Server, name string) error {
 		return err
 	}
 	if k.views.Load() == nil || now != k.state {
-		l, err := makeMap(s.r, name)
+		l, err := makeMap(s.r, sub)
 		if err != nil {
 			return err
 		}
@@ -713,7 +775,7 @@ func (s *Server) warm() {
 	time.Sleep(15 * time.Second)
 	all, _ := s.subwikis()
 	for _, w := range all {
-		s.mapOf(w.Name)
+		s.mapOf(w)
 	}
 }
 
@@ -728,7 +790,7 @@ func (s *Server) sendMap(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	views, err := s.mapOf(all[i].Name)
+	views, err := s.mapOf(all[i])
 	if err != nil {
 		fail(w, err)
 		return
