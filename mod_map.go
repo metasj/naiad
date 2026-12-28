@@ -843,3 +843,44 @@ func (s *Server) sendMap(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 	}
 }
+
+var leafLink = regexp.MustCompile(`\b(?:pp?\.|pages?)\s+(\[\[[^\]]*\]\]|\[[^\]]*\]\([^)\s]*\)|\d+)`)
+
+// afterPlace gives a text without the lines that say where it comes from, and the link to its printed page.
+func afterPlace(text string) (body, leaf string) {
+	_, body = split(text)
+	lines := strings.Split(body, "\n")
+	for i, l := range lines[:min(24, len(lines))] {
+		if !strings.HasPrefix(l, "[[") || mapLeaf.FindString(l) == "" && mapVolume.FindString(l) == "" {
+			continue
+		}
+		if m := leafLink.FindStringSubmatch(l); m != nil {
+			leaf = m[1]
+		}
+		return strings.TrimSpace(strings.Join(lines[i+1:], "\n")), leaf
+	}
+	return strings.TrimSpace(body), ""
+}
+
+var capitals = regexp.MustCompile(`^(?:\p{Lu}[\p{Lu}'’\-]+|\p{Lu}\.?)(?:[ -]+\p{Lu}[\p{Lu}'’\-]+)*`)
+
+// opening finds the capitals at the start of the first paragraph, below any headings: its headword in print.
+func opening(body string) string {
+	for strings.HasPrefix(body, "#") {
+		_, body, _ = strings.Cut(body, "\n")
+		body = strings.TrimSpace(body)
+	}
+	m := capitals.FindString(body)
+	if rest := body[len(m):]; len(m) < 2 || rest != "" && rest[0] >= 'a' && rest[0] <= 'z' { // STERN-Mast
+		if i := strings.LastIndexAny(m, " -"); i > 1 {
+			return m[:i]
+		}
+		return ""
+	}
+	return m
+}
+
+func shortWords(text string) (int, string) {
+	body, _ := afterPlace(text)
+	return len(strings.Fields(plain(body))), opening(body)
+}
