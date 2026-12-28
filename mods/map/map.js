@@ -73,7 +73,8 @@ function controls() {
 // a definition, a short article, and then lengths from 1,000 to 250,000 words in equal steps of their logarithm.
 // Colors come from the style sheet, so that they follow the reader's light or dark setting.
 const steps = 64, longest = 250
-const stops = [1, 2, 100, longest], tones = ["--ka", "--r0", "--r1", "--r2"] // thousands of words at each color: the gray of short articles, light beige, light umber, burnt umber
+const stops = [1, 100, longest] // thousands of words at the colors --r0 to --r2: light beige, light umber, burnt umber
+const fade = 16 // thousands of words where the gray of short articles, all there is at 1,000, has faded out of them
 const step = bytes => 2 + Math.round(Math.max(0, Math.min(1, Math.log(bytes / 6000) / Math.log(longest))) * steps)
 function colors() {
   const probe = el("i"), c = document.createElement("canvas").getContext("2d", {willReadFrequently: true})
@@ -88,7 +89,8 @@ function colors() {
     for (const v of ["--kf", "--ka"]) { const c = rgb(`var(${v})`); out.push([c, c, c]) }
     for (let i = 0; i <= steps; i++) {
       const at = longest ** (i / steps), k = Math.max(1, stops.findIndex(x => x >= at * .999)), part = Math.log(at / stops[k - 1]) / Math.log(stops[k] / stops[k - 1])
-      const base = `color-mix(in oklab,var(${tones[k]}) ${part * 100}%,var(${tones[k - 1]}))`
+      const brown = `color-mix(in oklab,var(--r${k}) ${part * 100}%,var(--r${k - 1}))`, gray = Math.max(0, 1 - Math.log(at) / Math.log(fade))
+      const base = `color-mix(in oklab,var(--ka) ${gray * 100}%,${brown})`
       const c = rgb(base)
       out.push([rgb(`oklab(from ${base} calc(l + .06) a b)`), c, c]) // the start is brighter by the same amount at every length
     }

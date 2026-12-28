@@ -6,11 +6,11 @@ Every article is a run of cells, read down narrow columns, in a color for its le
 
 | Length | Cells, looking closer | Color |
 |---|---|---|
-| Definition, under 200 words | one | pale gray |
-| Short article, under 1,000 words | one | gray |
-| Article, 1,000 to 250,000 words and more | as long as its text, at least two | from the gray of short articles to light beige (2,000 words), light umber (100,000) and burnt umber (250,000) |
+| Definition, under 200 words | one | medium gray |
+| Short article, under 1,000 words | one | a deeper gray |
+| Article, 1,000 to 250,000 words and more | as long as its text, at least two | from the gray of short articles, which fades out up to 16,000 words, through beige to light umber (100,000) and burnt umber (250,000) |
 
-Pale means short, on a dark page too. The color follows the logarithm of the length, so each tenfold step moves it by the same amount. Looking closer, the first cell of an article is a little brighter. A cell is about 1,500 words, and the texts run on from cell to cell: a cell belongs to the article of 1,000 words or more that is running where the cell begins, or else to the first article that begins in it. Its color is for the mean length of all articles that have text in it (the mean of the logarithms, so that many definitions weigh more than the end of one long article). The label under the pointer says how many more are there. Looking closer, each article has cells of its own. A cell is as large as the page has room for, and the picture grows taller where the cells would get too small. The words of a definition are counted as in the module `short`; the other lengths are measured in bytes, six to a word.
+The color follows the logarithm of the length, so each tenfold step moves it by the same amount. Looking closer, the first cell of an article is a little brighter. A cell is about 1,500 words, and the texts run on from cell to cell: a cell belongs to the article of 1,000 words or more that is running where the cell begins, or else to the first article that begins in it. Its color is for the mean length of all articles that have text in it (the mean of the logarithms, so that many definitions weigh more than the end of one long article). The label under the pointer says how many more are there. Looking closer, each article has cells of its own. A cell is as large as the page has room for, and the picture grows taller where the cells would get too small. The words of a definition are counted as in the module `short`; the other lengths are measured in bytes, six to a word.
 
 A treatise is an article of any length with parts that are pages of their own. They stand together in the color of the whole length. It starts in blue, and its name is blue in the label under the pointer. Pointing at one of its parts highlights that part, and the whole treatise in half the blue. The key below the picture counts treatises and definitions. The picture of what is new in each edition keeps the colors of the editions instead. Each cell leads to its article. A letter, subject or edition leads to a closer view.
 
