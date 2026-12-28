@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -271,5 +272,65 @@ func TestHiddenComments(t *testing.T) {
 	}
 	if first, _ := brief(text); first != "The horse is an animal." {
 		t.Error(first)
+	}
+}
+
+// A title in other capitals is the same page for saving as it is for reading.
+func TestCapitals(t *testing.T) {
+	s, do := setup(t)
+	ed, ad := account(t, s, "ed", false), account(t, s, "ad", true)
+	put := func(title, text string, code int, h ...string) *http.Response {
+		t.Helper()
+		w, b := do("PUT", "/w/"+title, ed, text, h...)
+		if w.StatusCode != code {
+			t.Errorf("save %s: got %d %s, want %d", title, w.StatusCode, b, code)
+		}
+		return w
+	}
+	pages := func(want int) {
+		t.Helper()
+		var n int
+		if s.r.QueryRow(`select count(*) from pages`).Scan(&n); n != want {
+			t.Errorf("%d pages, want %d", n, want)
+		}
+	}
+	put("Plough", "one\n", 204)
+	w, _ := do("GET", "/w/plough?raw", "", "")
+	w = put("plough", "two\n", 204, "If-Match", w.Header.Get("ETag"))
+	if x := w.Header.Get("X-Page"); x != "/w/Plough" {
+		t.Errorf("saved as %s", x)
+	}
+	put("PLOUGH", "blind\n", 409)
+	if _, b := do("GET", "/w/Plough?raw", "", ""); b != "two\n" {
+		t.Errorf("Plough holds %q", b)
+	}
+	var title string
+	if s.r.QueryRow(`select p.title from pages p where p.id in (select rowid from search where search match 'two')`).Scan(&title); title != "Plough" {
+		t.Errorf("search finds %q", title)
+	}
+	pages(1)
+
+	do("POST", "/admin", ad, "title=Plough&do=delete", "Content-Type", "application/x-www-form-urlencoded")
+	put("plough", "again\n", 400)
+	pages(1)
+
+	// Two pages that an import made stay two, and each is edited by its own title.
+	b := s.bulk()
+	for _, x := range []string{"Polish", "polish"} {
+		if err := b.add(x, x+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.done(); err != nil {
+		t.Fatal(err)
+	}
+	pages(3)
+	p, _ := s.find("polish")
+	put("polish", "to rub\n", 204, "If-Match", fmt.Sprint(p.Rev))
+	if p, _ = s.load("Polish"); p.Text != "Polish\n" {
+		t.Errorf("Polish holds %q", p.Text)
+	}
+	if p, _ = s.load("polish"); p.Text != "to rub\n" {
+		t.Errorf("polish holds %q", p.Text)
 	}
 }

@@ -97,12 +97,17 @@ func validTitle(t string) bool {
 
 const pageCols = `p.id, p.name, p.rev, p.title, p.deleted`
 
-func (s *Store) find(title string) (*Page, error) {
+func (s *Store) find(title string) (*Page, error) { return findIn(s.r, title) }
+
+// findIn finds the page a title means. Reading and saving both ask here, so that they always mean the same page.
+func findIn(db interface {
+	QueryRow(string, ...any) *sql.Row
+}, title string) (*Page, error) {
 	p := &Page{}
 	t := cleanTitle(title)
-	err := s.r.QueryRow(`select `+pageCols+` from pages p where title=?`, t).Scan(&p.ID, &p.Name, &p.Rev, &p.Title, &p.Deleted)
+	err := db.QueryRow(`select `+pageCols+` from pages p where title=?`, t).Scan(&p.ID, &p.Name, &p.Rev, &p.Title, &p.Deleted)
 	if err == sql.ErrNoRows {
-		err = s.r.QueryRow(`select `+pageCols+` from pages p where name=(select id from names where name=?) order by deleted, id limit 1`, fold(t)).
+		err = db.QueryRow(`select `+pageCols+` from pages p where name=(select id from names where name=?) order by deleted, id limit 1`, fold(t)).
 			Scan(&p.ID, &p.Name, &p.Rev, &p.Title, &p.Deleted)
 	}
 	return p, err
@@ -247,6 +252,7 @@ func index(tx *sql.Tx, id int64, title, text string) error {
 
 // save stores a new revision. base is the revision the author started from
 // (0 for a new page). If the page moved on since then, the changes are merged.
+// A title that differs only in capitals from a page's is that page, as in find.
 func (s *Store) save(title, text, author, comment string, base int64) (*Page, bool, error) {
 	title = cleanTitle(title)
 	if !validTitle(title) {
@@ -264,10 +270,10 @@ func (s *Store) save(title, text, author, comment string, base int64) (*Page, bo
 		return nil, false, err
 	}
 	defer tx.Rollback()
-	p, merged, fresh := &Page{Title: title}, false, false
-	err = tx.QueryRow(`select `+pageCols+` from pages p where title=?`, title).Scan(&p.ID, &p.Name, &p.Rev, &p.Title, &p.Deleted)
+	merged, fresh := false, false
+	p, err := findIn(tx, title)
 	if err == sql.ErrNoRows {
-		fresh = true
+		fresh, p.Title = true, title
 		if p.Name, err = nameID(tx, fold(title)); err != nil {
 			return nil, false, err
 		}
@@ -331,7 +337,7 @@ func (s *Store) save(title, text, author, comment string, base int64) (*Page, bo
 	if _, err = tx.Exec(`update pages set rev=? where id=?`, p.Rev, p.ID); err != nil {
 		return nil, false, err
 	}
-	if err = index(tx, p.ID, title, text); err != nil {
+	if err = index(tx, p.ID, p.Title, text); err != nil {
 		return nil, false, err
 	}
 	p.Text = text
