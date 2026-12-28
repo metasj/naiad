@@ -169,7 +169,7 @@ func (s *Store) exist(names []string) (map[string]bool, error) {
 }
 
 var (
-	linkRe  = regexp.MustCompile(`\[\[([^\]|#\n\\]+)`)
+	linkRe  = regexp.MustCompile(`\[\[([^\[\]|#\n\\]+)(?:\\?#[^\[\]|\n\\]*)?(?:\\?\|[^\]\n]*)?\]\]`)
 	tagLine = regexp.MustCompile(`(?m)^tags:[ \t]*(.*(?:\n[ \t]*- .*)*)`)
 	markup  = regexp.MustCompile(`\[\[[^\[\]|\n]*\||[\[\]*_#|]+`)
 )
@@ -182,6 +182,45 @@ func split(text string) (head, body string) {
 	}
 	return "", text
 }
+
+func unquoteTag(s string) string {
+	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
+func splitTags(s string) (out []string) {
+	for i, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if i > 0 {
+			if line = strings.TrimSpace(strings.TrimPrefix(line, "-")); line != "" {
+				out = append(out, unquoteTag(line))
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			line = strings.TrimSuffix(strings.TrimPrefix(line, "["), "]")
+		}
+		for line != "" {
+			if line = strings.TrimSpace(line); line == "" {
+				break
+			}
+			if q := line[0]; q == '"' || q == '\'' {
+				if end := strings.IndexByte(line[1:], q); end >= 0 {
+					out = append(out, line[1:1+end])
+					_, line, _ = strings.Cut(line[2+end:], ",")
+					continue
+				}
+			}
+			var item string
+			item, line, _ = strings.Cut(line, ",")
+			out = append(out, unquoteTag(strings.TrimSpace(item)))
+		}
+	}
+	return
+}
+
 func tagsOf(text string) (out []string) {
 	head, _ := split(text)
 	m := tagLine.FindStringSubmatch(head)
@@ -189,7 +228,7 @@ func tagsOf(text string) (out []string) {
 		return
 	}
 	seen := map[string]bool{}
-	for _, t := range strings.FieldsFunc(strings.ReplaceAll(m[1], "- ", ","), func(r rune) bool { return strings.ContainsRune("[],\n\"'", r) }) {
+	for _, t := range splitTags(m[1]) {
 		if t = cleanTitle(t); t != "" && !seen[t] {
 			seen[t] = true
 			out = append(out, t)
@@ -197,9 +236,107 @@ func tagsOf(text string) (out []string) {
 	}
 	return
 }
+
+// fenceStep updates fenced code state for one line and reports whether the line is inside or delimits a fence.
+func fenceStep(line string, ch *byte, n *int) bool {
+	s := line
+	for k := 0; k < 3 && len(s) > 0 && s[0] == ' '; k++ {
+		s = s[1:]
+	}
+	if len(s) >= 3 && (s[0] == '`' || s[0] == '~') {
+		c, k := s[0], 0
+		for k < len(s) && s[k] == c {
+			k++
+		}
+		rest := s[k:]
+		if k >= 3 {
+			if *ch == 0 {
+				if c == '~' || !strings.ContainsRune(rest, '`') {
+					*ch, *n = c, k
+					return true
+				}
+			} else if c == *ch && k >= *n && strings.TrimSpace(rest) == "" {
+				*ch, *n = 0, 0
+				return true
+			}
+		}
+	}
+	return *ch != 0
+}
+
+// stripCode removes fenced code blocks and inline code spans so non-prose text is not indexed as links.
+func stripCode(body string) string {
+	var b strings.Builder
+	b.Grow(len(body))
+	var ch byte
+	var n int
+	for line := range strings.Lines(body) {
+		if !fenceStep(line, &ch, &n) {
+			b.WriteString(line)
+		} else {
+			b.WriteByte('\n')
+		}
+	}
+	s := b.String()
+	if !strings.ContainsRune(s, '`') {
+		return s
+	}
+	b.Reset()
+	failed := map[int]int{} // backtick run length -> paragraph end offset where no closing run exists
+	for i := 0; i < len(s); {
+		if s[i] != '`' {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		k := 0
+		for i+k < len(s) && s[i+k] == '`' {
+			k++
+		}
+		paraEnd := len(s)
+		if j := strings.Index(s[i+k:], "\n\n"); j >= 0 {
+			paraEnd = i + k + j
+		}
+		if failed[k] == paraEnd {
+			b.WriteString(s[i : i+k])
+			i += k
+			continue
+		}
+		end := -1
+		for p := i + k; p < paraEnd; {
+			if s[p] != '`' {
+				p++
+				continue
+			}
+			m := 0
+			for p+m < paraEnd && s[p+m] == '`' {
+				m++
+			}
+			if m == k {
+				end = p + m
+				break
+			}
+			p += m
+		}
+		if end >= 0 {
+			b.WriteByte(' ')
+			i = end
+		} else {
+			failed[k] = paraEnd
+			b.WriteString(s[i : i+k])
+			i += k
+		}
+	}
+	return b.String()
+}
+
 func linksOf(text string) (out []string) {
+	_, body := split(text)
+	if !strings.Contains(body, "[[") {
+		return nil
+	}
 	seen := map[string]bool{}
-	for _, m := range linkRe.FindAllStringSubmatch(text, -1) {
+	for _, m := range linkRe.FindAllStringSubmatch(stripCode(body), -1) {
 		if n := fold(m[1]); n != "" && len(n) <= 250 && !seen[n] {
 			seen[n] = true
 			out = append(out, n)
