@@ -510,3 +510,42 @@ func (s *Server) mustSearch(t *testing.T, q string) (out []string) {
 	}
 	return
 }
+
+func TestEmbedFallbackAndMediaFragments(t *testing.T) {
+	s, _ := setup(t)
+	cases := []struct {
+		md   string
+		want []string // any one matching suffices
+		nope []string
+	}{
+		{"![[talk.webm|440]]", []string{`<a href="/w/talk.webm" class="new">talk.webm</a>`}, []string{">440<", "</a></a>"}},
+		{"![[talk.webm#t=95|440]]", []string{`<a href="/w/talk.webm#t=95" class="new">talk.webm</a>`}, []string{">440<", "</a></a>"}},
+		{"![[book.pdf|400|page=12]]", []string{`<a href="/w/book.pdf" class="new">book.pdf</a>`}, []string{"page=12", "</a></a>"}},
+		{"![[sheet:Harvests]]", []string{`<a href="/w/sheet:Harvests" class="new">sheet:Harvests</a>`}, []string{"</a></a>"}},
+		{"![[plough.jpg|440|right|crop=120,80,900,600]]", []string{`width="440"`, `style="width:440px"`}, []string{"crop="}},
+		{"[[talk.webm#t=95,120|clip]]", []string{`<a href="/w/talk.webm#t=95,120" class="new">clip</a>`}, []string{"</a></a>"}},
+		{"[[plough.jpg#xywh=pixel:120,80,900,600|handle]]", []string{`<a href="/w/plough.jpg#xywh=pixel:120,80,900,600" class="new">handle</a>`}, []string{"</a></a>"}},
+	}
+	for _, c := range cases {
+		out, err := s.render(c.md)
+		if err != nil {
+			t.Fatalf("render(%q): %v", c.md, err)
+		}
+		got := string(out)
+		matched := false
+		for _, w := range c.want {
+			if strings.Contains(got, w) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Errorf("render(%q) = %q, want one of %q", c.md, got, c.want)
+		}
+		for _, n := range c.nope {
+			if strings.Contains(got, n) {
+				t.Errorf("render(%q) = %q, should not contain %q", c.md, got, n)
+			}
+		}
+	}
+}
