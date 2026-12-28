@@ -2,6 +2,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -17,7 +18,8 @@ import (
 
 const usage = `naiad [-db FILE] COMMAND
   serve               start the wiki
-  import FOLDER       add every .md file; the path without .md is the title
+  import FOLDER       add every .md file; the path without .md is the title;
+                      names the files it has to leave out
   export FOLDER       write every page as a .md file
   backup FILE         write a complete copy while the wiki keeps running
   user NAME [admin]   add an account or change its password; prints the password
@@ -48,7 +50,7 @@ func main() {
 		log.Fatal(h.ListenAndServe())
 	case "import":
 		root := flag.Arg(1)
-		n := 0
+		n, out := 0, 0
 		b := st.bulk()
 		check(filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -65,11 +67,21 @@ func main() {
 				return err
 			}
 			rel, _ := filepath.Rel(root, strings.TrimSuffix(p, ".md"))
+			err = b.add(filepath.ToSlash(rel), string(text))
+			if err == ErrTitle || errors.As(err, new(Refused)) {
+				out++
+				why, _, _ := strings.Cut(strings.TrimPrefix(err.Error(), "Not saved: "), ". ")
+				fmt.Fprintf(os.Stderr, "left out %s: %s\n", p, why)
+				return nil
+			}
 			n++
-			return b.add(filepath.ToSlash(rel), string(text))
+			return err
 		}))
 		check(b.done())
 		fmt.Println(n, "pages")
+		if out > 0 {
+			fmt.Println(out, "files left out, named above")
+		}
 	case "export":
 		rows, err := st.r.Query(`select p.title, r.text from pages p join revisions r on r.id=p.rev where p.deleted=0`)
 		check(err)
