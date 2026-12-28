@@ -433,6 +433,10 @@ func (s *Server) who(w http.ResponseWriter, r *http.Request, p *Page, rev int64)
 		n, ok := name[by]
 		if !ok {
 			n, seen[by] = signed(s.Store, by)
+			var hidden bool // its author and comment can be what had to be hidden
+			if s.r.QueryRow(`select hidden from revisions where id=?`, by).Scan(&hidden); hidden {
+				n, seen[by] = "A hidden version", ""
+			}
 			name[by] = n
 		}
 		if words[n] == nil {
@@ -456,7 +460,7 @@ func (s *Server) who(w http.ResponseWriter, r *http.Request, p *Page, rev int64)
 		if day != "" {
 			tip += ", " + day
 		}
-		if s.r.QueryRow(`select comment from revisions where id=?`, by).Scan(&comment); comment != "" {
+		if s.r.QueryRow(`select comment from revisions where id=? and hidden=0`, by).Scan(&comment); comment != "" {
 			tip += ": " + comment
 		}
 		o.about[by] = fmt.Sprintf(` class="by %s" data-rev="%d" title="%s"`, words[name[by]].Class, by, template.HTMLEscapeString(tip))
