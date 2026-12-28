@@ -12,11 +12,17 @@ Every article is a run of cells, read down narrow columns, in a color for its le
 
 The color follows the logarithm of the length, so each tenfold step moves it by the same amount. Looking closer, the first cell of an article is a little brighter. A cell is about 1,500 words, and the texts run on from cell to cell: a cell belongs to the article of 1,000 words or more that is running where the cell begins, or else to the first article that begins in it. Its color is for the mean length of all articles that have text in it (the mean of the logarithms, so that many definitions weigh more than the end of one long article). The label under the pointer says how many more are there. Looking closer, each article has cells of its own. A cell is as large as the page has room for, and the picture grows taller where the cells would get too small. The words of a definition are counted as in the module `short`; the other lengths are measured in bytes, six to a word.
 
-A treatise is an article of any length with parts that are pages of their own. They stand together in the color of the whole length. It starts in blue, and its name is blue in the label under the pointer. Pointing at one of its parts highlights that part, and the whole treatise in half the blue. The key below the picture counts treatises and definitions. The picture of what is new in each edition keeps the colors of the editions instead. Each cell leads to its article. A letter, subject or edition leads to a closer view.
+A treatise is an article of any length with parts that are pages of their own. They stand together in the color of the whole length. It starts in blue, and its name is blue in the label under the pointer. Pointing at one of its parts highlights that part, and the whole treatise in half the blue. The key below the picture counts treatises and definitions. Each cell leads to its article. A letter, subject or edition leads to a closer view.
 
-**Pictures.** A work with several editions has one of all editions side by side, one that shows in color which edition has each article first, and one for each edition. An article opens with the text of the edition shown.
+**Pictures.** A work with several editions has one of all editions side by side, and one for each edition. An article opens with the text of the edition shown.
 
 An overlay (`draws on:` in its charter, see the module subwikis) has a picture of all works it draws on, one of its own combined pages, and one for each edition that is old enough. They lead to the articles in their own subwikis.
+
+**Following a subject.** A line in the charter names articles that readers can follow from edition to edition:
+
+    follow: Anatomy; America + United States; Scotland
+
+Each name, up to 12, is a button above the picture. It shows the article and its parts in orange in every edition, fades the rest, and says how many words each edition has. `+` puts several titles under one button. Names that no edition has are left out. `sh follow.sh Britannica "Anatomy; Scotland"` in this folder writes the line on a server, and an empty list takes it out.
 
 **Order.** The edition, volume, page and treatise come from the source of a version and from the line below the title, such as `[[Agriculture]]. [[Work]], vol. 1, pp. [270](...)`. Texts of a published edition without such a line are left out. The letters are divided where most titles agree, because persons stand under another name in print. Where fewer than two thirds agree, and in works whose titles name a subject, as in `Garni (Méthodique, Commerce)`, articles are in the order of their titles. The first lines, which are the wiki's own, don't count for the length.
 

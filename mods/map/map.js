@@ -7,7 +7,7 @@ const intro = document.querySelector("article > p")
 if (intro && !fig.dataset.src) intro.after(fig) // above the rules, below the first paragraph
 
 const tabs = el("div", "row"), plot = el("div", "plot"), legend = el("div", "row"), more = el("div")
-const map = el("canvas"), over = el("canvas"), tip = el("a", "tip"), half = el("i", "half") // half holds a color of the style sheet
+const map = el("canvas"), over = el("canvas"), tip = el("a", "tip"), half = el("i", "half"), follow = el("div", "row follow") // half holds a color of the style sheet
 const go = el("a") // around the picture, and always leading to the article under the pointer, so that every kind of click works
 go.append(map)
 go.tabIndex = 0
@@ -15,10 +15,11 @@ if (fig.dataset.src) go.target = tip.target = "_blank"
 tip.hidden = true
 tip.setAttribute("aria-live", "polite")
 const wait = el("p", "dim", "Drawing the map …")
-fig.append(tabs, wait, plot, legend, more, half)
+fig.append(tabs, follow, wait, plot, legend, more, half)
 
 const kept = {}
 let V, titles = [], zoom = -1, at = -1, plan, asked = 0
+let topic = "" // the subject that the reader follows through the editions
 const bookOf = i => { // the edition that article i is from: its date, and its subwiki if that is another
   if (V.views[V.view].kind !== "all") return V.views[V.view]
   for (const g of V.groups) if ((i -= g.n) < 0) return V.views[g.view]
@@ -67,6 +68,29 @@ function controls() {
     b.onclick = () => show(i)
     tabs.append(b)
   })
+  follow.replaceChildren()
+  if (!V.follow) return
+  follow.append(el("span", "dim", V.views[V.view].kind ? "Follow through the editions" : "Highlight"))
+  for (const t of V.follow) {
+    const b = el("button", "", t.name), on = t.name === topic
+    b.setAttribute("aria-pressed", on)
+    b.onclick = () => { topic = on ? "" : t.name; controls(); draw(); follow.querySelectorAll("button")[V.follow.indexOf(t)].focus() }
+    follow.append(b)
+  }
+  const t = followed()
+  if (t) follow.append(el("div", "said", said(t)))
+}
+const followed = () => V.follow?.find(t => t.name === topic)
+
+// said tells how long the articles on a subject are, in each edition that has them.
+function said(t) {
+  const words = new Map()
+  for (const a of t.at) {
+    const x = bookOf(a.from), n = V.sizes.slice(a.from, a.from + a.n).reduce((n, s) => n + s * V.unit / 6, 0)
+    words.set(x, (words.get(x) || 0) + n)
+  }
+  const round = n => { const to = n < 1000 ? 10 : n < 10000 ? 100 : 1000; return number(Math.max(10, Math.round(n / to) * to)) }
+  return [...words].map(([x, n], i) => round(n) + (i ? "" : " words") + (x.years ? " in " + x.years : "")).join(", ")
 }
 
 // Each kind of article has three: where it starts, the rest of it, and one that is a single cell. The kinds are
@@ -80,20 +104,14 @@ function colors() {
   const probe = el("i"), c = document.createElement("canvas").getContext("2d", {willReadFrequently: true})
   fig.append(probe)
   const rgb = v => { probe.style.color = v; c.fillStyle = getComputedStyle(probe).color; c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3) }
-  const paper = rgb("var(--bg)"), out = []
-  const mix = (a, f) => a.map((x, i) => Math.round(x * f + paper[i] * (1 - f)))
-  if (many()) for (let i = 0; i < 24; i++) {
-    const ink = rgb(`var(--k${(i >> 1) % 7})`)
-    out.push([mix(ink, .9), mix(ink, i % 2 ? .6 : .2), mix(ink, .42)])
-  } else {
-    for (const v of ["--kf", "--ka"]) { const c = rgb(`var(${v})`); out.push([c, c, c]) }
-    for (let i = 0; i <= steps; i++) {
-      const at = longest ** (i / steps), k = Math.max(1, stops.findIndex(x => x >= at * .999)), part = Math.log(at / stops[k - 1]) / Math.log(stops[k] / stops[k - 1])
-      const brown = `color-mix(in oklab,var(--r${k}) ${part * 100}%,var(--r${k - 1}))`, gray = Math.max(0, 1 - Math.log(at) / Math.log(fade))
-      const base = `color-mix(in oklab,var(--ka) ${gray * 100}%,${brown})`
-      const c = rgb(base)
-      out.push([rgb(`oklab(from ${base} calc(l + .06) a b)`), c, c]) // the start is brighter by the same amount at every length
-    }
+  const out = []
+  for (const v of ["--kf", "--ka"]) { const c = rgb(`var(${v})`); out.push([c, c, c]) }
+  for (let i = 0; i <= steps; i++) {
+    const at = longest ** (i / steps), k = Math.max(1, stops.findIndex(x => x >= at * .999)), part = Math.log(at / stops[k - 1]) / Math.log(stops[k] / stops[k - 1])
+    const brown = `color-mix(in oklab,var(--r${k}) ${part * 100}%,var(--r${k - 1}))`, gray = Math.max(0, 1 - Math.log(at) / Math.log(fade))
+    const base = `color-mix(in oklab,var(--ka) ${gray * 100}%,${brown})`
+    const c = rgb(base)
+    out.push([rgb(`oklab(from ${base} calc(l + .06) a b)`), c, c]) // the start is brighter by the same amount at every length
   }
   const blue = rgb("var(--ks)")
   probe.remove()
@@ -103,10 +121,10 @@ function colors() {
 // look gives the kind of every article for its color, and says which start a treatise. All parts of one have the color of its whole length.
 function look() {
   if (V.look) return
-  V.look = Uint8Array.from(V.sizes, (s, i) => many() ? V.kinds.charCodeAt(i) - 97 : V.kinds[i] === "f" ? 0 : V.kinds[i] === "a" ? 1 : step(s * V.unit))
+  V.look = Uint8Array.from(V.sizes, (s, i) => V.kinds[i] === "f" ? 0 : V.kinds[i] === "a" ? 1 : step(s * V.unit))
   V.starts = new Map()
   V.inside = new Set()
-  if (!many()) for (const p of V.parts) {
+  for (const p of V.parts) {
     let n = 0
     for (let i = p.from; i < p.from + p.n; i++) n += V.sizes[i] * V.unit
     V.look.fill(step(n), p.from, p.from + p.n)
@@ -114,7 +132,6 @@ function look() {
     V.starts.set(p.from, p)
   }
 }
-const many = () => V.views[V.view].kind === "new"
 const css = c => `rgb(${c})`
 
 const scale = 9000 // bytes in one cell, about 1,500 words
@@ -124,11 +141,11 @@ const scale = 9000 // bytes in one cell, about 1,500 words
 // there, and its cells then go to its pages in the same way. Looking closer, each article has cells of its own: one
 // for a definition or a short article, at least two for a longer one, so that its start shows.
 function cells() {
-  const near = zoom >= 0 || many(), is = near ? "near" : "far"
+  const near = zoom >= 0, is = near ? "near" : "far"
   if (V[is]) return V[is]
   const count = V[is] = new Uint32Array(V.sizes.length), size = i => V.sizes[i] * V.unit
-  const short = i => !many() && (V.kinds[i] === "a" || V.kinds[i] === "f")
-  if (near) return count.forEach((_, i) => count[i] = short(i) ? 1 : Math.max(many() || V.kinds[i] === "g" ? 2 : 1, Math.round(size(i) / scale))), count
+  const short = i => V.kinds[i] === "a" || V.kinds[i] === "f"
+  if (near) return count.forEach((_, i) => count[i] = short(i) ? 1 : Math.max(V.kinds[i] === "g" ? 2 : 1, Math.round(size(i) / scale))), count
   let i = 0
   V.tones = []
   for (const g of V.groups) {
@@ -234,7 +251,7 @@ function draw() {
     for (let k = 0; k < g.n; k++) b[k + 1] = b[k] + plan.count[plan.starts[i] + k]
     return b
   })
-  const flat = zoom < 0 && !many() // from afar, only treatises show their start: the label under the pointer names each article
+  const flat = zoom < 0 // from afar, only treatises show their start: the label under the pointer names each article
   let k = 0, g = -1, blue = 0
   for (const col of cols) {
     if (col.g !== g) { g = col.g; k = blue = 0 }
@@ -253,6 +270,7 @@ function draw() {
   }
   plan.p = p; plan.line = line
   ctx.putImageData(img, 0, 0)
+  trace()
   plot.replaceChildren(go, over, tip)
   heads()
   keys(C)
@@ -287,25 +305,19 @@ function keys(C) {
     if (g.after) { const a = el("a", "", "as a list"); a.href = base + "/subwikis/" + encodeURIComponent(V.prefix.slice(0, -1)) + "?after=" + encodeURIComponent(g.after); legend.append(a) }
   }
   const key = (c, text) => { const k = el("span", "key"), i = el("i"); i.style.background = c; k.append(i, text); legend.append(k) }
-  const pair = ([a, b]) => `linear-gradient(90deg,${css(a)} 5px,${css(b)} 5px)`
   const count = r => (V.kinds.slice(plan.starts[0], plan.starts[0] + plan.groups.reduce((n, g) => n + g.n, 0)).match(r) || []).length
-  if (many()) {
-    V.views.slice(2).forEach((x, i) => key(pair(C.out[i * 2]), (i ? "new in " : "in ") + x.name.replace(/^./, c => c.toLowerCase())))
-    if (/[bdfhjlnprtvx]/.test(V.kinds)) key(css(C.out[1][1]), "stronger: over 10,000 words")
-  } else {
-    const defined = count(/f/g), from = plan.starts[0], to = plan.starts.at(-1) + plan.groups.at(-1).n
-    const some = V.parts.filter(p => p.from >= from && p.from < to).length
-    if (defined) key(css(C.out[0][0]), "definition, under 200 words: " + number(defined))
-    if (count(/a/g)) key(css(C.out[1][0]), "short article, under 1,000 words")
-    if (some) key(css(C.blue), "start of a treatise, an article with parts of its own: " + number(some))
-    const ramp = el("span", "key ramp"), bar = el("i")
-    bar.style.background = `linear-gradient(90deg,${C.out.slice(2).map(c => css(c[1]))})`
-    ramp.append("1,000", bar, `${longest},000 words` + (zoom >= 0 ? ", brighter where an article starts" : ""))
-    legend.append(ramp)
-  }
+  const defined = count(/f/g), from = plan.starts[0], to = plan.starts.at(-1) + plan.groups.at(-1).n
+  const some = V.parts.filter(p => p.from >= from && p.from < to).length
+  if (defined) key(css(C.out[0][0]), "definition, under 200 words: " + number(defined))
+  if (count(/a/g)) key(css(C.out[1][0]), "short article, under 1,000 words")
+  if (some) key(css(C.blue), "start of a treatise, an article with parts of its own: " + number(some))
+  const ramp = el("span", "key ramp"), bar = el("i")
+  bar.style.background = `linear-gradient(90deg,${C.out.slice(2).map(c => css(c[1]))})`
+  ramp.append("1,000", bar, `${longest},000 words` + (zoom >= 0 ? ", brighter where an article starts" : ""))
+  legend.append(ramp)
   legend.append(el("span", "key", `one cell is about ${number(scale / 6)} words` + (zoom < 0 && small() ? "; its color is for the average length of the entries in it" : "")))
 }
-const small = () => !many() && /[af]/.test(V.kinds)
+const small = () => /[af]/.test(V.kinds)
 
 function parts() {
   more.replaceChildren()
@@ -340,31 +352,47 @@ function hit(e) {
   return -1
 }
 
-// mark highlights n articles from article i, and says where the first of them is. The treatise around a single one
-// gets half the blue of its start, which stays as it is.
-function mark(i, n = 1) {
-  const ctx = over.getContext("2d"), dpr = devicePixelRatio || 1, p = plan.p
-  ctx.clearRect(0, 0, over.width, over.height)
-  if (i < 0) return
-  const fill = (color, i, n, start) => {
-    ctx.fillStyle = color
-    let where
-    for (const col of plan.cols) {
-      const s = plan.starts[col.g], b = plan.begin[col.g]
-      if (i < s || i >= s + b.length - 1) continue
-      const first = b[i - s], end = b[Math.min(i - s + n, b.length - 1)]
-      const from = Math.max(first + (start ? blues(end - first) : 0), col.from), to = Math.min(end, col.from + col.n)
-      for (let k = from; k < to; k++) {
-        const a = k - col.from, x = Math.round(col.x * dpr) + a % plan.wide * p, y = Math.round(col.y * dpr) + Math.floor(a / plan.wide) * p
-        where ||= [x / dpr, y / dpr]
-        ctx.fillRect(x, y, p, plan.line)
-      }
+// fill paints n articles from article i, without the blue start of a treatise if that is to stay, and says where the
+// first cell is. An article that shares its cell with others has none of its own: with "least", it gets the shared one.
+function fill(canvas, color, i, n, {start, least} = {}) {
+  const ctx = canvas.getContext("2d"), dpr = devicePixelRatio || 1, p = plan.p
+  let where
+  ctx.fillStyle = color
+  for (const col of plan.cols) {
+    const s = plan.starts[col.g], b = plan.begin[col.g]
+    if (i < s || i >= s + b.length - 1) continue
+    let first = b[i - s], end = b[Math.min(i - s + n, b.length - 1)]
+    if (least && first === end) first = Math.max(0, first - 1), end = first + 1
+    const from = Math.max(first + (start ? blues(end - first) : 0), col.from), to = Math.min(end, col.from + col.n)
+    for (let k = from; k < to; k++) {
+      const a = k - col.from, x = Math.round(col.x * dpr) + a % plan.wide * p, y = Math.round(col.y * dpr) + Math.floor(a / plan.wide) * p
+      where ||= [x / dpr, y / dpr]
+      ctx.fillRect(x, y, p, plan.line)
     }
-    return where
   }
-  const t = n === 1 && !many() && V.parts.find(t => i >= t.from && i < t.from + t.n)
-  if (t) fill(getComputedStyle(half).color, t.from, t.n, true)
-  return fill(getComputedStyle(fig).color, i, n)
+  return where
+}
+
+// mark highlights n articles from article i, and says where the first of them is. The treatise around a single one
+// gets half the blue of its start, which stays as it is, unless the reader follows it and it is orange.
+function mark(i, n = 1) {
+  over.getContext("2d").clearRect(0, 0, over.width, over.height)
+  if (i < 0) return
+  const within = t => i >= t.from && i < t.from + t.n, t = n === 1 && V.parts.find(within)
+  if (t && !followed()?.at.some(within)) fill(over, getComputedStyle(half).color, t.from, t.n, {start: true})
+  return fill(over, getComputedStyle(fig).color, i, n)
+}
+
+// trace shows the subject that the reader follows: its articles in orange, and all others faded.
+function trace() {
+  const t = followed()
+  if (!t) return
+  const ctx = map.getContext("2d"), s = getComputedStyle(follow)
+  ctx.globalAlpha = .6
+  ctx.fillStyle = s.backgroundColor
+  ctx.fillRect(0, 0, map.width, map.height)
+  ctx.globalAlpha = 1
+  for (const a of t.at) fill(map, s.getPropertyValue("outline-color"), a.from, a.n, {least: true})
 }
 
 function pick(i, spot, touch) {
@@ -374,13 +402,12 @@ function pick(i, spot, touch) {
   if (i >= 0 && titles[i]) go.href = link(titles[i], i)
   else go.removeAttribute("href")
   if (tip.hidden = i < 0 || !where) return
-  const t = titles[i], x = V.kinds.charCodeAt(i) - 97
+  const t = titles[i]
   const p = V.parts.find(p => i >= p.from && i < p.from + p.n), whole = V.starts.has(i)
   tip.replaceChildren(el("b", whole ? "treatise" : "", t ? bare(t) : "…"))
   const size = whole ? V.sizes.slice(p.from, p.from + p.n).reduce((n, s) => n + s, 0) : V.sizes[i]
   const say = [`about ${number(Math.max(10, Math.round(size * V.unit / 60) * 10))} words`]
   if (whole) say[0] += ` on ${p.n} pages`
-  if (many()) say.push("first in " + V.views[(x >> 1) + 2].name.replace(/^./, c => c.toLowerCase()))
   const line = el("div")
   if (p && p.from !== i) line.append("part of ", el("span", "treatise", bare(p.name)), " · ")
   line.append(say.join(" · "))
