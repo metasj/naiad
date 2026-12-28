@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"slices"
+	"strings"
 
 	"github.com/yuin/goldmark"
 )
@@ -35,6 +37,7 @@ type Module struct {
 	Suggest  func(s *Store, start string) ([]string, error)                                   // more titles for the search box and for links
 	Data     func(s *Server, r *http.Request, u *User, page string, d map[string]any) error   // adds to what a template gets
 	Guard    func(s *Server, r *http.Request, u *User) error                                  // why someone may not send this just now; u is nil without an account
+	CSP      map[string]string                                                                // extra Content-Security-Policy values from allowedCSP, e.g. {"media-src": "'self'"}
 	Routes   func(s *Server, m *http.ServeMux)
 	Usage    string                                          // its lines in the list of commands
 	Commands map[string]func(s *Server, args []string) error // commands beside serve, import and the others
@@ -43,6 +46,64 @@ type Module struct {
 var modules []Module
 
 func register(m Module) { modules = append(modules, m) }
+
+// baseCSP is the default Content-Security-Policy. Modules widen permitted directives via Module.CSP.
+var baseCSP = [][2]string{
+	{"default-src", "'none'"},
+	{"script-src", "'self'"},
+	{"style-src", "'self' 'unsafe-inline'"},
+	{"img-src", "'self' https: data: blob:"},
+	{"font-src", "'self'"},
+	{"connect-src", "'self'"},
+	{"form-action", "'self'"},
+	{"base-uri", "'none'"},
+	{"frame-ancestors", "'none'"},
+}
+
+// allowedCSP lists the only directives and tokens a module may widen.
+var allowedCSP = map[string][]string{
+	"media-src":  {"'self'", "blob:", "https:"},
+	"worker-src": {"'self'", "blob:"},
+	"script-src": {"'wasm-unsafe-eval'"},
+}
+
+// cspPolicy merges every module's allowed CSP additions into baseCSP without duplicating directives or tokens.
+func cspPolicy() string {
+	order := make([]string, 0, len(baseCSP))
+	vals := make(map[string][]string, len(baseCSP))
+	for _, d := range baseCSP {
+		order = append(order, d[0])
+		vals[d[0]] = strings.Fields(d[1])
+	}
+	var extra []string
+	for _, m := range modules {
+		for k, v := range m.CSP {
+			dir := strings.ToLower(strings.TrimSpace(k))
+			allow := allowedCSP[dir]
+			if len(allow) == 0 || strings.ContainsAny(v, ";\r\n") {
+				continue
+			}
+			for _, tok := range strings.Fields(v) {
+				if !slices.Contains(allow, tok) {
+					continue
+				}
+				if _, ok := vals[dir]; !ok {
+					extra = append(extra, dir)
+				}
+				if !slices.Contains(vals[dir], tok) {
+					vals[dir] = append(vals[dir], tok)
+				}
+			}
+		}
+	}
+	slices.Sort(extra)
+	order = append(order, extra...)
+	parts := make([]string, 0, len(order))
+	for _, dir := range order {
+		parts = append(parts, dir+" "+strings.Join(vals[dir], " "))
+	}
+	return strings.Join(parts, "; ")
+}
 
 // Things a module can do in place of the basic version.
 var (
