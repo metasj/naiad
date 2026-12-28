@@ -78,9 +78,16 @@ function colors() {
   const paper = rgb("--bg"), out = []
   const mix = (a, f) => a.map((x, i) => Math.round(x * f + paper[i] * (1 - f)))
   const all = many()
-  for (let i = 0; i < 24; i++) {
-    const ink = rgb(all ? "--k" + (i >> 1) % 7 : i % 2 ? "--kt" : "--k0")
-    out.push(all ? [mix(ink, .9), mix(ink, i % 2 ? .6 : .2), mix(ink, .42)] : [ink, mix(ink, i % 2 ? .45 : .25), mix(ink, .5)])
+  if (all) for (let i = 0; i < 24; i++) {
+    const ink = rgb("--k" + (i >> 1) % 7)
+    out.push([mix(ink, .9), mix(ink, i % 2 ? .6 : .2), mix(ink, .42)])
+  } else {
+    const ink = rgb("--k0"), red = rgb("--kt"), light = rgb("--kh"), blue = rgb("--ks")
+    out.push([ink, mix(ink, .25), mix(ink, .5)])
+    for (const c of [mix(red, .5), light]) { // a part of a treatise starts quietly, the treatise itself in blue
+      const part = c.map((x, i) => Math.round(x * .55 + red[i] * .45))
+      out.push([part, c, c], [blue, c, blue])
+    }
   }
   probe.remove()
   return {out, paper, ink: rgbOf()}
@@ -145,14 +152,20 @@ function draw() {
     for (let k = 0; k < g.n; k++) b[k + 1] = b[k] + Math.max(1, Math.round(V.sizes[plan.starts[i] + k] * V.unit / scale))
     return b
   })
-  let k = 0, g = -1
+  const all = many()
+  let k = 0, g = -1, blue = 0
   for (const col of cols) {
-    if (col.g !== g) { g = col.g; k = 0 }
+    if (col.g !== g) { g = col.g; k = blue = 0 }
     const b = plan.begin[g], s = plan.starts[g], X = Math.round(col.x * dpr), Y = Math.round(col.y * dpr)
     for (let i = 0; i < col.n; i++) {
       const at = col.from + i
       while (b[k + 1] <= at) k++
-      const c = shade[V.kinds.charCodeAt(s + k) - 97][at !== b[k] ? 1 : b[k + 1] - b[k] > 1 ? 0 : 2]
+      const kind = V.kinds.charCodeAt(s + k) - 97, n = b[k + 1] - b[k]
+      let c = shade[kind][at !== b[k] ? 1 : n > 1 ? 0 : 2]
+      if (!all && kind) { // one cell in blue is too small to see, so the first five of a treatise have it, whatever its first parts are
+        if (kind === 2 || kind === 4) blue = b[k] + (/[bd]/.test(V.kinds[s + k + 1]) ? 5 : Math.min(5, Math.ceil(n / 4)))
+        if (at < blue) c = shade[2][0]
+      }
       const x = X + i % wide * p, y = Y + Math.floor(i / wide) * p
       for (let r = 0; r < line; r++) px.fill(c, (y + r) * map.width + x, (y + r) * map.width + x + p)
     }
@@ -195,13 +208,17 @@ function keys(C) {
   const key = (c, text) => { const k = el("span", "key"), i = el("i"); i.style.background = c; k.append(i, text); legend.append(k) }
   const pair = ([a, b]) => `linear-gradient(90deg,${css(a)} 5px,${css(b)} 5px)`
   const treat = "treatise or article over 10,000 words"
+  const count = r => (V.kinds.slice(plan.starts[0], plan.starts[0] + plan.groups.reduce((n, g) => n + g.n, 0)).match(r) || []).length
   if (many()) {
     V.views.slice(2).forEach((x, i) => key(pair(C.out[i * 2]), (i ? "new in " : "in ") + x.name.replace(/^./, c => c.toLowerCase())))
     if (/[bdfhjlnprtvx]/.test(V.kinds)) key(css(C.out[1][1]), "stronger: " + treat)
   } else {
     key(pair(C.out[0]), "article, dark where it starts")
     if (plan.begin.some((b, g) => b[plan.groups[g].n] < plan.groups[g].n * 3)) key(css(C.out[0][2]), "short article, one cell")
-    if (V.kinds.includes("b")) key(pair(C.out[1]), treat)
+    const some = count(/[ce]/g), huge = count(/e/g)
+    if (some) key(css(C.out[2][0]), "start of a treatise: " + number(some))
+    if (some > huge) key(pair(C.out[1]), treat + ", and its parts")
+    if (huge) key(pair(C.out[3]), "over 50,000 words: " + number(huge))
   }
   legend.append(el("span", "key", `one cell is about ${number(Math.max(1, Math.round(plan.scale / 60) * 10))} words`))
 }

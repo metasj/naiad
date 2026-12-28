@@ -35,6 +35,7 @@ import (
 const (
 	mapUnit = 64        // bytes of text for each step of a length
 	mapLong = 60_000    // bytes, about 10,000 words: a treatise, on one page or divided into several
+	mapHuge = 300_000   // bytes, about 50,000 words
 	mapAge  = time.Hour // a map is made again at most this often, and only after an edit
 )
 
@@ -60,7 +61,7 @@ type mapView struct {
 	Unit   int        `json:"unit"`
 	Groups []mapGroup `json:"groups"`
 	Sizes  []int      `json:"sizes"`
-	Kinds  string     `json:"kinds"` // a letter: twice the edition's number, and one more for a treatise
+	Kinds  string     `json:"kinds"` // a letter: a article, b part of a treatise, c its start, d and e the same over 50,000 words; in "new" twice the edition's number, and one more for a treatise
 	Parts  []mapPart  `json:"parts"` // the treatises that are divided into pages
 	titles []string
 }
@@ -100,6 +101,7 @@ type placed struct {
 	letter          rune
 	key             string // for the order by title
 	treatise, found bool
+	opens, huge     bool   // the first page of a treatise; one over 50,000 words
 	first, nth      int    // the edition that has the page first, and the one of this text
 	of              string // the treatise it is a part of
 }
@@ -494,6 +496,7 @@ func printOrder(l []*placed) []*placed {
 		for _, c := range kids[p] {
 			n += c.size
 		}
+		p.opens, p.huge = n > mapLong, n > mapHuge
 		if p.treatise = n > mapLong; p.treatise && kids[p] != nil {
 			p.of = p.title
 		}
@@ -527,7 +530,7 @@ func printOrder(l []*placed) []*placed {
 			k := kids[p]
 			slices.SortFunc(k, print)
 			for _, c := range k {
-				c.group, c.of, c.treatise = p.group, p.of, p.treatise
+				c.group, c.of, c.treatise, c.huge = p.group, p.of, p.treatise, p.huge
 			}
 			out = append(out, k...)
 		}
@@ -665,6 +668,12 @@ func drawing(name string, l []*placed, editions bool) *mapView {
 		}
 		if p.treatise {
 			k++
+		}
+		if !editions && p.opens {
+			k++
+		}
+		if !editions && p.huge {
+			k += 2
 		}
 		kinds[i] = k
 		if n := len(v.Parts); !editions && p.of != "" {

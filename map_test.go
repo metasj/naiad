@@ -60,11 +60,16 @@ func TestMap(t *testing.T) {
 		}
 	}
 	v := get("2")
-	if v.Kinds != "bbaaaa" || len(v.Parts) != 1 || v.Parts[0] != (mapPart{"Agriculture", 0, 2}) {
+	if v.Kinds != "cbaaaa" || len(v.Parts) != 1 || v.Parts[0] != (mapPart{"Agriculture", 0, 2}) {
 		t.Error("treatise: ", v.Kinds, v.Parts)
 	}
 	if g := v.Groups; len(g) != 3 || g[0].Name != "A" || g[0].N != 3 || g[1].N != 2 {
 		t.Error("letters: ", g)
+	}
+	for size, want := range map[int]string{50_000: "a", 70_000: "c", 310_000: "e"} { // on one page
+		if l := printOrder([]*placed{{title: "Botany", key: "botany", size: size}}); drawing("w", l, false).Kinds != want {
+			t.Error(size, drawing("w", l, false).Kinds)
+		}
 	}
 	if v = get("1"); v.Kinds != "baaabca" {
 		t.Error("editions: ", v.Kinds)
