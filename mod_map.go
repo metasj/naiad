@@ -104,6 +104,8 @@ type placed struct {
 	opens, huge     bool   // the first page of a treatise; one over 50,000 words
 	first, nth      int    // the edition that has the page first, and the one of this text
 	of              string // the treatise it is a part of
+	words           int    // how many it has, where all of it is short; else 0
+	head            string // the capitals it opens with
 }
 
 var (
@@ -434,7 +436,10 @@ func readPlaces(q queryer, all []*placed, sourced bool) ([]*placed, error) {
 		}
 		for _, p := range some {
 			t := texts[p.rev]
-			if p.place(t); sourced && !p.found && !mapSubject.MatchString(p.title) {
+			if p.place(t); len(t) < len(head) {
+				p.words, p.head = shortWords(t)
+			}
+			if sourced && !p.found && !mapSubject.MatchString(p.title) {
 				continue // a list, or a page about a volume; an article of a subject may have no page number
 			}
 			keep = append(keep, p)
