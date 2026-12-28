@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func setup(t *testing.T) (*Server, func(method, path, token, body string, h ...string) (*http.Response, string)) {
@@ -177,6 +181,77 @@ func TestAwkwardTitles(t *testing.T) {
 	}
 }
 
+// hrefs gives the addresses of a page's links that start with start, as a browser would read them.
+func hrefs(body, start string) (l []string) {
+	for _, x := range strings.Split(body, ` href="`)[1:] {
+		if h := html.UnescapeString(x[:strings.Index(x, `"`)]); strings.HasPrefix(h, start) {
+			l = append(l, h)
+		}
+	}
+	return
+}
+
+func TestLinksToAwkwardNames(t *testing.T) {
+	s, do := setup(t)
+	k := account(t, s, "ed", false)
+	hash, _ := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
+	if _, err := s.w.Exec(`update users set hash=? where name='ed'`, hash); err != nil {
+		t.Fatal(err)
+	}
+	signIn := func(next string) string {
+		f := url.Values{"name": {"ed"}, "password": {"secret"}, "next": {next}}
+		w, _ := do("POST", "/login", "", f.Encode(), "Content-Type", "application/x-www-form-urlencoded")
+		if w.StatusCode != 303 {
+			t.Errorf("sign in for %q: %d", next, w.StatusCode)
+		}
+		return w.Header.Get("Location")
+	}
+	for i, title := range []string{"a//b", "/dev/zero", "x/", "//", "C++", "What?", "50% off", "100%25", "A & B", "vol.pdf/54", "\u00c9tat", "a \"b\"", "../up"} {
+		do("PUT", pageURL(title), k, "# T\nbody\n")
+		from := fmt.Sprint("/w/Linking", i)
+		do("PUT", from, k, "[["+title+"]]\n")
+		_, b := do("GET", pageURL(title), "", "")
+		if l := hrefs(b, "/list/links/"); len(l) != 1 {
+			t.Errorf("%q: links to all links: %q", title, l)
+		} else if w, b := do("GET", l[0], "", ""); w.StatusCode != 200 || !strings.Contains(b, `href="`+from+`"`) {
+			t.Errorf("%q: %s gives %d without the page that links here", title, l[0], w.StatusCode)
+		}
+		l := hrefs(b, "/login")
+		if len(l) == 0 {
+			t.Errorf("%q: no link to sign in", title)
+		}
+		for _, x := range l {
+			u, _ := url.Parse(x)
+			if to := signIn(u.Query().Get("next")); to != pageURL(title) {
+				t.Errorf("%q: signing in leads to %s, not %s", title, to, pageURL(title))
+			}
+		}
+		w, _ := do("GET", pageURL(title)+"?edit", "", "")
+		u, _ := url.Parse(w.Header.Get("Location"))
+		if to := signIn(u.Query().Get("next")); to != pageURL(title)+"?edit" {
+			t.Errorf("%q: signing in to edit leads to %s", title, to)
+		}
+	}
+	for i, tag := range []string{"C#", "why?", "a//b", "/top", "50%", "Old tools", "farm/tools"} {
+		page := fmt.Sprint("/w/Tagged", i)
+		do("PUT", page, k, "---\ntags:\n  - "+tag+"\n---\nbody\n")
+		_, b := do("GET", page, "", "")
+		if l := append(hrefs(b, "/list/tag/"), hrefs(b, "/w/tag:")...); len(l) != 1 { // the module tags has the second address
+			t.Errorf("tag %q: links %q", tag, l)
+		} else if w, b := do("GET", l[0], "", ""); w.StatusCode != 200 || !strings.Contains(b, `href="`+page+`"`) {
+			t.Errorf("tag %q: %s gives %d without its page", tag, l[0], w.StatusCode)
+		}
+	}
+	// Whatever next says, signing in stays on this wiki. Browsers read a backslash as a slash.
+	for _, next := range []string{"", "//evil.example", "https://evil.example/w/", `/\evil.example`, `/w/../\evil.example`, "/w/..//evil.example",
+		`/w/x/../../\evil.example`, "/w/%2e%2e//evil.example", "/w/..%5Cevil.example", "/w/../%5Cevil.example", "/w/%zz", "/w/\t/evil.example"} {
+		to := signIn(next)
+		if to != "/" && !strings.HasPrefix(to, "/w/") || strings.ContainsAny(to, `\`) {
+			t.Errorf("next=%q leads to %q", next, to)
+		}
+	}
+}
+
 func TestExists(t *testing.T) {
 	s, do := setup(t)
 	ed := account(t, s, "ed", false)
@@ -272,6 +347,32 @@ func TestWrongPasswords(t *testing.T) {
 	}
 }
 
+func TestFrom(t *testing.T) {
+	const here, there = "127.0.0.1:5000", "203.0.113.9:5000"
+	for _, x := range []struct {
+		peer, want string
+		sent       []string // one header line each
+	}{
+		{here, "127.0.0.1", nil},
+		{here, "192.0.2.7", []string{"192.0.2.7"}},
+		{here, "192.0.2.7", []string{"198.51.100.1, 192.0.2.7"}},
+		{here, "192.0.2.7", []string{"198.51.100.1", "192.0.2.7"}}, // the server in front added a line of its own
+		{here, "192.0.2.7", []string{"198.51.100.1", "198.51.100.2, 192.0.2.7"}},
+		{here, "127.0.0.1", []string{"198.51.100.1", "unknown"}},
+		{"[::1]:5000", "2001:db8:1:2::", []string{"198.51.100.1", "2001:db8:1:2:3::4"}},
+		{there, "203.0.113.9", []string{"198.51.100.1", "192.0.2.7"}}, // no server in front
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = x.peer
+		for _, l := range x.sent {
+			r.Header.Add("X-Forwarded-For", l)
+		}
+		if a := from(r); a != x.want {
+			t.Errorf("%s with %q: %s, want %s", x.peer, x.sent, a, x.want)
+		}
+	}
+}
+
 func TestBrief(t *testing.T) {
 	for _, x := range [][3]string{
 		{"---\nid: 1\n---\n# Wheat\n*A note by script.*\n\n[[EB2|Britannica]], vol. 10. Published 1784.\n\n**WHEAT**, in botany.\n\nMore.", "WHEAT, in botany.", "Britannica, vol. 10. Published 1784."},
@@ -300,3 +401,63 @@ func TestHiddenComments(t *testing.T) {
 }
 
 func count(s *Server, q string) (n int) { s.r.QueryRow(q).Scan(&n); return }
+
+// A title in other capitals is the same page for saving as it is for reading.
+func TestCapitals(t *testing.T) {
+	s, do := setup(t)
+	ed, ad := account(t, s, "ed", false), account(t, s, "ad", true)
+	put := func(title, text string, code int, h ...string) *http.Response {
+		t.Helper()
+		w, b := do("PUT", "/w/"+title, ed, text, h...)
+		if w.StatusCode != code {
+			t.Errorf("save %s: got %d %s, want %d", title, w.StatusCode, b, code)
+		}
+		return w
+	}
+	pages := func(want int) {
+		t.Helper()
+		var n int
+		if s.r.QueryRow(`select count(*) from pages`).Scan(&n); n != want {
+			t.Errorf("%d pages, want %d", n, want)
+		}
+	}
+	put("Plough", "one\n", 204)
+	w, _ := do("GET", "/w/plough?raw", "", "")
+	w = put("plough", "two\n", 204, "If-Match", w.Header.Get("ETag"))
+	if x := w.Header.Get("X-Page"); x != "/w/Plough" {
+		t.Errorf("saved as %s", x)
+	}
+	put("PLOUGH", "blind\n", 409)
+	if _, b := do("GET", "/w/Plough?raw", "", ""); b != "two\n" {
+		t.Errorf("Plough holds %q", b)
+	}
+	var title string
+	if s.r.QueryRow(`select p.title from pages p where p.id in (select rowid from search where search match 'two')`).Scan(&title); title != "Plough" {
+		t.Errorf("search finds %q", title)
+	}
+	pages(1)
+
+	do("POST", "/admin", ad, "title=Plough&do=delete", "Content-Type", "application/x-www-form-urlencoded")
+	put("plough", "again\n", 400)
+	pages(1)
+
+	// Two pages that an import made stay two, and each is edited by its own title.
+	b := s.bulk()
+	for _, x := range []string{"Polish", "polish"} {
+		if err := b.add(x, x+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.done(); err != nil {
+		t.Fatal(err)
+	}
+	pages(3)
+	p, _ := s.find("polish")
+	put("polish", "to rub\n", 204, "If-Match", fmt.Sprint(p.Rev))
+	if p, _ = s.load("Polish"); p.Text != "Polish\n" {
+		t.Errorf("Polish holds %q", p.Text)
+	}
+	if p, _ = s.load("polish"); p.Text != "to rub\n" {
+		t.Errorf("polish holds %q", p.Text)
+	}
+}
