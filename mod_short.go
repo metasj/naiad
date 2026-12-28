@@ -230,6 +230,10 @@ func showShort(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev i
 			}
 		}
 	}
+	if err := s.shortHit(d, all); err != nil {
+		fail(w, err)
+		return true
+	}
 	if err := s.shortSource(d, in); err != nil {
 		fail(w, err)
 		return true
@@ -320,8 +324,10 @@ func (s *Server) shortData(sub string, b shortBook, at int, p *Page, rev int64) 
 		}
 		l := link(x)
 		row := shortRow{Title: l.Title, Name: l.Name, At: l.At, Hit: i == at}
-		if row.Body, err = s.shortBody(x, row); err != nil {
-			return nil, err
+		if !row.Hit { // that one waits for what the modules say about it
+			if row.Body, err = s.shortBody(x, row); err != nil {
+				return nil, err
+			}
 		}
 		if y, _ := sourceOf(sources, x.head.Work); y != nil {
 			if t := x.head.remarks(y); t != "" {
@@ -339,7 +345,7 @@ func (s *Server) shortData(sub string, b shortBook, at int, p *Page, rev int64) 
 		leaf = e.leaf
 		rows = append(rows, row)
 	}
-	d := map[string]any{"P": p, "Body": template.HTML(""), "Tags": tagsOf(p.Text), "Missing": false, "Old": false, "Rev": rev, "Key": s.version(rev).Key, "Rows": rows, "Work": b.name, "Name": shortName(b.name), "Year": b.at,
+	d := map[string]any{"P": p, "Body": template.HTML(""), "Tags": tagsOf(p.Text), "Missing": false, "Old": false, "Rev": rev, "Key": s.version(rev).Key, "Rows": rows, "Hit": me, "Work": b.name, "Name": shortName(b.name), "Year": b.at,
 		"First": texts[b.list[from].page], "Last": texts[b.list[to].page], "WorkTitle": sub + "/" + b.name, "Vol": int(b.list[from].vol), "From": int(b.list[from].leaf), "To": int(b.list[to].leaf), "At": ""}
 	if !me.now {
 		d["At"] = b.at
@@ -357,6 +363,84 @@ func (s *Server) shortData(sub string, b shortBook, at int, p *Page, rev int64) 
 	}
 	d["Years"] = slices.DeleteFunc(years, func(y string) bool { return y == b.at })
 	return d, nil
+}
+
+// shortOther is a language with its pages on the subject of the entry that was asked for.
+type shortOther struct {
+	Code, Name string
+	Links      []template.HTML
+}
+
+// shortHit lays out the entry that was asked for. The pages in other languages that its text links to
+// move to the line below it, which lists them too. A link to a section stays one.
+func (s *Server) shortHit(d map[string]any, all []Subwiki) error {
+	x := *d["Hit"].(*shortText)
+	l, _ := d["Languages"].([]*otherLanguage)
+	shown := map[string]bool{}
+	for _, o := range l {
+		for _, w := range o.Works {
+			for _, p := range w.Pages {
+				_, bare := within(all, p.Title)
+				shown[fold(bare)] = true
+			}
+		}
+	}
+	var moved map[string][]string
+	x.body, moved = withoutLinks(x.body, shown)
+	var others []shortOther
+	for _, o := range l {
+		to := shortOther{Code: o.Code, Name: o.Name}
+		for _, w := range o.Works {
+			for _, p := range w.Pages {
+				_, bare := within(all, p.Title)
+				links := moved[fold(bare)]
+				delete(moved, fold(bare))
+				if len(links) == 0 {
+					to.Links = append(to.Links, template.HTML(`<a href="`+template.HTMLEscapeString(pageURL(p.Title))+`">`+template.HTMLEscapeString(p.Label)+`</a>`))
+				}
+				for _, t := range links {
+					h, err := s.on(x.title).oneLine(t)
+					if err != nil {
+						return err
+					}
+					to.Links = append(to.Links, h)
+				}
+			}
+		}
+		if len(to.Links) > 0 {
+			others = append(others, to)
+		}
+	}
+	d["Others"] = others
+	rows := d["Rows"].([]shortRow)
+	i := slices.IndexFunc(rows, func(r shortRow) bool { return r.Hit })
+	var err error
+	rows[i].Body, err = s.shortBody(&x, rows[i])
+	return err
+}
+
+var (
+	otherLine = regexp.MustCompile(`(?m)^[-* \t]*\p{Lu}\p{L}+:[ \t]*(\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\])[ \t]*(?:\n|$)`)
+	emptySee  = regexp.MustCompile(`\n#+ See also\s*$`)
+)
+
+// withoutLinks takes out the lines like "French: [[fr/Curule|Curule]]" whose page is shown already, and
+// the heading above them when nothing is left under it. It gives the links that it took out, by page.
+func withoutLinks(body string, shown map[string]bool) (string, map[string][]string) {
+	moved := map[string][]string{}
+	t := otherLine.ReplaceAllStringFunc(body, func(l string) string {
+		m := otherLine.FindStringSubmatch(l)
+		page := fold(strings.TrimSpace(m[2]))
+		if !shown[page] {
+			return l
+		}
+		moved[page] = append(moved[page], m[1])
+		return ""
+	})
+	if len(moved) == 0 {
+		return body, nil
+	}
+	return strings.TrimSpace(emptySee.ReplaceAllString(t, "")), moved
 }
 
 // shortSource puts the line about the source together, for all printed pages that are shown.
