@@ -65,7 +65,7 @@ type mapView struct {
 	Groups []mapGroup `json:"groups"`
 	Sizes  []int      `json:"sizes"`
 	Kinds  string     `json:"kinds"` // a letter: a short article, b part of a treatise, c its start, d and e the same over 50,000 words, f definition, g article from 1,000 words; in "new" twice the edition's number, and one more for a treatise
-	Parts  []mapPart  `json:"parts"` // the treatises that are divided into pages
+	Parts  []mapPart  `json:"parts"` // the treatises: articles of any length that are divided into pages
 	titles []string
 }
 
@@ -505,7 +505,7 @@ func printOrder(l []*placed) []*placed {
 			n += c.size
 		}
 		p.opens, p.huge = n > mapLong, n > mapHuge
-		if p.treatise = n > mapLong; p.treatise && kids[p] != nil {
+		if p.treatise = n > mapLong; kids[p] != nil {
 			p.of = p.title
 		}
 	}
