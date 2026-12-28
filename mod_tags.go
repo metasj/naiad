@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -64,6 +65,9 @@ func tagData(s *Server, r *http.Request, u *User, page string, d map[string]any)
 			return err
 		}
 		if u != nil {
+			if d["Charter"] != nil { // its title says so already
+				hidden = slices.DeleteFunc(hidden, func(t string) bool { return t == "charter" })
+			}
 			d["HiddenTags"] = hidden
 		}
 		d["TagPaths"], err = s.pageTags(shown)
