@@ -30,7 +30,7 @@ if(page&&notes){
 
   const margin=document.createElement("aside");margin.id="margin";margin.setAttribute("aria-label","Comments in the margin")
   const chooser=document.createElement("div");chooser.id="note-pick";chooser.hidden=true;chooser.setAttribute("role","menu")
-  const sheet=document.createElement("div");sheet.id="note-sheet";sheet.hidden=true;sheet.setAttribute("role","dialog");sheet.setAttribute("aria-modal","true");sheet.setAttribute("aria-label","Comment")
+  const sheet=document.createElement("dialog");sheet.id="note-sheet";sheet.setAttribute("aria-label","Comment")
   sheet.innerHTML='<div class="panel"><div class="head"><b id="sheet-title">Comment</b><button type="button" class="close">Close</button></div><div class="body"></div></div>'
   const sheetBody=sheet.querySelector(".body"), sheetTitle=sheet.querySelector("#sheet-title")
   document.body.append(chooser,sheet)
@@ -43,10 +43,10 @@ if(page&&notes){
   function returnSay(clear){if(!say)return
     if(say.parentElement!=notes){const d=notes.querySelector("details");if(d)notes.insertBefore(say,d);else notes.append(say)}
     if(clear&&!say.elements.text.value.trim()){say.elements.parent.value="";const ab=document.getElementById("about");if(ab)ab.textContent="Select words in the page to comment on them."}}
-  function closeSheet(){if(sheet.hidden)return
-    if(say&&sheet.contains(say)) returnSay(true)
-    for(const el of [...sheetBody.querySelectorAll(":scope>.note")]){el.classList.remove("active");restoreOrder(el)}
-    sheet.hidden=true}
+  function restoreSheet(){if(say&&sheet.contains(say)) returnSay(true)
+    for(const el of [...sheetBody.querySelectorAll(":scope>.note")]){el.classList.remove("active");restoreOrder(el)}}
+  function closeSheet(){if(sheet.open) sheet.close(); restoreSheet()}
+  sheet.addEventListener("close",restoreSheet)
   function paintHighlights(){if(!HL)return
     const h=new Highlight(),he=new Highlight()
     for(const it of items) if(visible(it)) (it.status=="edited"?he:h).add(it.range)
@@ -100,7 +100,7 @@ if(page&&notes){
     if(HL&&!quiet) HL.set("chosen",new Highlight(it.range))
     if(scroll) it.range.startContainer.parentElement.scrollIntoView({block:"center"})
     if(wide.matches&&!quiet&&it.open){layoutMargin();it.el.focus({preventScroll:true})}
-    else if(it.open&&!wide.matches){closeSheet();sheetTitle.textContent="Comment by "+it.author;sheetBody.append(it.el);it.el.classList.add("active");sheet.hidden=false;sheet.querySelector(".close").focus()}
+    else if(it.open&&!wide.matches){closeSheet();sheetTitle.textContent="Comment by "+it.author;sheetBody.append(it.el);it.el.classList.add("active");sheet.showModal();sheet.querySelector(".close").focus()}
     else{it.el.scrollIntoView({block:"center"})}}
 
   // Filter and quiet-view controls (only shown when open notes exist).
@@ -153,7 +153,7 @@ if(page&&notes){
     chooser.hidden=false;chooser.style.left=Math.max(4,Math.min(innerWidth-260,e.pageX))+"px";chooser.style.top=(e.pageY+8)+"px";chooser.firstChild?.focus()})
   document.addEventListener("click",e=>{if(!chooser.hidden&&!chooser.contains(e.target)&&!page.contains(e.target))chooser.hidden=true})
   sheet.addEventListener("click",e=>{if(e.target==sheet||e.target.closest(".close"))closeSheet()})
-  document.addEventListener("keydown",e=>{if(e.key=="Escape"){chooser.hidden=true;closeSheet()}})
+  document.addEventListener("keydown",e=>{if(e.key=="Escape")chooser.hidden=true})
 
   if(say){
     const f=say.elements, about=document.getElementById("about"), reword=document.getElementById("reword"), pick=document.createElement("button");pick.id="pick";pick.type="button";pick.textContent="Comment";pick.hidden=true;document.body.append(pick)

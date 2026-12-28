@@ -236,3 +236,19 @@ func TestHighlight500Speed(t *testing.T) {
 		t.Errorf("500th highlight drifted: %+v", n500)
 	}
 }
+
+func TestHighlight5000CleanUpSpeed(t *testing.T) {
+	var b strings.Builder
+	for i := range 5000 {
+		fmt.Fprintf(&b, "Paragraph %d about the town of N%d and its trade in wool, corn and iron, with the number %d of houses, which is told at some length.\n\n", i, i, i*7)
+	}
+	old := b.String()
+	now := strings.ReplaceAll(old, "told", "described")
+	start := time.Now()
+	tm := buildTextMap(old, now)
+	elapsed := time.Since(start)
+	t.Logf("buildTextMap for 5,000 changed paragraphs took %v (segs=%d)", elapsed, len(tm.segs))
+	if elapsed > time.Second {
+		t.Errorf("5,000-paragraph clean-up took %v (> 1s)", elapsed)
+	}
+}

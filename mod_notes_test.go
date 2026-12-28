@@ -387,3 +387,55 @@ func TestNotesStep4InboxAndW3C(t *testing.T) {
 	}
 }
 
+func TestNotesReviewRegressions(t *testing.T) {
+	s, do := setup(t)
+	ed, ad := account(t, s, "ed", false), account(t, s, "ad", true)
+	post := func(who string, kv ...string) *Note {
+		t.Helper()
+		v := url.Values{}
+		for i := 0; i < len(kv); i += 2 {
+			v.Set(kv[i], kv[i+1])
+		}
+		w, b := do("POST", "/note", who, v.Encode(), "Content-Type", "application/x-www-form-urlencoded")
+		if w.StatusCode != 303 {
+			t.Fatalf("post note: %d %s", w.StatusCode, b)
+		}
+		n, err := s.note(atoi(w.Header.Get("X-Note")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// 1. Hidden revision must not leak via comment anchor status.
+	w, _ := do("PUT", "/w/Mill", ed, "# Mill\n\nThe owner lives at 12 Elm Street near the old mill.\n")
+	hid := strings.Trim(w.Header.Get("ETag"), `"`)
+	do("PUT", "/w/Mill", ed, "# Mill\n\nThe owner lives at some place near the old mill.\n", "If-Match", `"`+hid+`"`)
+	v := url.Values{"title": {"Mill"}, "do": {"hide"}, "rev": {hid}}
+	if w, _ := do("POST", "/admin", ad, v.Encode(), "Content-Type", "application/x-www-form-urlencoded"); w.StatusCode != 303 {
+		t.Fatalf("hide rev: %d", w.StatusCode)
+	}
+	right := post(ed, "title", "Mill", "quote", "lives at 12 Elm Street near the old mill", "text", "x", "rev", hid)
+	wrong := post(ed, "title", "Mill", "quote", "lives at 13 Oak Street near the old mill", "text", "x", "rev", hid)
+	if right.Status != wrong.Status {
+		t.Errorf("hidden rev leak: right=%q wrong=%q", right.Status, wrong.Status)
+	}
+
+	// 2. A revision belonging to another page must not be taken as base.
+	w1, _ := do("PUT", "/w/One", ed, "# One\n\nFirst.\n")
+	do("PUT", "/w/Two", ed, "# Two\n\nSecond words.\n")
+	if n := post(ed, "title", "Two", "quote", "Second words", "text", "x", "rev", strings.Trim(w1.Header.Get("ETag"), `"`)); n.Status != "ok" {
+		t.Errorf("other page rev broke anchor: status=%q", n.Status)
+	}
+
+	// 3. A suggestion created against an older rev must edit the tracked sentence, not an inserted one.
+	wp, _ := do("PUT", "/w/P", ed, "# P\n\nThe old plough is small.\n\nThe new plough is large.\n")
+	base := strings.Trim(wp.Header.Get("ETag"), `"`)
+	do("PUT", "/w/P", ed, "# P\n\nA plough is a tool.\n\nThe old plough is small.\n\nThe new plough is large.\n", "If-Match", `"`+base+`"`)
+	ns := post(ed, "title", "P", "quote", "plough", "nth", "1", "prefix", "The old plough is small. The new ", "suffix", " is large.",
+		"kind", "suggestion", "words", "tractor", "rev", base)
+	p, _ := s.load("P")
+	if got, _ := apply(p.Text, ns.Edits); !strings.Contains(got, "The new tractor is large.") {
+		t.Errorf("suggestion changed wrong sentence:\n%s", got)
+	}
+}

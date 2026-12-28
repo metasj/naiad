@@ -63,8 +63,15 @@ func noteData(s *Server, r *http.Request, u *User, page string, d map[string]any
 		if p.ID == 0 {
 			return
 		}
+		var curRev int64
+		if s.r.QueryRow(`select rev from pages where id=? and deleted=0`, p.ID).Scan(&curRev) != nil || curRev != p.Rev {
+			return
+		}
 		_ = s.catchUpPageAnchors(p)
-		origText := p.Text
+		savedText, hidden, e := s.text(curRev)
+		if e != nil || hidden {
+			return
+		}
 		if id, _ := strconv.ParseInt(r.URL.Query().Get("note"), 10, 64); id != 0 {
 			if n, e := s.note(id); e == nil && n.Page == p.ID && n.State == "open" && !n.Hidden {
 				d["Note"], d["Summary"] = n, noteSummary(n)
@@ -74,7 +81,7 @@ func noteData(s *Server, r *http.Request, u *User, page string, d map[string]any
 					p.Text, d["Find"] = t, n.Edits[0].New
 				}
 				if d["Find"] == nil && n.Status != "removed" {
-					if n.AnchorRev == p.Rev && n.FromPos >= 0 && n.ToPos > n.FromPos && int(n.ToPos) <= len(p.Text) {
+					if n.AnchorRev == curRev && savedText == p.Text && n.FromPos >= 0 && n.ToPos > n.FromPos && int(n.ToPos) <= len(p.Text) {
 						d["Find"] = p.Text[n.FromPos:n.ToPos]
 					} else if a, z, ok := locate(p.Text, n.Quote, n.Nth); ok {
 						d["Find"] = p.Text[a:z]
@@ -82,7 +89,7 @@ func noteData(s *Server, r *http.Request, u *User, page string, d map[string]any
 				}
 			}
 		}
-		if marks := s.editNoteMarks(p, origText); marks != "" {
+		if marks := s.editNoteMarks(p, savedText); marks != "" {
 			d["NoteMarks"] = marks
 		}
 	case "recent":
@@ -459,6 +466,11 @@ func (s *Server) addNote(w http.ResponseWriter, r *http.Request) {
 	baseRev, _ := strconv.ParseInt(f("rev"), 10, 64)
 	if baseRev == 0 {
 		baseRev = p.Rev
+	} else if baseRev != p.Rev {
+		var ok int
+		if s.r.QueryRow(`select 1 from revisions where id=? and page=? and hidden=0`, baseRev, p.ID).Scan(&ok) != nil {
+			baseRev = p.Rev
+		}
 	}
 	parent, _ := strconv.ParseInt(f("parent"), 10, 64)
 	if parent != 0 {
@@ -480,9 +492,23 @@ func (s *Server) addNote(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "The comment is too long.", http.StatusRequestEntityTooLarge)
 		return
 	}
+	var anc noteAnchor
+	hasAnc := parent == 0 && quote != ""
+	if hasAnc {
+		anc = s.initialAnchor(0, p, baseRev, quote, nth, prefix, suffix)
+	}
 	edits, by := "", ""
 	if sug && words != "" {
-		if e, ok := wording(p.Text, quote, words, nth); ok {
+		var (
+			e  Edit
+			ok bool
+		)
+		if hasAnc && anc.Status != "removed" && anc.Exact != "" {
+			e, ok = wording(p.Text, anc.Exact, words, anc.Nth)
+		} else if !hasAnc {
+			e, ok = wording(p.Text, quote, words, nth)
+		}
+		if ok {
 			b, _ := json.Marshal([]Edit{e})
 			edits, by = string(b), u.Name
 		} else { // the exact place is unclear, so keep the words for whoever makes the edit
@@ -496,10 +522,10 @@ func (s *Server) addNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := x.LastInsertId()
-	if parent == 0 && quote != "" {
-		a := s.initialAnchor(id, p, baseRev, quote, nth, prefix, suffix)
+	if hasAnc {
+		anc.Note = id
 		_, _ = s.w.Exec(`insert or replace into note_anchors(note,page,rev,from_pos,to_pos,nth,prefix,suffix,exact,status,was_rev) values(?,?,?,?,?,?,?,?,?,?,?)`,
-			a.Note, a.Page, a.Rev, a.FromPos, a.ToPos, a.Nth, a.Prefix, a.Suffix, a.Exact, a.Status, a.WasRev)
+			anc.Note, anc.Page, anc.Rev, anc.FromPos, anc.ToPos, anc.Nth, anc.Prefix, anc.Suffix, anc.Exact, anc.Status, anc.WasRev)
 	}
 	w.Header().Set("X-Note", fmt.Sprint(id))
 	http.Redirect(w, r, pageURL(p.Title)+"#note-"+fmt.Sprint(id), http.StatusSeeOther)
@@ -1179,26 +1205,75 @@ func buildTextMap(old, new string) textMap {
 		}
 	}
 
-	// Pass 2: fuzzy word-Jaccard pairing (same-hunk edits first, then moved-and-edited blocks).
-	for _, cross := range []bool{false, true} {
-		for di, d := range dels {
-			if usedD[di] || (cross && len(d.trim) < 20) {
+	// Pass 2a: ordered local-window pairing within the same hunk (O(N) for large clean-ups).
+	hint := 0
+	for di, d := range dels {
+		if usedD[di] {
+			continue
+		}
+		lo, hi := max(0, hint-4), min(len(inss), hint+12)
+		bestI, bestSc := -1, 0.25
+		for ii := lo; ii < hi; ii++ {
+			if usedI[ii] || inss[ii].hunk != d.hunk {
 				continue
 			}
-			bestI, bestSc, minInter := -1, 0.25, 1
-			if cross {
-				bestSc, minInter = 0.50, 3
+			if sc, inter := wordJaccard(d.words, inss[ii].words); sc >= bestSc && inter >= 1 {
+				bestSc, bestI = sc, ii
+				if sc >= 0.65 && ii == hint {
+					break
+				}
 			}
-			for ii, in := range inss {
-				if usedI[ii] || (in.hunk == d.hunk) == cross || (cross && len(in.trim) < 20) {
+		}
+		if bestI >= 0 {
+			pair(di, bestI)
+			hint = bestI + 1
+		}
+	}
+
+	// Pass 2b: bounded fuzzy word-Jaccard pairing for remaining same-hunk edits and cross-hunk moves.
+	var remD, remI []int
+	for di := range dels {
+		if !usedD[di] {
+			remD = append(remD, di)
+		}
+	}
+	for ii := range inss {
+		if !usedI[ii] {
+			remI = append(remI, ii)
+		}
+	}
+	if len(remD) > 0 && len(remI) > 0 {
+		full := len(remD)*len(remI) <= 50_000
+		for _, cross := range []bool{false, true} {
+			if cross && !full {
+				break
+			}
+			for rdi, di := range remD {
+				if usedD[di] || (cross && len(dels[di].trim) < 20) {
 					continue
 				}
-				if sc, inter := wordJaccard(d.words, in.words); sc >= bestSc && inter >= minInter {
-					bestSc, bestI = sc, ii
+				d := dels[di]
+				bestI, bestSc, minInter := -1, 0.25, 1
+				if cross {
+					bestSc, minInter = 0.50, 3
 				}
-			}
-			if bestI >= 0 {
-				pair(di, bestI)
+				lo, hi := 0, len(remI)
+				if !full {
+					mid := rdi * len(remI) / len(remD)
+					lo, hi = max(0, mid-32), min(len(remI), mid+32)
+				}
+				for _, ii := range remI[lo:hi] {
+					in := inss[ii]
+					if usedI[ii] || (in.hunk == d.hunk) == cross || (cross && len(in.trim) < 20) {
+						continue
+					}
+					if sc, inter := wordJaccard(d.words, in.words); sc >= bestSc && inter >= minInter {
+						bestSc, bestI = sc, ii
+					}
+				}
+				if bestI >= 0 {
+					pair(di, bestI)
+				}
 			}
 		}
 	}
@@ -1448,10 +1523,13 @@ func anchorFromShown(noteID, pageID, rev int64, sh string, at []int, quote strin
 func (s *Store) initialAnchor(noteID int64, p *Page, baseRev int64, quote string, nth int, pre, suf string) noteAnchor {
 	ns, na := shown(p.Text)
 	if baseRev != 0 && baseRev != p.Rev {
-		if oldText, _, err := s.text(baseRev); err == nil {
-			os, oa := shown(oldText)
-			a := anchorFromShown(noteID, p.ID, baseRev, os, oa, quote, nth, pre, suf, nil)
-			return advanceAnchor(a, buildTextMap(oldText, p.Text), ns, na, p.Rev, nil)
+		var ok int
+		if s.r.QueryRow(`select 1 from revisions where id=? and page=? and hidden=0`, baseRev, p.ID).Scan(&ok) == nil {
+			if oldText, hidden, err := s.text(baseRev); err == nil && !hidden {
+				os, oa := shown(oldText)
+				a := anchorFromShown(noteID, p.ID, baseRev, os, oa, quote, nth, pre, suf, nil)
+				return advanceAnchor(a, buildTextMap(oldText, p.Text), ns, na, p.Rev, nil)
+			}
 		}
 	}
 	return anchorFromShown(noteID, p.ID, p.Rev, ns, na, quote, nth, pre, suf, nil)
@@ -1497,7 +1575,7 @@ func movePageAnchors(tx *sql.Tx, p *Page, was int64) error {
 			return t, true
 		}
 		var b []byte
-		if tx.QueryRow(`select text from revisions where id=?`, rev).Scan(&b) != nil {
+		if tx.QueryRow(`select text from revisions where id=? and page=? and hidden=0`, rev, p.ID).Scan(&b) != nil {
 			return "", false
 		}
 		t, err := unpack(b)
@@ -1572,9 +1650,13 @@ func movePageAnchors(tx *sql.Tx, p *Page, was int64) error {
 }
 
 func syncPageAnchorsTx(tx *sql.Tx, page int64) error {
+	var has int
+	if tx.QueryRow(`select exists(select 1 from notes where page=? and parent=0 and quote<>'')`, page).Scan(&has) != nil || has == 0 {
+		return nil
+	}
 	var rev int64
 	var b []byte
-	if tx.QueryRow(`select p.rev, r.text from pages p join revisions r on r.id=p.rev where p.id=?`, page).Scan(&rev, &b) != nil {
+	if tx.QueryRow(`select p.rev, r.text from pages p join revisions r on r.id=p.rev where p.id=? and p.deleted=0 and r.hidden=0`, page).Scan(&rev, &b) != nil {
 		return nil
 	}
 	text, err := unpack(b)
@@ -1617,9 +1699,13 @@ func (s *Store) catchUpPageAnchors(p *Page) error {
 	if p == nil || p.ID == 0 || p.Rev == 0 {
 		return nil
 	}
+	var curRev int64
+	if err := s.r.QueryRow(`select rev from pages where id=? and deleted=0`, p.ID).Scan(&curRev); err != nil || curRev != p.Rev {
+		return nil
+	}
 	var stale int
 	if err := s.r.QueryRow(`select exists(select 1 from notes n left join note_anchors a on a.note=n.id
-		where n.page=? and n.parent=0 and n.quote<>'' and (a.note is null or a.rev<>?))`, p.ID, p.Rev).Scan(&stale); err != nil || stale == 0 {
+		where n.page=? and n.parent=0 and n.quote<>'' and (a.note is null or a.rev<>?))`, p.ID, curRev).Scan(&stale); err != nil || stale == 0 {
 		return err
 	}
 	tx, err := s.w.Begin()
@@ -1627,9 +1713,8 @@ func (s *Store) catchUpPageAnchors(p *Page) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := movePageAnchors(tx, p, 0); err != nil {
+	if err := syncPageAnchorsTx(tx, p.ID); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
-
