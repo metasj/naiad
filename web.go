@@ -123,10 +123,29 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 		href += "#" + slug(string(n.Fragment))
 	}
 	fmt.Fprintf(w, `<a href="%s"%s>`, template.HTMLEscapeString(href), class)
+	if n.Embed && target != "" {
+		w.WriteString(template.HTMLEscapeString(target))
+		return ast.WalkSkipChildren, nil
+	}
 	return ast.WalkContinue, nil
 }
 
-func slug(s string) string { return url.PathEscape(strings.ReplaceAll(cleanTitle(s), " ", "_")) }
+// fixedPrefixes lists page prefixes whose titles are referenced by other pages and cannot be renamed.
+var fixedPrefixes = []string{"tag:", "source:", "captions:", "data:"}
+
+func hasFixedPrefix(t string) bool {
+	f := fold(t)
+	for _, p := range fixedPrefixes {
+		if strings.HasPrefix(f, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func slug(s string) string {
+	return strings.ReplaceAll(url.PathEscape(strings.ReplaceAll(cleanTitle(s), " ", "_")), "%2C", ",")
+}
 
 type headingIDs struct{ seen map[string]int }
 
