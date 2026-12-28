@@ -72,7 +72,7 @@ func TestOlderNames(t *testing.T) {
 		"/w/Britannica/Wheat": {`<div class="srcline"><a href="/w/Britannica">Britannica</a>, <a href="/w/Britannica/Encyclop`, "3rd Ed.</a> (1797)", `href="/w/Britannica/Britannica"`, "<i>source</i>"},
 		"/t/grain":            {">Wheat</a> <span class=\"dim\">Britannica<", ">crops<", ">Grain</h1>"},
 		"/w/Page":             {`href="/w/Britannica"`, `href="/t/grain"`},
-		"/subwikis":           {"Texts as published"},
+		"/w/Contents":         {"Texts as published", `<a href="/w/Britannica/Contents">3 pages</a>`, `<a href="/w/Page">Page</a>`},
 		"/w/Britannica/" + strings.ReplaceAll(work, " ", "_") + "?raw": {"---\nlabel: 3rd Ed.\nhide:\n  - Transcribed by Jim\ntags: [works]\n---\n# " + work + "\n\nEighteen volumes.\n\nHow the texts came here.\n\n## Volumes"},
 	} {
 		w, b := do("GET", path, "", "")
@@ -89,7 +89,7 @@ func TestOlderNames(t *testing.T) {
 
 func TestPlainNames(t *testing.T) {
 	s, do := setup(t)
-	ann, bob := account(t, s, "ann", true), account(t, s, "bob", false)
+	bob := account(t, s, "bob", false)
 	imported(t, s, "Encyclopédie méthodique", "---\nkind: open\n---\nTextes.\n")
 	imported(t, s, "Britannica", "---\nkind: open\n---\nTexts.\n")
 	imported(t, s, "Encyclopédie méthodique/fr/Mort", "---\ntags: [medicine]\n---\n# Mort\n\nEnglish: [[Death]]\n")
@@ -133,15 +133,6 @@ func TestPlainNames(t *testing.T) {
 	}
 	if _, b := do("GET", "/t/medicine?lang=fr", "", ""); !strings.Contains(b, "Methodique/Mort") {
 		t.Error("a tag does not know the language")
-	}
-	if w, _ := do("PUT", "/w/Encyclopédie", ann, "---\nkind: open\n---\n"); w.StatusCode != 403 {
-		t.Error("a subwiki got a name with an accent")
-	}
-	if w, _ := do("PUT", "/w/Mine", bob, "---\nkind: open\n---\n"); w.StatusCode != 403 {
-		t.Error("an editor started a subwiki")
-	}
-	if w, _ := do("PUT", "/w/d", ann, "---\nkind: open\n---\n"); w.StatusCode != 403 {
-		t.Error("a subwiki got one letter")
 	}
 }
 
@@ -260,8 +251,8 @@ func TestEverywhere(t *testing.T) {
 	} else if languageNamed("fr") != "" && !strings.Contains(b, "Blé</a> (Encyclopédie)") {
 		t.Error("the overview does not know Blé")
 	}
-	if w, _ := do("GET", "/Britannica", "", ""); w.Header.Get("Location") != "/w/Britannica" {
-		t.Error("the name of a subwiki", w.StatusCode, w.Header)
+	if w, b := do("GET", "/Britannica", "", ""); !strings.Contains(b, "<p>Texts.</p>") {
+		t.Error("the article about a work", w.StatusCode, b)
 	}
 	if w, _ := do("POST", "/Wheat", "", ""); w.StatusCode != 404 {
 		t.Error("something was sent to a title", w.StatusCode)

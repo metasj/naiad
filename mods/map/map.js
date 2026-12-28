@@ -4,7 +4,7 @@ const fig = document.getElementById("map"), name = fig.dataset.name, base = fig.
 const source = fig.dataset.src || base + "/subwikis/" + encodeURIComponent(name) + "/map?view="
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e }
 const intro = document.querySelector("article > p")
-if (intro && !fig.dataset.src) intro.after(fig) // above the rules, below the first paragraph
+if (intro && fig.dataset.place === "first") intro.after(fig) // above the rules, below the first paragraph
 
 const tabs = el("div", "row"), plot = el("div", "plot"), legend = el("div", "row"), more = el("div")
 const map = el("canvas"), over = el("canvas"), tip = el("a", "tip"), half = el("i", "half"), follow = el("div", "row follow") // half holds a color of the style sheet
@@ -16,6 +16,8 @@ tip.hidden = true
 tip.setAttribute("aria-live", "polite")
 const wait = el("p", "dim", "Drawing the map …")
 fig.append(tabs, follow, wait, plot, legend, more, half)
+const again = document.querySelector("form.again")
+if (again) fig.append(again)
 
 const kept = {}
 let V, titles = [], zoom = -1, at = -1, plan, asked = 0
@@ -302,7 +304,7 @@ function keys(C) {
     const back = el("button", "", "← Whole map"), g = V.groups[zoom]
     back.onclick = () => { zoom = -1; draw() }
     legend.append(back, el("span", "", `${g.name}: ${number(g.n)} articles`))
-    if (g.after) { const a = el("a", "", "as a list"); a.href = base + "/subwikis/" + encodeURIComponent(V.prefix.slice(0, -1)) + "?after=" + encodeURIComponent(g.after); legend.append(a) }
+    if (g.after) { const a = el("a", "", "as a list"); a.href = link("Contents") + "?from=" + encodeURIComponent(g.after.slice(g.after.indexOf("/") + 1)); legend.append(a) }
   }
   const key = (c, text) => { const k = el("span", "key"), i = el("i"); i.style.background = c; k.append(i, text); legend.append(k) }
   const count = r => (V.kinds.slice(plan.starts[0], plan.starts[0] + plan.groups.reduce((n, g) => n + g.n, 0)).match(r) || []).length
@@ -444,5 +446,9 @@ go.addEventListener("keydown", e => {
 let was = 0
 new ResizeObserver(() => { if (V && fig.clientWidth && was !== fig.clientWidth) { was = fig.clientWidth; draw() } }).observe(fig)
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => V && draw())
-show(0).catch(() => { wait.textContent = "The map can't be drawn just now." })
+const wanted = (fig.dataset.edition || "").toLowerCase()
+show(0).then(() => { // the edition that the page asks for
+  const i = wanted ? V.views.findIndex(x => !x.kind && (x.name + " " + x.years).toLowerCase().includes(wanted)) : 0
+  if (i > 0) return show(i)
+}).catch(() => { wait.textContent = "The map can't be drawn just now." })
 })()

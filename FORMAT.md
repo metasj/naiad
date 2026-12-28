@@ -21,16 +21,16 @@ Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as ca
 **Titles have no prefixes.** The first part of an address says what kind of page it is, and a title begins with its subject:
 
 - `/w/Title` (**in use**) — an article, in a link `[[Title]]`.
-- `/w/SUBWIKI` and `/w/SUBWIKI/Title` (**in use**) — a subwiki's landing page and its articles. The landing page has `kind: open`, `published` or `view` at its top. Inside a subwiki its own articles are meant: `[[Title]]`; another one is named: `[[SUBWIKI/Title]]`. A subwiki's name has more than one character, only letters a to z, digits, spaces and hyphens; `title:` gives its full name and `language:` the default language of its pages.
+- `/w/X` and `/w/X/Title` (**in use**): any page can have pages under it, and the article X is where they start. The lines `kind: published` or `kind: view` at its top hold for all of them. Inside, pages call each other by their bare names: `[[Title]]` means the page beside it. `X/Contents` lists them, and is a page like others.
 - `/t/NAME` (**in use**) — a tag, shared by all subwikis: its description, its parent tags and its pages. In a link `[[t/NAME]]`.
 - `/d/COLLECTION/ITEM` (**in use**) — an item of a collection, such as `/d/wikidata/Q42`; in a link `[[d/wikidata/Q42]]`. A single table can be `/d/prices` (typed columns and formulas **planned**).
-- `/Title` (**in use**) — that title in all subwikis.
+- `/Title` (**in use**) — that title wherever it stands.
 - A navigation box stands on any page and is shown elsewhere with `![[Title]]` (**in use**). The page of a work has `label:` and `hide:` at its top (**in use**, see the module sources).
 - Captions are files beside the film: `talk.webm.fr.vtt` (**planned**).
 - **Read, but no longer written:** `tag:NAME` is `t/NAME`, `subwiki:NAME` is `NAME`.
 - **Fixed titles** (cannot be renamed): image files (`*.jpg`, `*.png`, `*.gif`, `*.webp`), tags and landing pages.
 
-**Frontmatter and blocks.** Common frontmatter keys include `tags`, `source`, `license`, `author`, `kind`, `title`, `language`, `label`, `hide` (**in use**), and `qid`, `derived_from` (**planned**). Boxes are written like Obsidian's callouts: `> [!infobox] Title` with a `> Label: value` on each line below, and `> [!navbox] Title` (**in use**), and `> [!gallery]` (**planned**). **Read, but no longer written:** `:::infobox` and `:::navbox`, up to a line `:::`.
+**Frontmatter and blocks.** Common frontmatter keys include `tags`, `source`, `license`, `author`, `kind`, `title`, `language`, `label`, `hide` (**in use**), and `qid`, `derived_from` (**planned**). Boxes are written like Obsidian's callouts: `> [!infobox] Title` with a `> Label: value` on each line below, and `> [!navbox] Title` (**in use**), and `> [!gallery]` (**planned**). `> [!contents]` and `> [!map]` (**in use**) are made from the pages under a page; a program that can't make them shows a link to `X/Contents` or the quotation. **Read, but no longer written:** `:::infobox` and `:::navbox`, up to a line `:::`.
 
 **Notes and sources.** `[^name]` is a Markdown footnote. `[@eb3, 4:308]` cites a source that is described once, on the page `d/source/eb3`, and adds only the volume and page; `;` stands between sources and `,` between places. It is the notation of Pandoc. As the first line of an article it says where the article comes from. The top of a source's page can name the page about the work, `work: "Britannica/Encyclopædia Britannica, third edition"`, and a table there says where the page images are (**in use**, see the module cites). Without the module the citation shows as it is written.
 

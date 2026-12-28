@@ -4,3 +4,4 @@
 .options{display:table;width:100%}.options th,.options td{border:0;border-bottom:1px solid var(--line);text-align:left;padding:6px 8px 6px 0}.options th{font:600 14px/1.5 system-ui,sans-serif;white-space:nowrap;width:1%;padding-right:16px}
 .option{border-bottom:1px solid var(--line);padding:6px 0}.option summary{cursor:pointer;font:600 15px/1.5 system-ui,sans-serif}.near a{margin-right:12px}
 @media(max-width:520px){.options th{white-space:normal}}
+.contents ul{columns:14em;list-style:none;padding:0}.contents li{break-inside:avoid}.contents>.topic{margin-top:1rem}.letters{font-family:system-ui,sans-serif}.letters a{margin-right:6px}

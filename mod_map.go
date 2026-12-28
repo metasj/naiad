@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"regexp"
 	"runtime/debug"
 	"slices"
@@ -24,11 +25,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/klauspost/compress/zstd"
+	"github.com/yuin/goldmark/util"
 )
 
 // ---- Map
 //
-// The landing page of a subwiki, its charter, shows the whole subwiki as one picture: every article as
+// The block [!map], which stands on the page about a published work, shows all pages under it as one picture: every article as
 // a run of cells as long as its text, in the order of the printed work, with a link to each. A subwiki
 // with several editions has a view for each, and one of all of them side by side. Its charter can name
 // articles that readers can follow from edition to edition, "follow: Anatomy; America + United States".
@@ -43,10 +45,12 @@ const (
 )
 
 func init() {
+	liveBlocks["map"] = mapBlock
 	register(Module{Name: "map",
 		Routes: func(s *Server, m *http.ServeMux) {
 			go s.warm()
 			m.HandleFunc("GET /subwikis/{name}/map", s.sendMap)
+			m.HandleFunc("POST /subwikis/{name}/map", s.renewMap)
 			m.HandleFunc("GET /static/map.js", func(w http.ResponseWriter, r *http.Request) {
 				b, _ := static.ReadFile("mods/map/map.js")
 				w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
@@ -278,9 +282,9 @@ func makeMap(q queryer, w Subwiki) ([]*mapView, error) {
 	return views, nil
 }
 
-var followLine = regexp.MustCompile(`(?m)^follow:[ \t]*(.+)$`)
+var followLine = regexp.MustCompile(`(?m)^(?:> ?)?follow:[ \t]*(.+)$`)
 
-// readTopics reads from the charter what readers can follow: "follow: Anatomy; America + United States".
+// readTopics reads from the page about the work, at its top or in its map block, what readers can follow: "follow: Anatomy; America + United States".
 func readTopics(q queryer, w Subwiki) (l []mapTopic, err error) {
 	rows, err := q.Query(`select r.text from names n join pages p on p.name=n.id join revisions r on r.id=p.rev where n.name=? and p.deleted=0`, fold(w.Charter()))
 	if err != nil {
@@ -296,8 +300,7 @@ func readTopics(q queryer, w Subwiki) (l []mapTopic, err error) {
 		if err != nil {
 			return nil, err
 		}
-		head, _ := split(text)
-		m := followLine.FindStringSubmatch(head)
+		m := followLine.FindStringSubmatch(text)
 		if m == nil {
 			continue
 		}
@@ -834,8 +837,60 @@ func (s *Server) warm() {
 	time.Sleep(15 * time.Second)
 	all, _ := s.subwikis()
 	for _, w := range all {
-		s.mapOf(w)
+		if w.Source || w.View { // others are made when someone looks
+			s.mapOf(w)
+		}
 	}
+}
+
+// mapBlock is where the picture goes. The standard block goes below the first paragraph.
+func mapBlock(s *Server, w util.BufWriter, of string, set map[string]string) error {
+	all, err := s.subwikis()
+	if err != nil {
+		return err
+	}
+	h := func(t string) string { return string(util.EscapeHTML([]byte(t))) }
+	x := named(all, of)
+	if x == nil {
+		fmt.Fprintf(w, "<p class=\"dim\">There is no map of %s, because no pages stand under it.</p>\n", h(cmp.Or(of, "the whole wiki")))
+		return nil
+	}
+	place := ""
+	if s.asStandard {
+		place = ` data-place="first"`
+	}
+	fmt.Fprintf(w, `<figure id="map" data-name="%s" data-edition="%s"%s></figure><script src="/static/map.js"></script>`, h(x.Name), h(set["edition"]), place)
+	fmt.Fprintf(w, `<form class="again" method="post" action="/subwikis/%s/map"><input type="hidden" name="next" value="%s"><button title="It is made again by itself, at most an hour after an edit">Make the map again</button></form>`+"\n", h(inPath(x.Name)), h(pageURL(s.page)))
+	return nil
+}
+
+// renewMap makes a map at once. Otherwise it is made again at most once in an hour.
+func (s *Server) renewMap(w http.ResponseWriter, r *http.Request) {
+	next := nextPage(r.FormValue("next"))
+	if s.user(r) == nil {
+		http.Redirect(w, r, "/login?next="+url.QueryEscape(next), http.StatusSeeOther)
+		return
+	}
+	all, err := s.subwikis()
+	x := named(all, cleanTitle(r.PathValue("name")))
+	if err == nil && x == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err == nil {
+		_, err = s.mapOf(*x)
+	}
+	if v, ok := keptMaps.Load(fmt.Sprintf("%p %s", s.r, fold(r.PathValue("name")))); ok && err == nil {
+		if k := v.(*keptMap); time.Since(time.Unix(k.made.Load(), 0)) > 10*time.Second && k.mu.TryLock() {
+			err = k.make(s, *x)
+			k.mu.Unlock()
+		}
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 func (s *Server) sendMap(w http.ResponseWriter, r *http.Request) {
@@ -844,12 +899,12 @@ func (s *Server) sendMap(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	i := slices.IndexFunc(all, func(x Subwiki) bool { return fold(x.Name) == fold(r.PathValue("name")) })
-	if i < 0 { // no map of anything else, or strangers could fill the memory with them
+	x := named(all, cleanTitle(r.PathValue("name")))
+	if x == nil { // no map of anything else, or strangers could fill the memory with them
 		http.NotFound(w, r)
 		return
 	}
-	views, err := s.mapOf(all[i])
+	views, err := s.mapOf(*x)
 	if err != nil {
 		fail(w, err)
 		return

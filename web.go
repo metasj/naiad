@@ -41,13 +41,15 @@ type Server struct {
 	*Store
 	name, files string
 	page        string // the page whose text is shown, for links that depend on it
-	inside      string // what the titles of its subwiki begin with, or nothing
+	inside      string // what the titles of the pages beside it begin with, or nothing
+	from        string // where its list of contents begins
+	asStandard  bool   // the text is a standard one, and not the page's own
 }
 
 // on gives a server that shows the text of one page.
 func (s *Server) on(title string) *Server {
 	c := *s
-	c.page, c.inside = title, ""
+	c.page, c.inside, c.from, c.asStandard = title, "", "", false
 	if title != "" {
 		c.inside = insideOf(s.Store, title)
 	}
@@ -252,6 +254,7 @@ func basicBoxes(s string) string {
 var (
 	boxMark   = regexp.MustCompile(`^:::[ \t]*[a-z][\w-]*$`) // one word: ":::yes, I agree" is a reply in a MediaWiki talk page
 	quotedBox = regexp.MustCompile(`(?m)^ {0,3}> ?\[!(?:infobox|navbox)\].*(?:\n {0,3}>.*)*$`)
+	ownBox    = regexp.MustCompile(`(?m)^ {0,3}> ?\[!(?:infobox|navbox|map|contents)\].*(?:\n {0,3}>.*)*$`)
 	quoteMark = regexp.MustCompile(`^ {0,3}> ?(?:\[!\w+\])?`)
 )
 
@@ -504,7 +507,7 @@ func brief(text string) (first, source string) {
 	if m := sourceLine.FindStringSubmatch(head); m != nil {
 		source = m[1]
 	}
-	for _, p := range strings.Split(unseen.ReplaceAllString(boxBlock.ReplaceAllString(quotedBox.ReplaceAllString(body, ""), ""), ""), "\n\n") {
+	for _, p := range strings.Split(unseen.ReplaceAllString(boxBlock.ReplaceAllString(ownBox.ReplaceAllString(body, ""), ""), ""), "\n\n") {
 		p = strings.TrimSpace(p)
 		for strings.HasPrefix(p, "#") {
 			_, p, _ = strings.Cut(p, "\n")
@@ -609,7 +612,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if missing {
-			p.Text = "# " + strings.TrimPrefix(p.Title, insideOf(s.Store, p.Title)) + "\n\n"
+			p.Text = startText(s.Store, p.Title)
 		}
 		s.html(w, r, "edit", p.Title, map[string]any{"P": p, "Base": p.Rev})
 	case q.Has("history"):

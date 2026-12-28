@@ -130,7 +130,7 @@ func (s *Server) everywhere(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if hasShort(title) { // a tag or a collection
+	if hasShort(title) || fold(title) == "contents" { // a tag or a collection
 		http.Redirect(w, r, pageURL(title), http.StatusFound)
 		return
 	}
@@ -169,7 +169,11 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 	o = &overview{Topic: title}
 	var pages []*Page
 	var key strings.Builder
-	fmt.Fprintf(&key, "%+v", all)
+	now, err := chartersNow(s.r)
+	if err != nil {
+		return nil, "", err
+	}
+	fmt.Fprint(&key, now)
 	leadsTo := ""
 	for _, t := range titles {
 		if in, _ := within(all, t); in != nil && in.View {
@@ -196,9 +200,10 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 		if p.Text, _, err = s.text(p.Rev); err != nil {
 			return nil, "", err
 		}
-		if slices.ContainsFunc(all, func(w Subwiki) bool { return w.Name == p.Title }) {
-			o.Subwiki = p.Title
-			continue
+		if w := named(all, p.Title); w != nil {
+			if o.Subwiki = p.Title; w.Source || w.View { // its page says what the work is, not the topic
+				continue
+			}
 		}
 		if t, _ := redirectOf(p.Text); t != "" && isRedirectText(p.Text) {
 			if leadsTo == "" && fold(t) != fold(title) {
@@ -299,7 +304,7 @@ func languageFolder(bare string) (code, plain string) {
 }
 
 func (s *Server) instance(all []Subwiki, p *Page) (*instance, error) {
-	x := &instance{Title: p.Title, Name: p.Title, Place: "outside the subwikis", page: p}
+	x := &instance{Title: p.Title, Name: p.Title, Place: "a page of its own", page: p}
 	if in, bare := within(all, p.Title); in != nil {
 		x.Name, x.Place, x.At, x.Source = in.plainBare(bare), in.Shown(), pageURL(in.Charter()), in.Source
 	}
@@ -392,7 +397,7 @@ func (s *Server) relatedTo(all []Subwiki, o *overview) error {
 		}
 	}
 	for _, x := range all {
-		if !x.Source && !x.View {
+		if !x.Source && !x.View && len(o.Open) < 6 {
 			o.Open = append(o.Open, otherName{x.Shown(), o.Topic, x.Name + "/" + o.Topic})
 		}
 	}

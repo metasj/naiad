@@ -44,8 +44,8 @@ func TestSubwikis(t *testing.T) {
 		t.Fatal(err)
 	}
 	was, _ := s.load("Wheat")
-	if w, _ := do("PUT", "/w/Britannica", bob, "---\nkind: open\n---\nMine.\n"); w.StatusCode != 403 {
-		t.Error("an editor wrote a charter: ", w.StatusCode)
+	if w, _ := do("PUT", "/w/Britannica", bob, "---\nkind: published\n---\nMine.\n"); w.StatusCode != 403 {
+		t.Error("an editor made a published work: ", w.StatusCode)
 	}
 	do("PUT", "/w/Britannica", ann, "---\nkind: published\n---\nTexts as published.\n")
 	do("PUT", "/w/Before_1800", ann, "---\nkind: open\n---\nWhat was known before 1800.\n")
@@ -77,8 +77,8 @@ func TestSubwikis(t *testing.T) {
 		"/w/Britannica/Barley":                {`<a href="/w/Britannica/Wheat">wheat</a>`},
 		"/w/Rye":                              {`<a href="/w/Wheat">Wheat</a>`},
 		"/w/Barley":                           {"Bob was here", `also in <a href="/w/Britannica/Barley">Britannica</a>`},
-		"/subwikis":                           {"Texts as published", "3 pages", "1 pages"},
-		"/subwikis/Britannica":                {`<a href="/w/Britannica/Oats">Oats</a>`},
+		"/w/Contents":                         {"Texts as published", "3 pages", `<a href="/w/Before_1800">Before 1800</a> (<a href="/w/Before_1800/Contents">1</a>)`, `<a href="/w/Rye">Rye</a>`},
+		"/w/Britannica/Contents":              {`<a href="/w/Britannica/Oats">Oats</a>`},
 		"/suggest?q=oat":                      {`["Oats"]`},
 		"/w/Before_1800/Wheat?history":        {`<a href="/v/raaaaaaaaaa">`},
 	} {
@@ -141,7 +141,7 @@ func TestCharterChanges(t *testing.T) {
 	for _, x := range []struct {
 		text, rules string
 		source      bool
-	}{{"", "Old maps.", true}, {"---\nkind: open\n---\nNew rules.", "New rules.", false}} {
+	}{{"", "Old maps.", true}, {"---\nkind: view\n---\nNew rules.", "New rules.", false}} {
 		if x.text != "" {
 			p, _ := s.load("Atlas")
 			s.save("Atlas", x.text, "adm", "", p.Rev)
@@ -163,5 +163,91 @@ func imported(t *testing.T, s *Server, title, text string) {
 	}
 	if err := b.done(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Any page can have others under it. Its article is where they start, and everyone can write it.
+func TestPagesUnderPages(t *testing.T) {
+	s, do := setup(t)
+	ann, bob := account(t, s, "ann", true), account(t, s, "bob", false)
+	put := func(who, title, text string) int {
+		w, _ := do("PUT", "/w/"+strings.ReplaceAll(title, " ", "_"), who, text, "If-Match", strings.Trim(etag(do, strings.ReplaceAll(title, " ", "_")), `"`))
+		return w.StatusCode
+	}
+	see := func(path string, want ...string) string {
+		t.Helper()
+		w, b := do("GET", path, bob, "")
+		b = b[max(0, strings.Index(b, "<main")):]
+		for _, x := range want {
+			if !strings.Contains(b, x) {
+				t.Errorf("%s (%d %s) lacks %s in\n%s", path, w.StatusCode, w.Header.Get("Location"), x, b)
+			}
+		}
+		return b
+	}
+	put(bob, "Théâtre", "# Théâtre\n\nA play, see [[Stage]].\n")
+	if b := see("/w/Théâtre"); strings.Contains(b, "contents") {
+		t.Error("a list of no pages")
+	}
+	if l, _ := s.subwikis(); len(l) != 0 {
+		t.Error("a page without others under it", l)
+	}
+	put(bob, "Théâtre/Stage", "# Stage\n\nBoards, see [[Curtain]] and [[Rope]].\n")
+	put(bob, "Théâtre/Stage/Curtain", "# Curtain\n\nRed, see [[Rope]] and [[Stage]].\n")
+	put(bob, "Théâtre/Stage/Rope", "# Rope\n\nOf the [[curtain]].\n")
+	put(bob, "Théâtre/Rope", "# Rope\n\nAnother.\n")
+	see("/w/Théâtre", `href="/w/Th%C3%A9%C3%A2tre/Stage">Stage</a>`, "4 pages", "all of them", "Standard layout", `/d/template/Overview?edit`)
+	see("/w/Théâtre/Stage", "2 pages", `href="/w/Th%C3%A9%C3%A2tre/Stage/Curtain">Curtain</a>`, `href="/w/Th%C3%A9%C3%A2tre/Stage/Rope">Rope</a>`)
+	see("/w/Théâtre/Stage/Curtain", `href="/w/Th%C3%A9%C3%A2tre/Stage/Rope">Rope</a>`, `href="/w/Th%C3%A9%C3%A2tre/Stage">Stage</a>`, `› <a href="/w/Th%C3%A9%C3%A2tre/Stage">Stage</a>`)
+	see("/w/Théâtre/Rope", "Another")
+	see("/Curtain", "Red, see")
+	see("/w/Théâtre/Contents", "<h1", "4 pages", ">Stage/Curtain</a>", "Standard layout")
+	if b := see("/w/Théâtre/Contents?from=stage"); strings.Contains(b, ">Rope</a>") || !strings.Contains(b, ">Stage</a>") {
+		t.Error("the list does not begin where it was asked to", b)
+	}
+	see("/w/Théâtre/Contents?edit", "&gt; [!contents]")
+	see("/w/Théâtre?edit&layout", "A play", "&gt; [!contents]")
+
+	// Its page of contents is a page like others, and so are the standard texts.
+	if c := put(bob, "Théâtre/Contents", "# What is here\n\n> [!contents]\n> show: 1\n> columns: 2\n\nMore to come. [[Contents]]\n"); c != 204 && c != 201 {
+		t.Error("the page of contents can't be written", c)
+	}
+	see("/w/Théâtre/Contents", "What is here", "More to come", `columns:2`, `?from=stage">More</a>`, "4 pages")
+	see("/w/Théâtre/Contents?from=stage%2Fr", ">Stage/Rope</a>")
+	put(bob, "d/template/Overview", "Under this page:\n\n> [!contents]\n> show: 0\n")
+	if b := see("/w/Théâtre", "Under this page:", "4 pages"); strings.Contains(b, "<ul>") {
+		t.Error("the setting has no effect", b)
+	}
+	put(bob, "Théâtre", "# Théâtre\n\n> [!contents]\n> of: Stage\n\nA play.\n")
+	if b := see("/w/Théâtre", "2 pages", ">Curtain</a>"); strings.Contains(b, "Under this page") {
+		t.Error("two lists", b)
+	}
+
+	// An admin makes it a published work. All can still write its article.
+	if c := put(bob, "Théâtre", "---\nkind: published\n---\nMine.\n"); c != 403 {
+		t.Error("an editor closed a work", c)
+	}
+	put(ann, "Théâtre", "---\nkind: published\ncurators: ann\n---\nOld texts.\n")
+	if c := put(bob, "Théâtre", "---\nkind: published\ncurators: ann\n---\nOld texts, and what they are.\n"); c != 204 {
+		t.Error("the article is closed", c)
+	}
+	for _, x := range []string{"---\nkind: published\ncurators: bob\n---\nOld texts.\n", "Mine.\n"} {
+		if c := put(bob, "Théâtre", x); c != 403 {
+			t.Error("an editor changed the settings of a work", c)
+		}
+	}
+	if c := put(bob, "Théâtre/New", "# New\n"); c != 403 {
+		t.Error("a new text in a published work", c)
+	}
+	if c := put(bob, "Théâtre/Contents", "# Contents\n\nAll.\n"); c != 204 {
+		t.Error("the contents of a published work are closed", c)
+	}
+	if p, _ := s.load("Théâtre/Contents"); p == nil || !strings.Contains(p.Text, "All.") {
+		t.Error("not saved")
+	}
+	var topic int
+	s.r.QueryRow(`select count(*) from topics t join names n on n.id=t.name where n.name like '%contents'`).Scan(&topic)
+	if topic != 0 {
+		t.Error("contents are a topic")
 	}
 }

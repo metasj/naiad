@@ -117,7 +117,7 @@ func TestMap(t *testing.T) {
 	if v = later(3); len(v.Views) != 3 || v.Views[2].Name != "Fourteenth edition" {
 		t.Error("an edition taken out: ", v.Views)
 	}
-	if _, body := do("GET", "/w/Britannica", "", ""); !strings.Contains(body, `<figure id="map" data-name="Britannica">`) {
+	if _, body := do("GET", "/w/Britannica", "", ""); !strings.Contains(body, `<figure id="map" data-name="Britannica" data-edition="" data-place="first">`) {
 		t.Error("no map on the landing page")
 	}
 	if _, body := do("GET", "/w/Britannica/Bee", "", ""); strings.Contains(body, `id="map"`) {

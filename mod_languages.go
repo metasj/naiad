@@ -22,6 +22,7 @@ func init() {
 		return oneColumn(rows, err)
 	}
 	languageNamed = func(code string) string { return languageNames[code] }
+	newParent = parentSubjects
 	register(Module{Name: "languages", Schema: languageSchema, Start: (*Store).startLanguages, Index: indexLanguage, Data: languageData})
 }
 
@@ -73,11 +74,52 @@ func indexLanguage(tx *sql.Tx, page int64, title, text string) error {
 	if _, err := tx.Exec(`delete from named where page=? and name<>0`, page); err != nil || !strings.Contains(text, "English:") && !strings.Contains(text, "redirect") {
 		return err
 	}
+	if err := noteParent(tx, title); err != nil {
+		return err
+	}
 	all, err := subwikis(tx)
 	if err != nil {
 		return err
 	}
 	return nameSubjects(tx, all, page, title, text)
+}
+
+// parentSubjects: links to Britannica/Music mean the subject Music since Britannica has pages under it.
+func parentSubjects(tx *sql.Tx, name string) error {
+	rows, err := tx.Query(`select n.name, x.page from names n join named x on x.name=n.id where n.name>? and n.name<?`, name+"/", name+"0")
+	if err != nil {
+		return err
+	}
+	type row struct {
+		name string
+		page int64
+	}
+	var l []row
+	for rows.Next() {
+		var x row
+		if err = rows.Scan(&x.name, &x.page); err != nil {
+			return err
+		}
+		l = append(l, x)
+	}
+	if err = rows.Close(); err != nil || len(l) == 0 {
+		return err
+	}
+	all, err := subwikis(tx)
+	if err != nil {
+		return err
+	}
+	for _, x := range l {
+		_, bare := within(all, x.name)
+		n, err := nameID(tx, bare)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`insert or ignore into named values(?,?)`, n, x.page); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func nameSubjects(tx *sql.Tx, all []Subwiki, page int64, title, text string) error {

@@ -1,6 +1,13 @@
 # Map
 
-The landing page of a subwiki, its charter, shows the whole subwiki as one picture below its first paragraph. It needs the module `subwikis`.
+The block `[!map]` shows all pages under a page as one picture. It needs the module `subwikis`. On a published work and on a view it is the standard block, below the first paragraph. Written in the text, it stands where you put it:
+
+    > [!map]
+    > of: Britannica
+    > edition: third
+    > follow: Anatomy; Scotland
+
+`of` names the page, `edition` the picture to begin with, and `follow` is explained below. Without them, it is about the page it stands on. "Make the map again" does that at once.
 
 Every article is a run of cells, read down narrow columns, in a color for its length:
 
@@ -16,9 +23,9 @@ A treatise is an article of any length with parts that are pages of their own. T
 
 **Pictures.** A work with several editions has one of all editions side by side, and one for each edition. An article opens with the text of the edition shown.
 
-A view (`kind: view`, see the module subwikis) has a picture of all works it draws on, and one for each edition that is old enough. They lead to the articles in their own subwikis.
+A view (`kind: view`, see the module subwikis) has a picture of all works it draws on, and one for each edition that is old enough. They lead to the articles where they are.
 
-**Following a subject.** A line in the charter names articles that readers can follow from edition to edition:
+**Following a subject.** A line at the top of the page about the work, or in its map block, names articles that readers can follow from edition to edition:
 
     follow: Anatomy; America + United States; Scotland
 

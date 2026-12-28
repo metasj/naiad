@@ -137,6 +137,7 @@ var (
 	longNotes   = func(_ *Store, text string) string { return text } // writes citations above an article as longer notes
 	laidOut     = basicLaidOut                                       // gives the text that a view of p lays out
 	mayAdd      = func(p *Page) bool { return false }                // whether admins may add p by hand where pages come in bulk
+	startText   = basicStart                                         // what the editor begins with on a new page
 	notArticles = "0"                                                // the pages that no topical tag is missing from, in SQL
 )
 
@@ -218,4 +219,8 @@ func number(n int) string {
 		t = t[:i] + "," + t[i:]
 	}
 	return t
+}
+
+func basicStart(s *Store, title string) string {
+	return "# " + strings.TrimPrefix(title, insideOf(s, title)) + "\n\n"
 }
