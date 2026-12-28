@@ -315,7 +315,8 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 	if !fresh {
 		get := func(rev int64) (string, error) {
 			var b []byte
-			if err := tx.QueryRow(`select text from revisions where id=? and page=?`, rev, p.ID).Scan(&b); err != nil {
+			// Not a hidden version: whether a merge with it succeeds would tell what is in it.
+			if err := tx.QueryRow(`select text from revisions where id=? and page=? and (hidden=0 or id=?)`, rev, p.ID, p.Rev).Scan(&b); err != nil {
 				return "", err
 			}
 			return unpack(b)
@@ -325,11 +326,9 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 			return nil, false, err
 		}
 		if base != p.Rev && now != text {
-			old := ""
-			if base != 0 {
-				if old, err = get(base); err != nil {
-					return nil, false, ErrConflict
-				}
+			old, err := get(base)
+			if err != nil && err != sql.ErrNoRows { // without a version to start from, old is "" and nothing is joined by itself
+				return nil, false, err
 			}
 			if text, err = merge(p.Rev, old, now, text); err != nil {
 				return nil, false, err
@@ -377,6 +376,9 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 
 // basicMerge joins two edits of old line by line. rev is the version that holds now.
 func basicMerge(rev int64, old, now, mine string) (string, error) {
+	if old == "" && now != "" {
+		return "", ErrConflict
+	}
 	m, err := diff3.Merge(strings.NewReader(mine), strings.NewReader(old), strings.NewReader(now), false, "", "")
 	if err != nil || m.Conflicts {
 		return "", ErrConflict
