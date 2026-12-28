@@ -73,7 +73,8 @@ function controls() {
 // a definition, a short article, and then lengths from 1,000 to 250,000 words in equal steps of their logarithm.
 // Colors come from the style sheet, so that they follow the reader's light or dark setting.
 const steps = 64, longest = 250
-const stops = [1, 16, longest] // thousands of words at the colors --r0 to --r2, from gray to slate blue
+const stops = [1, 2, 100, longest], tones = ["--ka", "--r0", "--r1", "--r2"] // thousands of words at each color: the gray of short articles, light beige, light umber, burnt umber
+const step = bytes => 2 + Math.round(Math.max(0, Math.min(1, Math.log(bytes / 6000) / Math.log(longest))) * steps)
 function colors() {
   const probe = el("i"), c = document.createElement("canvas").getContext("2d", {willReadFrequently: true})
   fig.append(probe)
@@ -87,7 +88,7 @@ function colors() {
     for (const v of ["--kf", "--ka"]) { const c = rgb(`var(${v})`); out.push([c, c, c]) }
     for (let i = 0; i <= steps; i++) {
       const at = longest ** (i / steps), k = Math.max(1, stops.findIndex(x => x >= at * .999)), part = Math.log(at / stops[k - 1]) / Math.log(stops[k] / stops[k - 1])
-      const base = `color-mix(in oklab,var(--r${k}) ${part * 100}%,var(--r${k - 1}))`
+      const base = `color-mix(in oklab,var(${tones[k]}) ${part * 100}%,var(${tones[k - 1]}))`
       const c = rgb(base)
       out.push([rgb(`oklab(from ${base} calc(l + .06) a b)`), c, c]) // the start is brighter by the same amount at every length
     }
@@ -100,7 +101,6 @@ function colors() {
 // look gives the kind of every article for its color, and says which start a treatise. All parts of one have the color of its whole length.
 function look() {
   if (V.look) return
-  const step = bytes => 2 + Math.round(Math.max(0, Math.min(1, Math.log(bytes / 6000) / Math.log(longest))) * steps)
   V.look = Uint8Array.from(V.sizes, (s, i) => many() ? V.kinds.charCodeAt(i) - 97 : V.kinds[i] === "f" ? 0 : V.kinds[i] === "a" ? 1 : step(s * V.unit))
   V.starts = new Map()
   V.inside = new Set()
@@ -128,6 +128,7 @@ function cells() {
   const short = i => !many() && (V.kinds[i] === "a" || V.kinds[i] === "f")
   if (near) return count.forEach((_, i) => count[i] = short(i) ? 1 : Math.max(many() || V.kinds[i] === "g" ? 2 : 1, Math.round(size(i) / scale))), count
   let i = 0
+  V.tones = []
   for (const g of V.groups) {
     const all = []
     let at = 0
@@ -136,6 +137,7 @@ function cells() {
       for (let k = 0; k < n; k++, i++) pages.push({i, from: at, to: at += size(i), long: !short(i)})
       all.push({pages, from, to: at, long: n > 1 ? at - from >= 6000 : pages[0].long})
     }
+    V.tones.push(average(all, Math.ceil(at / scale)))
     const own = new Map()
     share(all, 0, Math.ceil(at / scale), (a, cell) => own.has(a) ? own.get(a).push(cell) : own.set(a, [cell]))
     for (const [a, c] of own) {
@@ -144,6 +146,17 @@ function cells() {
     }
   }
   return count
+}
+
+// average gives the color of each cell for the mean length of all articles that have text in it, whole treatises among
+// them. It is the mean of the logarithms, as the colors follow those: many definitions weigh more than the end of one long article.
+function average(list, cells) {
+  const sum = new Float64Array(cells), n = new Uint32Array(cells)
+  for (const a of list) for (let c = Math.floor(a.from / scale); c < cells && (c * scale < a.to || c * scale <= a.from); c++) {
+    sum[c] += Math.log(Math.max(6, a.to - a.from))
+    n[c]++
+  }
+  return sum.map((s, c) => { const mean = Math.exp(s / n[c]); return mean < 1200 ? 0 : mean < 6000 ? 1 : step(mean) })
 }
 
 // share gives each cell to the long article that is running where the cell begins, or else to the first article that begins in it.
@@ -226,7 +239,7 @@ function draw() {
       const at = col.from + i
       while (b[k + 1] <= at) k++
       const n = b[k + 1] - b[k], t = V.starts.get(s + k)
-      let c = shade[V.look[s + k]][at !== b[k] || flat ? 1 : n > 1 ? 0 : 2]
+      let c = flat ? shade[V.tones[g][at]][1] : shade[V.look[s + k]][at !== b[k] ? 1 : n > 1 ? 0 : 2]
       // One cell in a color of its own, and in a long treatise two, so that it is seen beside so much of another color.
       if (t && at === b[k]) blue = at + Math.min(2, Math.ceil((b[k + t.n] - at) / 12))
       if (at < blue) c = sky
@@ -286,7 +299,7 @@ function keys(C) {
     ramp.append("1,000", bar, `${longest},000 words` + (zoom >= 0 ? ", brighter where an article starts" : ""))
     legend.append(ramp)
   }
-  legend.append(el("span", "key", `one cell is about ${number(scale / 6)} words` + (zoom < 0 && small() ? "; where several entries share one, the first shows" : "")))
+  legend.append(el("span", "key", `one cell is about ${number(scale / 6)} words` + (zoom < 0 && small() ? "; its color is for the average length of the entries in it" : "")))
 }
 const small = () => !many() && /[af]/.test(V.kinds)
 
