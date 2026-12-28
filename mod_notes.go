@@ -947,7 +947,7 @@ func noteView(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev in
 	writeJSON(w, `application/ld+json; profile="http://www.w3.org/ns/anno.jsonld"; charset=utf-8`, map[string]any{
 		"@context": []any{
 			"http://www.w3.org/ns/anno.jsonld",
-			map[string]string{"naiad": "https://naiad.wiki/ns/notes#"},
+			map[string]string{"naiad": "urn:naiad:notes#"},
 		},
 		"id":    base + "?format=w3c",
 		"type":  "AnnotationCollection",
