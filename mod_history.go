@@ -95,7 +95,7 @@ func importFile(s *Server, args []string) error {
 	}
 	a, n, under, err := s.importHistory(f)
 	if err == nil {
-		fmt.Printf("%d versions added, %d of them below a newer text, %d already there\n", a, under, n)
+		fmt.Printf("%d versions added, %d of them below a newer text, %d already there or left out\n", a, under, n)
 		reportClashes()
 	}
 	return err
@@ -496,7 +496,16 @@ const keeps = "Keeps the corrections made here by"
 // kept are texts whose corrections on the wiki were carried over into a newer text from a file.
 var kept = map[string]bool{}
 
+// leftOut are texts that break the rules of a page, each with the reason.
+var leftOut = map[string]string{}
+
 func reportClashes() {
+	if len(leftOut) > 0 {
+		fmt.Printf("%d texts were left out:\n", len(leftOut))
+		for _, t := range slices.Sorted(maps.Keys(leftOut)) {
+			fmt.Println("  " + t + ": " + leftOut[t])
+		}
+	}
 	if len(kept) > 0 {
 		fmt.Printf("%d texts were corrected on the wiki too. Those corrections were kept in the new versions:\n", len(kept))
 		for _, t := range slices.Sorted(maps.Keys(kept)) {
@@ -567,7 +576,12 @@ func (s *Store) importHistory(r io.Reader) (added, same, under int, err error) {
 }
 
 func addDated(tx *sql.Tx, d Dated) (added, top bool, err error) {
-	d.Text = strings.ReplaceAll(d.Text, "\r\n", "\n")
+	d.Text = tidy(d.Text)
+	if e := tooLarge(d.Text); e != nil { // it could be read here, but never saved again
+		why, _, _ := strings.Cut(strings.TrimPrefix(e.Error(), "Not saved: "), ". ")
+		leftOut[strings.TrimSuffix(d.Title+", "+d.To, ", ")] = why
+		return false, false, nil
+	}
 	d.To = strings.TrimSuffix(d.To, "T00:00:00")
 	fresh := d.Added == 0
 	if fresh && d.Author != "" && d.Author != "import" { // loaded in bulk, so not one of the recent edits
@@ -643,6 +657,7 @@ func addDated(tx *sql.Tx, d Dated) (added, top bool, err error) {
 		var key string
 		if err = rows.Scan(&x.id, &b, &x.asof, &x.author, &x.hidden, &x.fixes, &key); err == nil {
 			x.text, err = unpack(b)
+			x.text = tidy(x.text) // older loads stored some texts without a last line end
 		}
 		if err != nil {
 			rows.Close()
