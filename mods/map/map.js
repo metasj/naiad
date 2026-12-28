@@ -90,13 +90,13 @@ const many = () => V.views[V.view].kind === "new"
 const css = c => `rgb(${c})`
 
 // arrange finds the finest scale at which the groups fit into the width, in bands of columns.
-function arrange() {
+function arrange(taller = 1) {
   const W = Math.floor(fig.clientWidth), narrow = W < 640, named = V.groups.some(g => g.name.length > 3)
   const groups = zoom < 0 ? V.groups : [V.groups[zoom]]
   let from = 0
   const starts = V.groups.map(g => (from += g.n) - g.n), total = groups.reduce((n, g) => n + g.n, 0)
-  const bands = zoom >= 0 ? (narrow ? 3 : 2) : named ? (narrow ? 12 : 6) : narrow ? 5 : 1
-  const H = narrow ? 780 : Math.max(480, Math.min(720, innerHeight - 170)) * (total > 9e4 ? 1.25 : 1), top = 18, gap = zoom < 0 ? 5 : 0, dpr = devicePixelRatio || 1
+  const bands = Math.round((zoom >= 0 ? (narrow ? 3 : 2) : named ? (narrow ? 12 : 6) : narrow ? 5 : 1) * taller)
+  const H = (narrow ? 780 : Math.max(480, Math.min(720, innerHeight - 170)) * (total > 9e4 ? 1.25 : 1)) * taller, top = 18, gap = zoom < 0 ? 5 : 0, dpr = devicePixelRatio || 1
   const labels = groups.map(g => zoom >= 0 ? 0 : g.name.length > 3 ? Math.min(g.name.length * 7 + 6, narrow ? 100 : 130) : g.name.length * 9)
   const first = zoom < 0 ? 0 : starts[zoom]
   const fit = (cell, wide, scale) => {
@@ -128,7 +128,8 @@ function arrange() {
     best = fit(cell, wide, hi)
     if (total / best.cells < .4) break
   }
-  return best || fit(dpr >= 2 && narrow ? 1 : 2, 8, 1e7)
+  // So many articles or groups need more room. On a phone the picture may grow until long articles stand out.
+  return best && (!narrow || taller > 2 || best.cells > total * 1.3) ? best : arrange(taller * 1.25)
 }
 
 function draw() {
