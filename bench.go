@@ -21,7 +21,9 @@ func init() {
 			for rows.Next() {
 				var t, x string
 				check(rows.Scan(&t, &x))
-				check(b.add(t, x))
+				if err := b.add(t, x); err != ErrTitle {
+					check(err)
+				}
 			}
 			check(b.done())
 		}
