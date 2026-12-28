@@ -17,6 +17,9 @@ import (
 
 func init() {
 	merge = func(rev int64, old, now, mine string) (string, error) {
+		if old == "" && now != "" {
+			return "", &Conflict{rev, apart(now, mine)}
+		}
 		t, parts := merge3(old, now, mine)
 		if parts != nil {
 			return "", &Conflict{rev, parts}
@@ -269,6 +272,27 @@ func merge3(old, now, mine string) (string, []Part) {
 		return "", parts
 	}
 	return strings.Join(out, "\n"), nil
+}
+
+// apart compares two texts whose common start isn't known, or is hidden: each passage that differs is for the editor to choose.
+func apart(now, mine string) (parts []Part) {
+	edits(strings.Split(now, "\n"), strings.Split(mine, "\n"), func(op byte, l []string) {
+		n := len(parts)
+		if op == '=' {
+			parts = append(parts, Part{Same: l})
+			return
+		}
+		if n == 0 || !parts[n-1].Both {
+			parts = append(parts, Part{Both: true})
+			n++
+		}
+		if op == '-' {
+			parts[n-1].Now = append(parts[n-1].Now, l...)
+		} else {
+			parts[n-1].Mine = append(parts[n-1].Mine, l...)
+		}
+	})
+	return
 }
 
 func sentences(old, now, mine []string) ([]string, bool) {

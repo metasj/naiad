@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -115,5 +116,33 @@ func TestDraftMovesWithPage(t *testing.T) {
 	}
 	if _, err = s.mine("ann", "Plough"); err == nil {
 		t.Error("a draft stayed at the old title")
+	}
+}
+
+// Someone whose version was hidden while they were writing gets both texts to choose from, and nothing of the hidden one.
+func TestHiddenBaseOfDraft(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", false)
+	s.save("Plough", "# Plough\n\none\n\ntwo\n\nthree\n", "zoe", "", 0)
+	was, _, _ := s.save("Plough", "# Plough\n\none\n\nsecret\n\nthree\n", "zoe", "", 1)
+	now, _, _ := s.save("Plough", "# Plough\n\none\n\ntwo\n\nthree\n", "zoe", "", was.Rev)
+	if _, err := s.w.Exec(`update revisions set hidden=1 where id=?`, was.Rev); err != nil {
+		t.Fatal(err)
+	}
+	send := func(text string, base int64) (int, string) {
+		w, b := do("POST", "/w/Plough", ann, url.Values{"text": {text}, "base": {fmt.Sprint(base)}}.Encode(), "Content-Type", "application/x-www-form-urlencoded", "X-Editor", "1")
+		return w.StatusCode, b
+	}
+	code, b := send("# Plough\n\none\n\nguess\n\nTHREE\n", was.Rev)
+	if want := fmt.Sprintf(`{"rev":%d,"parts":[{"same":["# Plough","","one",""]},{"now":["two"],"mine":["guess"],"both":true},{"same":[""]},{"now":["three"],"mine":["THREE"],"both":true},{"same":[""]}]}`, now.Rev); code != 409 || strings.TrimSpace(b) != want {
+		t.Errorf("%d %s", code, b)
+	}
+	// The right guess is answered in the same way.
+	if code, b = send("# Plough\n\none\n\nsecret\n\nTHREE\n", was.Rev); code != 409 || strings.Count(b, `"both"`) != 2 {
+		t.Errorf("%d %s", code, b)
+	}
+	// What was chosen is published on the version the answer named.
+	if code, b = send("# Plough\n\none\n\ntwo\n\nTHREE\n", now.Rev); code != 204 {
+		t.Errorf("%d %s", code, b)
 	}
 }
