@@ -10,6 +10,22 @@ import (
 	"testing"
 )
 
+func TestFrontPageHasNoSubject(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", true)
+	do("PUT", "/w/subwiki:Britannica", ann, "Texts.\n")
+	do("PUT", "/w/Britannica/Index", ann, "# Index\n\nA finger.\n")
+	do("PUT", "/w/index", ann, "# Welcome\n")
+	do("PUT", "/w/Britannica/Rye", ann, "# Rye\n")
+	do("PUT", "/w/Rye", ann, "# Rye\n")
+	if _, b := do("GET", "/w/index", "", ""); strings.Contains(b, "also in") {
+		t.Error("the front page names an article called Index")
+	}
+	if _, b := do("GET", "/w/Rye", "", ""); !strings.Contains(b, "also in") {
+		t.Error("another page does not name the article of its title")
+	}
+}
+
 func TestSubwikis(t *testing.T) {
 	s, do := setup(t)
 	ann, bob := account(t, s, "ann", true), account(t, s, "bob", false)
