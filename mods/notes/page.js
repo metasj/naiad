@@ -17,7 +17,7 @@ if(page&&notes){
 
   // The page's words as one line, and where each letter is (skipping footnote refs and accessible note markers).
   function words(){let t="",at=[],last=null;const w=document.createTreeWalker(page,NodeFilter.SHOW_TEXT)
-    for(let n;n=w.nextNode();){if(n.parentElement.closest(".footnote-ref,.footnote-backref,.note-mark"))continue;const b=block(n);if(last&&b!=last&&t&&!t.endsWith(" ")){t+=" ";at.push([n,0])}last=b
+    for(let n;n=w.nextNode();){if(n.parentElement.closest(".footnote-ref,.footnote-backref,.note-mark,.note-mark-btn,.note-times"))continue;const b=block(n);if(last&&b!=last&&t&&!t.endsWith(" ")){t+=" ";at.push([n,0])}last=b
       for(let i=0;i<n.length;i++){const c=n.data[i];if(/\s/.test(c)){if(!t||t.endsWith(" "))continue;t+=" "}else t+=c;at.push([n,i])}}
     return {t,at}}
   function matchScore(t,p,len,pre,suf){let s=0
@@ -52,24 +52,47 @@ if(page&&notes){
     for(const c of openBox.children) if(+c.dataset.ord>ord){openBox.insertBefore(el,c);return}
     openBox.append(el)}
   const drafts={}
+  const mediaName=el=>{const s=el.getAttribute("src")||el.querySelector("source")?.getAttribute("src")||""
+    const m=s.match(/\/f\/([^?#]+)/);return m?decodeURIComponent(m[1]):(el.dataset.media||"")}
+  const fmtClock=sec=>{const n=Math.max(0,Math.round(sec||0));return n>=3600?Math.floor(n/3600)+":"+String(Math.floor((n%3600)/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0"):Math.floor(n/60)+":"+String(n%60).padStart(2,"0")}
+  const wrapMedia=img=>{const cur=img.closest(".note-media");if(cur)return cur
+    const w=document.createElement("span");w.className="note-media"
+    const host=img.parentElement?.tagName=="A"?img.parentElement:img
+    host.before(w);w.append(host);return w}
+  const timeBar=el=>{let b=el.nextElementSibling;if(b?.classList.contains("note-times"))return b
+    b=document.createElement("div");b.className="note-times";el.after(b);return b}
+  const placeBox=(box,img,frag)=>{const m=frag.match(/^xywh=(?:(pixel|percent):)?([\d.]+),([\d.]+),([\d.]+),([\d.]+)$/);if(!m)return false
+    const unit=m[1]||"pixel", x=+m[2], y=+m[3], w=+m[4], h=+m[5]
+    const apply=()=>{if(unit=="percent"){box.style.left=x+"%";box.style.top=y+"%";box.style.width=w+"%";box.style.height=h+"%";return}
+      const W=img.naturalWidth||img.width, H=img.naturalHeight||img.height;if(!W||!H)return
+      box.style.left=(x/W*100)+"%";box.style.top=(y/H*100)+"%";box.style.width=(w/W*100)+"%";box.style.height=(h/H*100)+"%"}
+    apply();if(unit=="pixel"&&!img.complete) img.addEventListener("load",()=>{apply();schedule()},{once:true});return true}
+  const clearDraftBox=()=>{for(const b of page.querySelectorAll(".note-box.draft"))b.remove();for(const w of page.querySelectorAll(".note-media.drawing")){w.classList.remove("drawing");const b=w.querySelector(".note-mark-btn");if(b)b.textContent="Mark region"}}
+  const itemY=it=>(it.range?it.range.getBoundingClientRect().top:(it.box||it.mediaEl).getBoundingClientRect().top)
+  const scrollTarget=it=>it.range?it.range.startContainer.parentElement:(it.box||it.mediaEl)
+
   let draftKey=""
   const saveDraft=()=>{if(say) drafts[draftKey]=say.elements.text.value}
   const loadDraft=k=>{draftKey=k;if(say) say.elements.text.value=drafts[k]||""}
   function returnSay(clear){if(!say)return
-    if(clear){delete drafts[draftKey];say.elements.text.value=""}else saveDraft()
+    if(clear){delete drafts[draftKey];say.elements.text.value="";clearDraftBox()}else saveDraft()
     say.classList.remove("replying")
     const cancelBtn=say.querySelector(".cancel");if(cancelBtn)cancelBtn.hidden=true
     if(say.parentElement!=notes){const d=notes.querySelector("details");if(d)notes.insertBefore(say,d);else notes.append(say)}
     say.elements.parent.value="";say.elements.text.rows=1;say.elements.text.placeholder="Leave a comment"
-    if(clear){const ab=document.getElementById("about");if(ab)ab.textContent="Select words in the page to comment on them."}
+    if(clear){if(say.elements.target)say.elements.target.value="";say.elements.quote.value="";const ab=document.getElementById("about");if(ab)ab.textContent="Select words in the page to comment on them."}
     loadDraft("")}
   function restoreSheet(){if(say&&sheet.contains(say)) returnSay(false)
     for(const el of [...sheetBody.querySelectorAll(":scope>.note")]){el.classList.remove("active");restoreOrder(el)}}
   function closeSheet(){if(sheet.open) sheet.close(); restoreSheet()}
   sheet.addEventListener("close",restoreSheet)
-  function paintHighlights(){if(!HL)return
+  function paintHighlights(){
+    for(const it of items){const show=visible(it)
+      if(it.box) it.box.hidden=!show
+      if(it.chip) it.chip.hidden=!show}
+    if(!HL)return
     const h=new Highlight(),he=new Highlight()
-    for(const it of items) if(visible(it)) (it.status=="edited"?he:h).add(it.range)
+    for(const it of items) if(it.range&&visible(it)) (it.status=="edited"?he:h).add(it.range)
     HL.set("notes",h)
     if(he.size) HL.set("notes-edited",he); else HL.delete("notes-edited")
     if(quiet) HL.delete("chosen")}
@@ -88,7 +111,7 @@ if(page&&notes){
       if(say&&el.contains(say)) returnSay(false)
       el.style.top="";el.classList.remove("active");restoreOrder(el)}
     const base=main.getBoundingClientRect().top
-    const placed=active.map(it=>({it,y:Math.max(0,Math.round(it.range.getBoundingClientRect().top-base))}))
+    const placed=active.map(it=>({it,y:Math.max(0,Math.round(itemY(it)-base))}))
     placed.sort((a,b)=>a.y-b.y||(+a.it.el.dataset.ord)-(+b.it.el.dataset.ord))
     placed.forEach((p,i)=>{const cur=margin.children[i];if(cur!=p.it.el)margin.insertBefore(p.it.el,cur||null)})
     // Position cards without overlap; if one is active, keep it aligned with its highlight.
@@ -118,10 +141,11 @@ if(page&&notes){
     else schedule()}
 
   function focusItem(it,scroll){chooser.hidden=true
-    for(const x of items) x.el.classList.toggle("active",x==it)
+    for(const x of items){x.el.classList.toggle("active",x==it);if(x.box)x.box.classList.toggle("active",x==it);if(x.chip)x.chip.classList.toggle("active",x==it)}
     activeId=it.id
-    if(HL&&!quiet) HL.set("chosen",new Highlight(it.range))
-    if(scroll) it.range.startContainer.parentElement.scrollIntoView({block:"center"})
+    if(HL){if(it.range&&!quiet) HL.set("chosen",new Highlight(it.range)); else HL.delete("chosen")}
+    if(it.mediaEl&&typeof it.startSec=="number"){try{it.mediaEl.currentTime=it.startSec}catch{}}
+    if(scroll) scrollTarget(it).scrollIntoView({block:"center"})
     if(wide.matches&&!quiet&&it.open){layoutMargin();it.el.focus({preventScroll:true})}
     else if(it.open&&!wide.matches){closeSheet();sheetBody.append(it.el);it.el.classList.add("active");sheet.showModal();sheet.querySelector(".close").focus()}
     else{it.el.scrollIntoView({block:"center"})}}
@@ -180,18 +204,46 @@ if(page&&notes){
   document.addEventListener("focusout",e=>{if(e.target.closest?.(".changed[data-was]"))diffTip.hidden=true})
 
   const noted=[...document.querySelectorAll(".note[data-quote]")]
-  if(noted.length) (window.requestIdleCallback||setTimeout)(()=>{const ws=words()
-    for(const el of noted){const r=range(ws,el.dataset.quote,+el.dataset.nth,el.dataset.prefix||"",el.dataset.suffix||"");if(!r) continue
-      const isOpen=!el.closest("details")
-      if(isOpen) el.tabIndex=-1
-      const it={el,id:el.id,range:r,open:isOpen,kind:el.dataset.kind||"comment",status:el.dataset.status||"ok",author:el.dataset.author||"",quote:el.dataset.quote,text:el._txt||el.textContent.toLowerCase(),mark:null}
-      items.push(it)
-      const q=el.querySelector("blockquote.q");if(q){q.style.cursor="pointer";q.title="Show in the page";q.onclick=()=>focusItem(it,true)}
-      el.addEventListener("click",e=>{if(e.target.closest("a,button,textarea,input,label"))return;if(it.open&&wide.matches&&!quiet)focusItem(it,false)})
-      // Screen-reader and keyboard marker appended at the end of the containing block (leaves text nodes untouched).
-      if(isOpen){const blk=block(r.endContainer);if(blk){const m=document.createElement("button");m.type="button";m.className="note-mark"
-        m.textContent="Comment by "+it.author+": “"+(it.quote.length>60?it.quote.slice(0,59)+"…":it.quote)+"”"
-        m.onclick=()=>focusItem(it,true);blk.append(m);it.mark=m}}}
+  const mediaNoted=[...document.querySelectorAll(".note[data-media][data-frag]")]
+  if(noted.length||mediaNoted.length) (window.requestIdleCallback||setTimeout)(()=>{
+    if(noted.length){const ws=words()
+      for(const el of noted){const r=range(ws,el.dataset.quote,+el.dataset.nth,el.dataset.prefix||"",el.dataset.suffix||"");if(!r) continue
+        const isOpen=!el.closest("details")
+        if(isOpen) el.tabIndex=-1
+        const it={el,id:el.id,range:r,open:isOpen,kind:el.dataset.kind||"comment",status:el.dataset.status||"ok",author:el.dataset.author||"",quote:el.dataset.quote,text:el._txt||el.textContent.toLowerCase(),mark:null}
+        items.push(it)
+        const q=el.querySelector("blockquote.q");if(q){q.style.cursor="pointer";q.title="Show in the page";q.onclick=()=>focusItem(it,true)}
+        el.addEventListener("click",e=>{if(e.target.closest("a,button,textarea,input,label"))return;if(it.open&&wide.matches&&!quiet)focusItem(it,false)})
+        // Screen-reader and keyboard marker appended at the end of the containing block (leaves text nodes untouched).
+        if(isOpen){const blk=block(r.endContainer);if(blk){const m=document.createElement("button");m.type="button";m.className="note-mark"
+          m.textContent="Comment by "+it.author+": “"+(it.quote.length>60?it.quote.slice(0,59)+"…":it.quote)+"”"
+          m.onclick=()=>focusItem(it,true);blk.append(m);it.mark=m}}}}
+    if(mediaNoted.length){
+      const imgs=[...page.querySelectorAll("img")], avs=[...page.querySelectorAll("video,audio")]
+      for(const el of mediaNoted){const media=el.dataset.media.toLowerCase(), frag=el.dataset.frag, isOpen=!el.closest("details")
+        if(frag.startsWith("xywh=")){
+          const img=imgs.find(i=>mediaName(i).toLowerCase()==media);if(!img)continue
+          const wrap=wrapMedia(img), box=document.createElement("button");box.type="button";box.className="note-box"
+          box.setAttribute("aria-label","Comment by "+(el.dataset.author||"")+" on "+el.dataset.media)
+          if(!placeBox(box,img,frag)) continue
+          wrap.append(box);if(isOpen) el.tabIndex=-1
+          const it={el,id:el.id,box,img,open:isOpen,kind:el.dataset.kind||"comment",status:"ok",author:el.dataset.author||"",quote:"",text:el._txt||el.textContent.toLowerCase(),mark:null}
+          items.push(it)
+          box.onclick=e=>{e.preventDefault();e.stopPropagation();focusItem(it,false)}
+          const mt=el.querySelector("a.mtarget");if(mt) mt.onclick=e=>{e.preventDefault();focusItem(it,true)}
+          el.addEventListener("click",e=>{if(e.target.closest("a,button,textarea,input,label"))return;if(it.open&&wide.matches&&!quiet)focusItem(it,false)})
+        }else if(frag.startsWith("t=")){
+          const av=avs.find(v=>mediaName(v).toLowerCase()==media);if(!av)continue
+          const m=frag.match(/^t=([\d.]+)(?:,([\d.]+))?$/);if(!m)continue
+          const startSec=+m[1], endSec=m[2]!=null?+m[2]:null
+          const chip=document.createElement("button");chip.type="button"
+          chip.textContent=fmtClock(startSec)+(endSec!=null?"–"+fmtClock(endSec):"")+" · "+(el.dataset.author||"")
+          timeBar(av).append(chip);if(isOpen) el.tabIndex=-1
+          const it={el,id:el.id,chip,mediaEl:av,startSec,open:isOpen,kind:el.dataset.kind||"comment",status:"ok",author:el.dataset.author||"",quote:"",text:el._txt||el.textContent.toLowerCase(),mark:null}
+          items.push(it)
+          chip.onclick=()=>focusItem(it,false)
+          const mt=el.querySelector("a.mtarget");if(mt) mt.onclick=e=>{e.preventDefault();focusItem(it,true)}
+          el.addEventListener("click",e=>{if(e.target.closest("a,button,textarea,input,label"))return;if(it.open&&wide.matches&&!quiet)focusItem(it,false)})}}}
     applyFilter()
     openHash(location.hash)
     if(typeof ResizeObserver!="undefined") new ResizeObserver(schedule).observe(page)
@@ -205,7 +257,7 @@ if(page&&notes){
   page.addEventListener("click",e=>{if(quiet||e.target.closest("a,button,input,summary"))return
     const sel=getSelection();if(sel&&!sel.isCollapsed)return
     const x=e.clientX,y=e.clientY,hits=[]
-    for(const it of items){if(!visible(it))continue
+    for(const it of items){if(!it.range||!visible(it))continue
       for(const rc of it.range.getClientRects()){if(x>=rc.left-2&&x<=rc.right+2&&y>=rc.top-2&&y<=rc.bottom+2){hits.push(it);break}}}
     if(!hits.length){chooser.hidden=true;return}
     if(hits.length==1){focusItem(hits[0],false);return}
@@ -215,7 +267,7 @@ if(page&&notes){
     chooser.hidden=false;chooser.style.left=Math.max(4,Math.min(innerWidth-260,e.pageX))+"px";chooser.style.top=(e.pageY+8)+"px";chooser.firstChild?.focus()})
   document.addEventListener("click",e=>{if(!chooser.hidden&&!chooser.contains(e.target)&&!page.contains(e.target))chooser.hidden=true})
   sheet.addEventListener("click",e=>{if(e.target==sheet||e.target.closest(".close"))closeSheet()})
-  document.addEventListener("keydown",e=>{if(e.key=="Escape"){chooser.hidden=true;diffTip.hidden=true}})
+  document.addEventListener("keydown",e=>{if(e.key=="Escape"){chooser.hidden=true;diffTip.hidden=true;clearDraftBox()}})
 
   if(say){
     const f=say.elements, about=document.getElementById("about"), reword=document.getElementById("reword"), cancelBtn=say.querySelector(".cancel"), pick=document.createElement("button");pick.id="pick";pick.type="button";pick.textContent="Comment";pick.hidden=true;document.body.append(pick)
@@ -231,16 +283,43 @@ if(page&&notes){
     pick.onclick=()=>{const ws=words();let a=ws.at.findIndex(([n,i])=>got.comparePoint(n,i)>=0),z=a;while(z<ws.at.length&&got.comparePoint(ws.at[z][0],ws.at[z][1]+1)<=0)z++
       while(ws.t[a]==" ")a++;while(ws.t[z-1]==" ")z--
       const q=ws.t.slice(a,z);if(!q)return;let n=0;for(let i=ws.t.indexOf(q);i>=0&&i<a;i=ws.t.indexOf(q,i+1))n++
-      returnSay(false);f.quote.value=q;f.nth.value=n;f.prefix.value=ws.t.slice(Math.max(0,a-32),a);f.suffix.value=ws.t.slice(z,z+32);f.parent.value="";f.words.value="";about.textContent="About: “"+(q.length>160?q.slice(0,159)+"…":q)+"”"
+      returnSay(false);clearDraftBox();if(f.target)f.target.value="";f.quote.value=q;f.nth.value=n;f.prefix.value=ws.t.slice(Math.max(0,a-32),a);f.suffix.value=ws.t.slice(z,z+32);f.parent.value="";f.words.value="";about.textContent="About: “"+(q.length>160?q.slice(0,159)+"…":q)+"”"
       if(HL) HL.set("chosen",new Highlight(got));pick.hidden=true;getSelection().removeAllRanges();kind();if(!reword.hidden)f.words.value=q;f.text.focus()}
     document.addEventListener("click",e=>{const b=e.target.closest(".reply");if(!b)return
-      const n=document.getElementById("note-"+b.dataset.id);saveDraft()
-      f.parent.value=b.dataset.id;f.quote.value="";f.prefix.value="";f.suffix.value="";f.kind.value="comment"
+      const n=document.getElementById("note-"+b.dataset.id);saveDraft();clearDraftBox()
+      f.parent.value=b.dataset.id;f.quote.value="";f.prefix.value="";f.suffix.value="";if(f.target)f.target.value="";f.kind.value="comment"
       say.classList.add("replying");if(cancelBtn)cancelBtn.hidden=false
       f.text.rows=1;f.text.placeholder="Reply to "+n.querySelector("b").textContent+"…"
       loadDraft("r-"+b.dataset.id);kind()
       if(n.parentElement==margin||n.parentElement==sheetBody){n.append(say);activeId=n.id;schedule()}else n.append(say)
       f.text.focus()})
+    // Region drawing on images & moment tagging on video/audio when signed in.
+    for(const img of page.querySelectorAll("img")){const name=mediaName(img);if(!name)continue
+      const wrap=wrapMedia(img), btn=document.createElement("button");btn.type="button";btn.className="note-mark-btn";btn.textContent="Mark region"
+      wrap.append(btn)
+      btn.onclick=e=>{e.preventDefault();e.stopPropagation();const on=!wrap.classList.contains("drawing");clearDraftBox();wrap.classList.toggle("drawing",on);btn.textContent=on?"Drag on image…":"Mark region"}
+      let st=null, box=null
+      wrap.addEventListener("pointerdown",e=>{if(!wrap.classList.contains("drawing")||e.target.closest(".note-mark-btn,.note-box"))return
+        e.preventDefault();const r=img.getBoundingClientRect();st={x:e.clientX-r.left,y:e.clientY-r.top,r};box=document.createElement("div");box.className="note-box draft";wrap.append(box);wrap.setPointerCapture(e.pointerId)})
+      wrap.addEventListener("pointermove",e=>{if(!st||!box)return
+        const x=Math.max(0,Math.min(st.r.width,e.clientX-st.r.left)), y=Math.max(0,Math.min(st.r.height,e.clientY-st.r.top))
+        const lx=Math.min(st.x,x), ly=Math.min(st.y,y), lw=Math.abs(x-st.x), lh=Math.abs(y-st.y)
+        box.style.left=(lx/st.r.width*100)+"%";box.style.top=(ly/st.r.height*100)+"%";box.style.width=(lw/st.r.width*100)+"%";box.style.height=(lh/st.r.height*100)+"%"})
+      wrap.addEventListener("pointerup",e=>{if(!st||!box)return
+        const x=Math.max(0,Math.min(st.r.width,e.clientX-st.r.left)), y=Math.max(0,Math.min(st.r.height,e.clientY-st.r.top))
+        const lx=Math.min(st.x,x), ly=Math.min(st.y,y), lw=Math.abs(x-st.x), lh=Math.abs(y-st.y), r=st.r;st=null
+        wrap.classList.remove("drawing");btn.textContent="Mark region"
+        if(lw<6||lh<6){box.remove();box=null;return}
+        const W=img.naturalWidth, H=img.naturalHeight
+        const frag=W&&H?`xywh=pixel:${Math.round(lx/r.width*W)},${Math.round(ly/r.height*H)},${Math.max(1,Math.round(lw/r.width*W))},${Math.max(1,Math.round(lh/r.height*H))}`:`xywh=percent:${(lx/r.width*100).toFixed(1)},${(ly/r.height*100).toFixed(1)},${(lw/r.width*100).toFixed(1)},${(lh/r.height*100).toFixed(1)}`
+        returnSay(false);f.quote.value="";f.prefix.value="";f.suffix.value="";f.parent.value="";f.words.value="";if(f.target)f.target.value=name+"#"+frag
+        if(cancelBtn)cancelBtn.hidden=false;about.textContent="About: "+name+" (region)";kind();f.text.focus();say.scrollIntoView({block:"nearest"})})}
+    for(const av of page.querySelectorAll("video,audio")){const name=mediaName(av);if(!name)continue
+      const b=document.createElement("button");b.type="button";const sync=()=>b.textContent="Comment at "+fmtClock(av.currentTime)
+      sync();av.addEventListener("timeupdate",sync);av.addEventListener("seeked",sync)
+      b.onclick=()=>{const sec=Math.max(0,Math.round(av.currentTime));returnSay(false);clearDraftBox();f.quote.value="";f.prefix.value="";f.suffix.value="";f.parent.value="";f.words.value="";if(f.target)f.target.value=name+"#t="+sec
+        if(cancelBtn)cancelBtn.hidden=false;about.textContent="About: "+name+" ("+fmtClock(sec)+")";kind();f.text.focus();say.scrollIntoView({block:"nearest"})}
+      timeBar(av).prepend(b)}
     kind()
   }
 }

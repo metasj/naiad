@@ -445,3 +445,95 @@ func TestNotesReviewRegressions(t *testing.T) {
 		t.Errorf("suggestion changed wrong sentence:\n%s", got)
 	}
 }
+
+func TestNotesStep5MediaTargets(t *testing.T) {
+	// 1. Parser normalization & validation.
+	good := [][4]string{
+		{"plough.jpg#xywh=pixel:120,80,300,200", "Plough", "plough.jpg", "xywh=pixel:120,80,300,200"},
+		{"plough.jpg#xywh=120,80,300,200", "Plough", "plough.jpg", "xywh=pixel:120,80,300,200"},
+		{"plough.jpg#xywh=percent:12.5,20,30,40", "Plough", "plough.jpg", "xywh=percent:12.5,20,30,40"},
+		{"#xywh=pixel:5,5,40,30", "plough.jpg", "plough.jpg", "xywh=pixel:5,5,40,30"},
+		{"talk.webm#t=95", "Plough", "talk.webm", "t=95"},
+		{"talk.webm#t=95,120", "Plough", "talk.webm", "t=95,120"},
+		{"talk.webm#t=npt:12.5,30", "Plough", "talk.webm", "t=12.5,30"},
+	}
+	for _, tc := range good {
+		m, f, ok := parseMediaTarget(tc[0], tc[1])
+		if !ok || m != tc[2] || f != tc[3] {
+			t.Errorf("parseMediaTarget(%q) = (%q, %q, %v), want (%q, %q, true)", tc[0], m, f, ok, tc[2], tc[3])
+		}
+	}
+	for _, bad := range []string{
+		"plough.jpg", "plough.jpg#", "plough.jpg#foo=bar",
+		"plough.jpg#xywh=pixel:10,10,0,50", "plough.jpg#xywh=percent:80,0,40,10",
+		"talk.webm#t=-5", "talk.webm#t=120,95", "talk.webm#t=1,2,3",
+	} {
+		if m, f, ok := parseMediaTarget(bad, "Plough"); ok {
+			t.Errorf("parseMediaTarget(%q) unexpectedly succeeded: (%q, %q)", bad, m, f)
+		}
+	}
+
+	// 2. End-to-end HTTP, HTML rendering, W3C FragmentSelector, and inbox/suggestions JSON.
+	s, do := setup(t)
+	ann, ed := account(t, s, "ann", false), account(t, s, "ed", false)
+	do("PUT", "/w/Plough", ed, "# Plough\n\n![[plough.jpg|440]]\n\n![[talk.webm]]\n")
+	post := func(who string, kv ...string) (int, string) {
+		v := url.Values{}
+		for i := 0; i < len(kv); i += 2 {
+			v.Set(kv[i], kv[i+1])
+		}
+		w, _ := do("POST", "/note", who, v.Encode(), "Content-Type", "application/x-www-form-urlencoded")
+		return w.StatusCode, w.Header.Get("X-Note")
+	}
+
+	if code, _ := post(ann, "title", "Plough", "target", "plough.jpg#bad=1", "text", "oops"); code != 400 {
+		t.Fatalf("invalid target returned %d, want 400", code)
+	}
+	code, idImg := post(ann, "title", "Plough", "target", "plough.jpg#xywh=pixel:120,80,300,200", "kind", "suggestion", "text", "Crop tighter on the mouldboard")
+	if code != 303 {
+		t.Fatalf("image note status=%d", code)
+	}
+	code, idVid := post(ann, "title", "Plough", "target", "talk.webm#t=95,120", "text", "Check date mentioned here")
+	if code != 303 {
+		t.Fatalf("video note status=%d", code)
+	}
+	if code, _ := post(ed, "title", "Plough", "parent", idVid, "text", "Confirmed 1763"); code != 303 {
+		t.Fatalf("reply status=%d", code)
+	}
+
+	_, html := do("GET", "/w/Plough", ann, "")
+	for _, want := range []string{
+		`name="target"`,
+		`data-media="plough.jpg"`, `data-frag="xywh=pixel:120,80,300,200"`, `plough.jpg (region)`,
+		`data-media="talk.webm"`, `data-frag="t=95,120"`, `talk.webm (1:35–2:00)`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("page HTML lacks %q:\n%s", want, html)
+		}
+	}
+
+	_, w3c := do("GET", "/w/Plough?format=w3c", "", "")
+	for _, want := range []string{
+		`"type":"FragmentSelector"`,
+		`"conformsTo":"http://www.w3.org/TR/media-frags/"`,
+		`/f/plough.jpg"`,
+		`"value":"xywh=pixel:120,80,300,200"`,
+		`/f/talk.webm"`,
+		`"value":"t=95,120"`,
+		`#note-` + idImg,
+		`#note-` + idVid,
+	} {
+		if !strings.Contains(w3c, want) {
+			t.Errorf("w3c export lacks %q:\n%s", want, w3c)
+		}
+	}
+
+	_, inboxJSON := do("GET", "/inbox?user=ann&json", "", "")
+	if !strings.Contains(inboxJSON, `"target":"talk.webm#t=95,120"`) || !strings.Contains(inboxJSON, `"target":"plough.jpg#xywh=pixel:120,80,300,200"`) {
+		t.Errorf("inbox JSON lacks media target:\n%s", inboxJSON)
+	}
+	_, sugJSON := do("GET", "/suggestions?json", "", "")
+	if !strings.Contains(sugJSON, `"target":"plough.jpg#xywh=pixel:120,80,300,200"`) {
+		t.Errorf("suggestions JSON lacks media target:\n%s", sugJSON)
+	}
+}
