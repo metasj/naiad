@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -103,5 +104,38 @@ func TestShortLinks(t *testing.T) {
 		if x.moved == 2 && moved[fold("fr/Siège")][0] != "[[fr/Siège#Chaise|Siège (Chaise)]]" {
 			t.Error("the section is lost", moved)
 		}
+	}
+}
+
+// Pages in other languages show their name without the language, in the turns and in the columns.
+func TestShortLanguageNames(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", true)
+	do("PUT", "/w/subwiki:Brockhaus", ann, "---\nkind: source\ndefinitions under: 200 words\n---\nTexts as published.\n")
+	const work = "Brockhaus, 14. Auflage"
+	var in []string
+	for i, x := range []string{"Aal", "Abart", "Abend", "Achse"} {
+		text := strings.ToUpper(x) + ", ein Wort. " + strings.Repeat("wort ", 150)
+		if i == 0 {
+			text = "Ein Fisch."
+		}
+		b, _ := json.Marshal(map[string]string{"title": "Brockhaus/de/" + x, "to": "1894-12-31", "source": work,
+			"text": fmt.Sprintf("# %s\n*Transcribed.*\n\n[[%s]], vol. 1, p. [%d](https://example.org/%d). Published.\n\n%s", x, work, i+1, i+1, text)})
+		in = append(in, string(b))
+	}
+	if _, _, _, err := s.importHistory(strings.NewReader(strings.Join(in, "\n"))); err != nil {
+		t.Fatal(err)
+	}
+	x, _ := keptShorts.LoadOrStore(shortKey(s, "Brockhaus"), &keptShort{})
+	if err := x.(*keptShort).make(s, "Brockhaus"); err != nil {
+		t.Fatal(err)
+	}
+	_, b := do("GET", "/w/Brockhaus/de/Aal", "", "")
+	_, b, _ = strings.Cut(b, `<div class="short">`) // the tab's title keeps the whole name
+	if !strings.Contains(b, `class="defs"`) || !strings.Contains(b, ">Aal</a>") || !strings.Contains(b, "ABART") {
+		t.Error("no columns with the words", b)
+	}
+	if strings.Contains(b, ">de/") || strings.Contains(b, " de/") {
+		t.Error("the language stands before a word", b)
 	}
 }
