@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -759,6 +760,16 @@ func (s *Server) mapOf(sub Subwiki) ([][]byte, error) {
 	return *k.views.Load(), nil
 }
 
+// sparing keeps memory low during a job that reads every text and leaves much waste behind. The function
+// that it gives ends that, and hands back what the job had.
+func sparing() func() {
+	was := debug.SetGCPercent(25)
+	return func() {
+		debug.SetGCPercent(was)
+		debug.FreeOSMemory()
+	}
+}
+
 func (k *keptMap) make(s *Server, sub Subwiki) error {
 	making.Lock()
 	defer making.Unlock()
@@ -767,6 +778,7 @@ func (k *keptMap) make(s *Server, sub Subwiki) error {
 		return err
 	}
 	if k.views.Load() == nil || now != k.state {
+		defer sparing()()
 		l, err := makeMap(s.r, sub)
 		if err != nil {
 			return err
