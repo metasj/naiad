@@ -76,6 +76,10 @@ func open(path string, cacheMB int) (*Store, error) {
 	return &Store{r, w}, err
 }
 
+func (s *Store) Close() error {
+	return errors.Join(s.r.Close(), s.w.Close())
+}
+
 func dsn(path, extra string, cache int) string {
 	return fmt.Sprintf("file:%s?_journal_mode=WAL&_synchronous=NORMAL&_busy_timeout=10000&_cache_size=-%d%s", path, cache*1024, extra)
 }

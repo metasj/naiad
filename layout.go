@@ -141,6 +141,7 @@ func layout(db, files string) error {
 	if err != nil {
 		return err
 	}
+	defer r.Close()
 	text, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		return err
