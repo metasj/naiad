@@ -34,10 +34,12 @@ import (
 // each edition added.
 
 const (
-	mapUnit = 64        // bytes of text for each step of a length
-	mapLong = 60_000    // bytes, about 10,000 words: a treatise, on one page or divided into several
-	mapHuge = 300_000   // bytes, about 50,000 words
-	mapAge  = time.Hour // a map is made again at most this often, and only after an edit
+	mapUnit       = 64        // bytes of text for each step of a length
+	mapDefinition = 200       // words, counted as for the pages of definitions: anything shorter is one
+	mapPlain      = 6_000     // bytes, about 1,000 words: from here on an article is as long as its text, below it one cell
+	mapLong       = 60_000    // bytes, about 10,000 words: a treatise, on one page or divided into several
+	mapHuge       = 300_000   // bytes, about 50,000 words
+	mapAge        = time.Hour // a map is made again at most this often, and only after an edit
 )
 
 func init() {
@@ -62,7 +64,7 @@ type mapView struct {
 	Unit   int        `json:"unit"`
 	Groups []mapGroup `json:"groups"`
 	Sizes  []int      `json:"sizes"`
-	Kinds  string     `json:"kinds"` // a letter: a article, b part of a treatise, c its start, d and e the same over 50,000 words; in "new" twice the edition's number, and one more for a treatise
+	Kinds  string     `json:"kinds"` // a letter: a short article, b part of a treatise, c its start, d and e the same over 50,000 words, f definition, g article from 1,000 words; in "new" twice the edition's number, and one more for a treatise
 	Parts  []mapPart  `json:"parts"` // the treatises that are divided into pages
 	titles []string
 }
@@ -680,6 +682,11 @@ func drawing(name string, l []*placed, editions bool) *mapView {
 		}
 		if !editions && p.huge {
 			k += 2
+		}
+		if !editions && !p.treatise && p.size >= mapPlain {
+			k = 'g'
+		} else if !editions && !p.treatise && p.words > 0 && p.words < mapDefinition {
+			k = 'f'
 		}
 		kinds[i] = k
 		if n := len(v.Parts); !editions && p.of != "" {
