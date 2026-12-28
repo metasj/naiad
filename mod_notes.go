@@ -24,8 +24,10 @@ func init() {
 	register(Module{Name: "notes", Schema: noteSchema, Start: (*Store).startNotes, Data: noteData,
 		Saved: noteSaved,
 		Under: noteUnder,
+		View:  noteView,
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /suggestions", s.suggestions)
+			m.HandleFunc("GET /inbox", s.inbox)
 			m.HandleFunc("POST /note", s.addNote)
 			m.HandleFunc("POST /note/{id}", s.changeNote)
 		}})
@@ -118,6 +120,7 @@ create table if not exists notes(id integer primary key, page integer not null, 
   edits text not null default '', edits_by text not null default '', state text not null default 'open', closed_by text not null default '',
   rev integer not null default 0, hidden integer not null default 0, tried integer not null default 0, answer text not null default '');
 create index if not exists notes_page on notes(page, id);
+create index if not exists notes_parent on notes(parent, id) where parent<>0;
 create index if not exists notes_open on notes(id) where suggestion=1 and state='open' and hidden=0;
 create table if not exists note_anchors(note integer primary key, page integer not null, rev integer not null,
   from_pos integer not null, to_pos integer not null, nth integer not null default 0,
@@ -606,6 +609,238 @@ func (s *Server) suggestions(w http.ResponseWriter, r *http.Request) {
 	s.html(w, r, "suggestions", "Open suggestions", map[string]any{"L": l, "Next": next})
 }
 
+// inbox lists replies to a user's threads and the threads they follow (HTML and ?json for agents).
+func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
+	u := s.user(r)
+	who := strings.TrimSpace(r.FormValue("user"))
+	if who == "" && u != nil {
+		who = u.Name
+	}
+	if who == "" {
+		if r.Form.Has("json") {
+			http.Error(w, "Sign in or pass ?user=NAME.", http.StatusBadRequest)
+			return
+		}
+		http.Redirect(w, r, "/login?next=/inbox", http.StatusSeeOther)
+		return
+	}
+	before, _ := strconv.ParseInt(r.FormValue("before"), 10, 64)
+	state := r.FormValue("state")
+	if state != "all" {
+		state = "open"
+	}
+	const lim = 50
+	type replyRow struct {
+		ID      int64  `json:"id"`
+		Thread  int64  `json:"thread"`
+		Time    int64  `json:"time"`
+		Author  string `json:"author"`
+		Text    string `json:"text"`
+		Title   string `json:"title"`
+		Quote   string `json:"quote,omitempty"`
+		RootTxt string `json:"thread_text,omitempty"`
+		State   string `json:"state"`
+		URL     string `json:"url"`
+	}
+	replies := []replyRow{}
+	rows, err := s.r.Query(`select r.id, r.parent, r.time, r.author, r.text, p.title, root.quote, root.text, root.state
+		from notes r join notes root on root.id=r.parent join pages p on p.id=r.page
+		where r.parent<>0 and r.hidden=0 and root.hidden=0 and p.deleted=0 and r.author<>?1
+		  and (root.author=?1 or exists(select 1 from notes m where m.parent=root.id and m.author=?1 and m.hidden=0 and m.id<r.id))
+		  and (?2=0 or r.id<?2)
+		order by r.id desc limit ?3`, who, before, lim)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	for rows.Next() {
+		var x replyRow
+		if err = rows.Scan(&x.ID, &x.Thread, &x.Time, &x.Author, &x.Text, &x.Title, &x.Quote, &x.RootTxt, &x.State); err != nil {
+			rows.Close()
+			fail(w, err)
+			return
+		}
+		x.URL = pageURL(x.Title) + "#note-" + strconv.FormatInt(x.ID, 10)
+		replies = append(replies, x)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		fail(w, err)
+		return
+	}
+	next := int64(0)
+	if len(replies) == lim {
+		next = replies[lim-1].ID
+	}
+
+	type threadRow struct {
+		ID         int64  `json:"id"`
+		Title      string `json:"title"`
+		Author     string `json:"author"`
+		Suggestion bool   `json:"suggestion,omitempty"`
+		Text       string `json:"text"`
+		Quote      string `json:"quote,omitempty"`
+		State      string `json:"state"`
+		Replies    int    `json:"replies"`
+		LastTime   int64  `json:"last_time"`
+		URL        string `json:"url"`
+	}
+	threads := []threadRow{}
+	trows, err := s.r.Query(`select root.id, p.title, root.author, root.suggestion, root.text, root.quote, root.state,
+			count(r.id), coalesce(max(r.time), root.time) as last_time
+		from notes root join pages p on p.id=root.page left join notes r on r.parent=root.id and r.hidden=0
+		where root.parent=0 and root.hidden=0 and p.deleted=0
+		  and (root.author=?1 or exists(select 1 from notes m where m.parent=root.id and m.author=?1 and m.hidden=0))
+		  and (?2='all' or root.state='open')
+		group by root.id order by last_time desc, root.id desc limit ?3`, who, state, lim)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	for trows.Next() {
+		var x threadRow
+		if err = trows.Scan(&x.ID, &x.Title, &x.Author, &x.Suggestion, &x.Text, &x.Quote, &x.State, &x.Replies, &x.LastTime); err != nil {
+			trows.Close()
+			fail(w, err)
+			return
+		}
+		x.URL = pageURL(x.Title) + "#note-" + strconv.FormatInt(x.ID, 10)
+		threads = append(threads, x)
+	}
+	trows.Close()
+	if err = trows.Err(); err != nil {
+		fail(w, err)
+		return
+	}
+
+	if r.Form.Has("json") {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"user": who, "replies": replies, "threads": threads, "next": next})
+		return
+	}
+	s.html(w, r, "inbox", "Replies for "+who, map[string]any{
+		"Who": who, "UserParam": r.FormValue("user"), "State": state,
+		"Replies": replies, "Threads": threads, "Next": next,
+	})
+}
+
+// noteView exports a page's annotations as W3C Web Annotation JSON-LD on /w/TITLE?format=w3c.
+func noteView(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev int64) bool {
+	if r.URL.Query().Get("format") != "w3c" {
+		return false
+	}
+	if rev == p.Rev {
+		_ = s.catchUpPageAnchors(p)
+	}
+	l, err := s.notes(`n.page=? and n.hidden=0 order by n.id limit 1000`, p.ID)
+	if err != nil {
+		fail(w, err)
+		return true
+	}
+	onlyOpen := r.URL.Query().Get("state") == "open"
+	base := pageURL(p.Title)
+	if r.Host != "" {
+		scheme := "http"
+		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+			scheme = "https"
+		}
+		base = scheme + "://" + r.Host + base
+	}
+	sh, at := shown(p.Text)
+
+	type quoteSel struct {
+		Type   string `json:"type"`
+		Exact  string `json:"exact"`
+		Prefix string `json:"prefix,omitempty"`
+		Suffix string `json:"suffix,omitempty"`
+	}
+	type posSel struct {
+		Type  string `json:"type"`
+		Start int    `json:"start"`
+		End   int    `json:"end"`
+	}
+	type body struct {
+		Type   string `json:"type"`
+		Value  string `json:"value"`
+		Format string `json:"format"`
+	}
+	type annotation struct {
+		ID         string `json:"id"`
+		Type       string `json:"type"`
+		Motivation string `json:"motivation"`
+		Creator    string `json:"creator"`
+		Created    string `json:"created"`
+		Body       body   `json:"body"`
+		Target     any    `json:"target"`
+		State      string `json:"naiad:state,omitempty"`
+		Status     string `json:"naiad:status,omitempty"`
+		WasRev     int64  `json:"naiad:wasRev,omitempty"`
+	}
+	items := []annotation{}
+	kept := map[int64]bool{}
+	for _, n := range l {
+		if n.Parent == 0 {
+			if onlyOpen && n.State != "open" {
+				continue
+			}
+			kept[n.ID] = true
+		} else if !kept[n.Parent] {
+			continue
+		}
+		mot := "commenting"
+		if n.Parent != 0 {
+			mot = "replying"
+		} else if n.Suggestion {
+			mot = "editing"
+		}
+		var target any = base
+		if n.Parent != 0 {
+			target = base + "#note-" + strconv.FormatInt(n.Parent, 10)
+		} else if n.Quote != "" {
+			exact := n.Exact
+			if exact == "" {
+				exact = n.Quote
+			}
+			sels := []any{quoteSel{Type: "TextQuoteSelector", Exact: exact, Prefix: n.Prefix, Suffix: n.Suffix}}
+			if n.Status != "removed" {
+				if a, z, ok := shownBounds(sh, at, int(n.FromPos), int(n.ToPos)); ok {
+					sels = append(sels, posSel{
+						Type:  "TextPositionSelector",
+						Start: utf8.RuneCountInString(sh[:a]),
+						End:   utf8.RuneCountInString(sh[:z]),
+					})
+				}
+			}
+			target = map[string]any{"type": "SpecificResource", "source": base, "selector": sels}
+		}
+		ann := annotation{
+			ID:         base + "#note-" + strconv.FormatInt(n.ID, 10),
+			Type:       "Annotation",
+			Motivation: mot,
+			Creator:    n.Author,
+			Created:    time.Unix(n.Time, 0).UTC().Format(time.RFC3339),
+			Body:       body{Type: "TextualBody", Value: n.Text, Format: "text/markdown"},
+			Target:     target,
+		}
+		if n.Parent == 0 {
+			ann.State, ann.Status = n.State, n.Status
+			if n.Status == "removed" || n.Status == "edited" {
+				ann.WasRev = n.WasRev
+			}
+		}
+		items = append(items, ann)
+	}
+	w.Header().Set("Content-Type", `application/ld+json; profile="http://www.w3.org/ns/anno.jsonld"; charset=utf-8`)
+	json.NewEncoder(w).Encode(map[string]any{
+		"@context": "http://www.w3.org/ns/anno.jsonld",
+		"id":       base + "?format=w3c",
+		"type":     "AnnotationCollection",
+		"total":    len(items),
+		"items":    items,
+	})
+	return true
+}
+
 func short(t string) string {
 	x := []rune(squeeze(t))
 	if len(x) > 90 {
@@ -675,19 +910,24 @@ func findHits(text, sub string, cache map[string][]int) []int {
 	return hits
 }
 
-// spanToShown projects Markdown byte range [from, to) onto shown text with 32-rune context and nth.
-func spanToShown(sh string, at []int, from, to int, cache map[string][]int) (exact, pre, suf string, nth int, ok bool) {
+func shownBounds(sh string, at []int, from, to int) (a, z int, ok bool) {
 	if from < 0 || to <= from || len(at) == 0 {
 		return
 	}
-	a, z := sort.SearchInts(at, from), sort.SearchInts(at, to)
+	a, z = sort.SearchInts(at, from), sort.SearchInts(at, to)
 	for a < z && a < len(sh) && sh[a] == ' ' {
 		a++
 	}
 	for z > a && z <= len(sh) && sh[z-1] == ' ' {
 		z--
 	}
-	if z <= a || z > len(sh) {
+	return a, z, z > a && z <= len(sh)
+}
+
+// spanToShown projects Markdown byte range [from, to) onto shown text with 32-rune context and nth.
+func spanToShown(sh string, at []int, from, to int, cache map[string][]int) (exact, pre, suf string, nth int, ok bool) {
+	a, z, ok := shownBounds(sh, at, from, to)
+	if !ok {
 		return
 	}
 	exact = sh[a:z]

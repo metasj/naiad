@@ -317,3 +317,73 @@ func TestNotesStep3EditorMarks(t *testing.T) {
 	}
 }
 
+func TestNotesStep4InboxAndW3C(t *testing.T) {
+	s, do := setup(t)
+	ann, ed, bo := account(t, s, "ann", false), account(t, s, "ed", false), account(t, s, "bo", false)
+	do("PUT", "/w/Field", ed, "# Field\n\nFirst words sit at start, then clay soil follows.\n")
+
+	post := func(who string, kv ...string) string {
+		v := url.Values{}
+		for i := 0; i < len(kv); i += 2 {
+			v.Set(kv[i], kv[i+1])
+		}
+		w, _ := do("POST", "/note", who, v.Encode(), "Content-Type", "application/x-www-form-urlencoded")
+		if w.StatusCode != 303 {
+			t.Fatalf("post note: %d", w.StatusCode)
+		}
+		return w.Header.Get("X-Note")
+	}
+
+	// ann starts thread on first word (tests TextPositionSelector start:0) and suggestion on clay soil.
+	t1 := post(ann, "title", "Field", "quote", "Field", "text", "Title check")
+	t2 := post(ann, "title", "Field", "kind", "suggestion", "quote", "clay soil", "text", "Specify wet clay")
+	// ed replies to t1, then bo joins t1 after ed (ed should see bo's reply, not his own; ann sees both).
+	post(ed, "title", "Field", "parent", t1, "text", "Looks right to me")
+	post(bo, "title", "Field", "parent", t1, "text", "Agreed with ed")
+	// ann replies to herself (should NOT appear in ann's replies-to-you).
+	post(ann, "title", "Field", "parent", t1, "text", "Thanks both")
+
+	// Anonymous /inbox redirects to login; anonymous /inbox?json returns 400; /inbox?user=ann&json works publicly.
+	if w, _ := do("GET", "/inbox", "", ""); w.StatusCode != 303 {
+		t.Errorf("anon /inbox status=%d, want 303", w.StatusCode)
+	}
+	if w, _ := do("GET", "/inbox?json", "", ""); w.StatusCode != 400 {
+		t.Errorf("anon /inbox?json status=%d, want 400", w.StatusCode)
+	}
+	w, body := do("GET", "/inbox?user=ann&json", "", "")
+	if w.StatusCode != 200 || !strings.Contains(body, `"Looks right to me"`) || !strings.Contains(body, `"Agreed with ed"`) || strings.Contains(body, `"Thanks both"`) {
+		t.Errorf("ann inbox JSON unexpected (%d):\n%s", w.StatusCode, body)
+	}
+	// ed joined t1 before bo replied, so ed's inbox includes bo's reply and ann's follow-up, not ed's own reply.
+	_, edJSON := do("GET", "/inbox?json", ed, "")
+	if !strings.Contains(edJSON, `"Agreed with ed"`) || !strings.Contains(edJSON, `"Thanks both"`) || strings.Contains(edJSON, `"Looks right to me"`) {
+		t.Errorf("ed inbox JSON unexpected:\n%s", edJSON)
+	}
+	// HTML inbox renders cleanly for signed-in user.
+	w, html := do("GET", "/inbox", ann, "")
+	if w.StatusCode != 200 || !strings.Contains(html, "Replies for ann") || !strings.Contains(html, "Threads you follow") || !strings.Contains(html, "Looks right to me") {
+		t.Errorf("ann inbox HTML unexpected (%d):\n%s", w.StatusCode, html)
+	}
+
+	// W3C Web Annotation JSON-LD export on /w/Field?format=w3c.
+	w, w3c := do("GET", "/w/Field?format=w3c", "", "")
+	if w.StatusCode != 200 || !strings.Contains(w.Header.Get("Content-Type"), "application/ld+json") {
+		t.Fatalf("w3c export status=%d ct=%q", w.StatusCode, w.Header.Get("Content-Type"))
+	}
+	for _, want := range []string{
+		`"@context":"http://www.w3.org/ns/anno.jsonld"`,
+		`"type":"AnnotationCollection"`,
+		`"total":5`,
+		`"type":"TextQuoteSelector"`,
+		`"type":"TextPositionSelector","start":0,"end":5`,
+		`"motivation":"editing"`,
+		`"motivation":"replying"`,
+		`#note-` + t1,
+		`#note-` + t2,
+	} {
+		if !strings.Contains(w3c, want) {
+			t.Errorf("w3c JSON-LD lacks %q:\n%s", want, w3c)
+		}
+	}
+}
+
