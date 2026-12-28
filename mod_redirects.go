@@ -250,7 +250,7 @@ func shownTitle(name, kept string) string {
 	return string(unicode.ToUpper(r)) + name[n:]
 }
 
-const mostNames = 30 // other titles named at the foot of a page
+const mostNames = 10 // other titles named at the foot of a page
 
 // redirectData gives a page the titles that lead to it.
 func redirectData(s *Server, _ *http.Request, _ *User, _ string, d map[string]any) error {
