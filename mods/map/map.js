@@ -19,11 +19,12 @@ fig.append(tabs, wait, plot, legend, more)
 
 const kept = {}
 let V, titles = [], zoom = -1, at = -1, plan, asked = 0
-const atOf = i => { // the date that opens article i as its edition has it
-  if (V.views[V.view].kind !== "all") return V.views[V.view].at
-  for (const g of V.groups) if ((i -= g.n) < 0) return V.views[g.view].at
+const bookOf = i => { // the edition that article i is from: its date, and its subwiki if that is another
+  if (V.views[V.view].kind !== "all") return V.views[V.view]
+  for (const g of V.groups) if ((i -= g.n) < 0) return V.views[g.view]
 }
-const link = (t, i = -1) => base + "/w/" + (V.prefix + t).split("/").map(p => encodeURIComponent(p.replace(/ /g, "_"))).join("/") + (i >= 0 && atOf(i) ? "?at=" + atOf(i) : "")
+const atOf = i => bookOf(i).at
+const link = (t, i = -1) => base + "/w/" + ((i >= 0 && bookOf(i).prefix || V.prefix) + t).split("/").map(p => encodeURIComponent(p.replace(/ /g, "_"))).join("/") + (i >= 0 && atOf(i) ? "?at=" + atOf(i) : "")
 const bare = t => t.replace(/^[a-z]{2}\//, "").replace(/ \([^()]*, [^()]+\)$/, "")
 const number = n => n.toLocaleString("en")
 
@@ -188,7 +189,7 @@ function keys(C) {
     const back = el("button", "", "← Whole map"), g = V.groups[zoom]
     back.onclick = () => { zoom = -1; draw() }
     legend.append(back, el("span", "", `${g.name}: ${number(g.n)} articles`))
-    if (g.after) { const a = el("a", "", "as a list"); a.href = base + "/subwikis/" + encodeURIComponent(name) + "?after=" + encodeURIComponent(g.after); legend.append(a) }
+    if (g.after) { const a = el("a", "", "as a list"); a.href = base + "/subwikis/" + encodeURIComponent(V.prefix.slice(0, -1)) + "?after=" + encodeURIComponent(g.after); legend.append(a) }
   }
   const key = (c, text) => { const k = el("span", "key"), i = el("i"); i.style.background = c; k.append(i, text); legend.append(k) }
   const pair = ([a, b]) => `linear-gradient(90deg,${css(a)} 5px,${css(b)} 5px)`

@@ -100,6 +100,8 @@ type Subwiki struct {
 	Name     string
 	Source   bool
 	Curators []string // who may correct its texts; everyone signed in if empty
+	DrawsOn  []string // the subwikis that an overlay puts together
+	Before   string   // it takes from them only texts older than this, such as 1800
 	Rules    string   // the first paragraph of its charter
 	Pages    int
 }
@@ -123,6 +125,21 @@ func charterOf(title string) (string, bool) {
 
 var kindRe = regexp.MustCompile(`(?m)^kind:\s*source\s*$`)
 var curatorsRe = regexp.MustCompile(`(?m)^curators:[ \t]*(.+)$`)
+var drawsOnRe = regexp.MustCompile(`(?m)^draws on:[ \t]*(.+)$`)
+var beforeRe = regexp.MustCompile(`(?m)^before:[ \t]*["']?(\d{4})\b`)
+
+// commaList reads "ann, bob" or [ann, bob] from the line of a charter.
+func commaList(m []string) (l []string) {
+	if m == nil {
+		return
+	}
+	for _, n := range strings.Split(strings.Trim(strings.TrimSpace(m[1]), "[]"), ",") {
+		if n = strings.Trim(n, ` "'`); n != "" {
+			l = append(l, n)
+		}
+	}
+	return
+}
 
 type queryer interface {
 	Query(string, ...any) (*sql.Rows, error)
@@ -158,13 +175,10 @@ func readCharter(title string, packed []byte) (w Subwiki, err error) {
 	}
 	head, body := split(text)
 	name, _ := charterOf(title)
-	w = Subwiki{Name: name, Source: kindRe.MatchString(head), Rules: lead(body)}
-	if m := curatorsRe.FindStringSubmatch(head); m != nil {
-		for _, n := range strings.Split(strings.Trim(strings.TrimSpace(m[1]), "[]"), ",") {
-			if n = strings.Trim(n, ` "'`); n != "" {
-				w.Curators = append(w.Curators, n)
-			}
-		}
+	w = Subwiki{Name: name, Source: kindRe.MatchString(head), Rules: lead(body),
+		Curators: commaList(curatorsRe.FindStringSubmatch(head)), DrawsOn: commaList(drawsOnRe.FindStringSubmatch(head))}
+	if m := beforeRe.FindStringSubmatch(head); m != nil {
+		w.Before = m[1]
 	}
 	return
 }

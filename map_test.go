@@ -129,6 +129,47 @@ func TestMapWithoutPlace(t *testing.T) {
 	}
 }
 
+// An overlay shows what it draws on, from before its year, and leads to the articles where they are.
+func TestMapOfOverlay(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", true)
+	do("PUT", "/w/subwiki:Britannica", ann, "---\nkind: source\n---\nTexts.\n")
+	do("PUT", "/w/subwiki:Encyclopédie", ann, "---\nkind: source\n---\nTexts.\n")
+	do("PUT", "/w/subwiki:Before 1800", ann, "---\nkind: overlay\ndraws on: Britannica, Encyclopédie\nbefore: 1800\n---\nAll together.\n")
+	do("PUT", "/w/Before 1800/Bee", ann, "# Bee\n\nPut together.\n")
+	line := func(title, to, source string) string {
+		b, _ := json.Marshal(map[string]string{"title": title, "to": to, "source": source, "text": "# " + title + "\n[[W|W]], page 7.\n\nA text.\n"})
+		return string(b)
+	}
+	if _, _, _, err := s.importHistory(strings.NewReader(strings.Join([]string{
+		line("Britannica/Bee", "1771-08-31", "Encyclopædia Britannica, first edition"),
+		line("Britannica/Bee", "1889-12-31", "Encyclopædia Britannica, ninth edition"),
+		line("Encyclopédie/fr/Abeille", "1751-07-01", "Encyclopédie, first edition"),
+		line("Encyclopédie/fr/Abricot", "1776-12-31", "Supplément à l'Encyclopédie"),
+	}, "\n"))); err != nil {
+		t.Fatal(err)
+	}
+	_, body := do("GET", "/subwikis/before 1800/map", "", "")
+	var v mapView
+	head, titles, _ := strings.Cut(body, "\n")
+	if err := json.Unmarshal([]byte(head), &v); err != nil {
+		t.Fatal(err, body)
+	}
+	got := ""
+	for _, x := range v.Views {
+		got += x.Name + " " + x.At + " " + x.Prefix + "; "
+	}
+	if want := "All works  ; Combined pages  ; Encyclopédie, first edition 1751 Encyclopédie/; Britannica, first edition 1771 Britannica/; Supplément à l'Encyclopédie 1776 Encyclopédie/; "; got != want {
+		t.Error(got)
+	}
+	if titles != "Bee\nfr/Abeille\nBee\nfr/Abricot\n" || len(v.Groups) != 4 || v.Groups[2].View != 3 {
+		t.Error(titles, v.Groups)
+	}
+	if _, body = do("GET", "/subwikis/before 1800/map?view=2", "", ""); !strings.Contains(body, `"prefix":"Encyclopédie/"`) || !strings.Contains(body, `"after":"encyclopédie/fr/a"`) {
+		t.Error(body)
+	}
+}
+
 func TestMapPlaces(t *testing.T) {
 	for text, want := range map[string]placed{
 		"# A\n[[W, x|W, y]], vol. XVII, p. [[W - Volume XVII.pdf/416|416]]. Published":           {vol: 17, leaf: 416, found: true},
