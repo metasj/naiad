@@ -54,6 +54,7 @@ func noteData(s *Server, r *http.Request, u *User, page string, d map[string]any
 	case "view":
 		if p.ID != 0 {
 			old, _ := d["Old"].(bool)
+			d["Comments"] = !old && !p.Deleted
 			if !old {
 				_ = s.catchUpPageAnchors(p)
 			}
@@ -93,7 +94,7 @@ func noteData(s *Server, r *http.Request, u *User, page string, d map[string]any
 			d["NoteMarks"] = marks
 		}
 	case "recent":
-		rows, err := s.r.Query(`select p.title, n.author, substr(case when n.text='' then n.quote else n.text end,1,400), case when n.suggestion then 'suggestion' when n.parent then 'reply' else 'comment' end, n.time, '#note-'||n.id
+		rows, err := s.r.Query(`select p.title, n.author, substr(case when n.text='' then n.quote else n.text end,1,400), case when n.suggestion then 'correction' when n.bug then 'bug report' when n.parent then 'reply' else 'comment' end, n.time, '#note-'||n.id
 			from notes n join pages p on p.id=n.page where p.deleted=0 and n.hidden=0 order by n.id desc limit 100`)
 		if err != nil {
 			return err
@@ -109,9 +110,10 @@ func noteData(s *Server, r *http.Request, u *User, page string, d map[string]any
 			l = append(l, x)
 		}
 		sort.SliceStable(l, func(i, j int) bool { return l[i].Time > l[j].Time })
-		var waiting int
+		var waiting, bugs int
+		s.r.QueryRow(`select count(*) from notes n join pages p on p.id=n.page where n.bug=1 and n.state='open' and n.hidden=0 and p.deleted=0`).Scan(&bugs)
 		s.r.QueryRow(`select count(*) from notes n join pages p on p.id=n.page where n.suggestion=1 and n.state='open' and n.hidden=0 and p.deleted=0`).Scan(&waiting)
-		d["Rows"], d["Waiting"] = l[:min(len(l), 100)], waiting
+		d["Rows"], d["Waiting"], d["Bugs"] = l[:min(len(l), 100)], waiting, bugs
 		return rows.Err()
 	}
 	return
@@ -145,7 +147,7 @@ type Edit struct {
 type Note struct {
 	ID, Page, Parent, Time, Rev, Tried                           int64
 	Author, Text, Quote, EditsBy, State, ClosedBy, Title, Answer string
-	Suggestion, Hidden                                           bool
+	Suggestion, Bug, Hidden                                      bool // a suggestion is what readers see as a correction
 	Nth                                                          int
 	FromPos, ToPos, AnchorRev, WasRev                            int64
 	AnchorNth                                                    int
@@ -155,7 +157,7 @@ type Note struct {
 	Replies                                                      []*Note
 }
 
-const noteCols = `n.id, n.page, n.parent, n.time, n.rev, n.author, n.text, n.quote, n.edits_by, n.state, n.closed_by, p.title, n.answer, n.suggestion, n.hidden, n.tried, n.nth, n.edits,
+const noteCols = `n.id, n.page, n.parent, n.time, n.rev, n.author, n.text, n.quote, n.edits_by, n.state, n.closed_by, p.title, n.answer, n.suggestion, n.bug, n.hidden, n.tried, n.nth, n.edits,
   coalesce(a.from_pos,0), coalesce(a.to_pos,0), coalesce(a.rev,0), coalesce(a.was_rev,0), coalesce(a.nth,n.nth), coalesce(a.prefix,''), coalesce(a.suffix,''), coalesce(a.exact,n.quote), coalesce(a.status,'')`
 
 func (s *Store) notes(where string, args ...any) (out []*Note, err error) {
@@ -167,7 +169,7 @@ func (s *Store) notes(where string, args ...any) (out []*Note, err error) {
 	for rows.Next() {
 		n, e := &Note{}, ""
 		if err = rows.Scan(&n.ID, &n.Page, &n.Parent, &n.Time, &n.Rev, &n.Author, &n.Text, &n.Quote, &n.EditsBy, &n.State, &n.ClosedBy, &n.Title, &n.Answer,
-			&n.Suggestion, &n.Hidden, &n.Tried, &n.Nth, &e,
+			&n.Suggestion, &n.Bug, &n.Hidden, &n.Tried, &n.Nth, &e,
 			&n.FromPos, &n.ToPos, &n.AnchorRev, &n.WasRev, &n.AnchorNth, &n.Prefix, &n.Suffix, &n.Exact, &n.Status); err != nil {
 			return nil, err
 		}
@@ -459,7 +461,8 @@ func (s *Server) addNote(w http.ResponseWriter, r *http.Request) {
 	f := func(k string) string {
 		return strings.TrimSpace(strings.ReplaceAll(strings.ToValidUTF8(r.PostFormValue(k), "\uFFFD"), "\r\n", "\n"))
 	}
-	text, quote, words, sug := f("text"), squeeze(f("quote")), f("words"), f("kind") == "suggestion"
+	text, quote, words, sug := f("text"), squeeze(f("quote")), f("words"), f("kind") == "suggestion" || f("correction") != ""
+	bug := f("bug") != ""
 	prefix, suffix := clipRunes(f("prefix"), anchorContext, true), clipRunes(f("suffix"), anchorContext, false)
 	p, err := s.load(f("title"))
 	if err != nil || p.Deleted {
@@ -483,7 +486,7 @@ func (s *Server) addNote(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		sug, quote, words, prefix, suffix = false, "", "", "", ""
+		sug, bug, quote, words, prefix, suffix = false, false, "", "", "", ""
 	}
 	if squeeze(words) == quote {
 		words = "" // the form offers the quoted words to change; unchanged, they say nothing
@@ -519,8 +522,8 @@ func (s *Server) addNote(w http.ResponseWriter, r *http.Request) {
 			text = strings.TrimSpace(text + "\n\nNew wording: " + words)
 		}
 	}
-	x, err := s.w.Exec(`insert into notes(page,parent,time,author,suggestion,text,quote,nth,edits,edits_by,rev) values(?,?,?,?,?,?,?,?,?,?,?)`,
-		p.ID, parent, time.Now().Unix(), u.Name, sug, text, quote, nth, edits, by, baseRev)
+	x, err := s.w.Exec(`insert into notes(page,parent,time,author,suggestion,bug,text,quote,nth,edits,edits_by,rev) values(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, parent, time.Now().Unix(), u.Name, sug, bug, text, quote, nth, edits, by, baseRev)
 	if err != nil {
 		fail(w, err)
 		return
@@ -631,11 +634,15 @@ func noteLinks(title string, id, thread int64, suggestion bool) map[string]strin
 	}
 }
 
-// suggestions lists the open suggestions of the whole wiki, for editors and, with ?json, for agents.
+// suggestions lists the open corrections of the whole wiki, or with ?bugs the open bug reports, for editors and, with ?json, for agents.
 func (s *Server) suggestions(w http.ResponseWriter, r *http.Request) {
 	after, _ := strconv.ParseInt(r.FormValue("after"), 10, 64)
 	const n = 100
-	l, err := s.notes(`n.suggestion=1 and n.state='open' and n.hidden=0 and p.deleted=0 and n.id>? order by n.id limit ?`, after, n)
+	which, heading, bugs := `n.suggestion=1`, "Open corrections", r.Form.Has("bugs")
+	if bugs {
+		which, heading = `n.bug=1`, "Open bug reports"
+	}
+	l, err := s.notes(which+` and n.state='open' and n.hidden=0 and p.deleted=0 and n.id>? order by n.id limit ?`, after, n)
 	if err != nil {
 		fail(w, err)
 		return
@@ -658,12 +665,12 @@ func (s *Server) suggestions(w http.ResponseWriter, r *http.Request) {
 		out := []item{}
 		for _, x := range l {
 			u := pageURL(x.Title) + "#note-" + strconv.FormatInt(x.ID, 10)
-			out = append(out, item{x.ID, x.Title, x.Author, x.Text, x.Quote, x.Edits, u, noteLinks(x.Title, x.ID, x.ID, true)})
+			out = append(out, item{x.ID, x.Title, x.Author, x.Text, x.Quote, x.Edits, u, noteLinks(x.Title, x.ID, x.ID, x.Suggestion)})
 		}
 		writeJSON(w, "application/json", out)
 		return
 	}
-	s.html(w, r, "suggestions", "Open suggestions", map[string]any{"L": l, "Next": next})
+	s.html(w, r, "suggestions", heading, map[string]any{"L": l, "Next": next, "Bugs": bugs})
 }
 
 // inbox lists replies to a user's threads and the threads they follow (HTML and ?json for agents).
@@ -1770,6 +1777,15 @@ func syncPageAnchorsTx(tx *sql.Tx, page int64) error {
 }
 
 func (s *Store) startNotes() error {
+	var has int
+	if err := s.r.QueryRow(`select count(*) from pragma_table_info('notes') where name='bug'`).Scan(&has); err != nil {
+		return err
+	}
+	if has == 0 {
+		if _, err := s.w.Exec(`alter table notes add column bug integer not null default 0`); err != nil {
+			return err
+		}
+	}
 	rows, err := s.r.Query(`select distinct n.page from notes n join pages p on p.id=n.page left join note_anchors a on a.note=n.id
 		where n.parent=0 and n.quote<>'' and (a.note is null or a.rev<>p.rev)`)
 	if err != nil {

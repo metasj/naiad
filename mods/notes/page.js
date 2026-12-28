@@ -1,9 +1,12 @@
-// Comments: select words to comment, show anchored threads in the margin on wide screens or a sheet on phones.
+// Comments stand in a sidebar: beside the text on wide screens, each next to its words, and over it on small ones.
+// Without this script they stay below the text.
 const page=document.querySelector("article"), notes=document.getElementById("notes"), openBox=document.getElementById("open"), say=document.getElementById("say"), main=document.querySelector("main")
 if(page&&notes){
+  const kindsOf=e=>{const k=[];if(e.dataset.kind=="suggestion")k.push("suggestion");if(e.dataset.bug)k.push("bug");return k.length?k:["comment"]}
   const squeeze=t=>t.replace(/\s+/g," ").trim()
   const HL=typeof CSS!="undefined"&&CSS.highlights
-  const wide=matchMedia("(min-width:1120px)")
+  const room=matchMedia("(min-width:1120px)"), full=document.querySelector("#map,.short") // these pages need the whole width themselves
+  const wide={get matches(){return room.matches&&!full},addEventListener:(...a)=>room.addEventListener(...a)}
   const block=n=>n.parentElement?.closest("p,li,td,th,h1,h2,h3,h4,h5,h6,blockquote,pre,div,article")
   const ago=s=>{const d=Math.max(0,Math.floor(Date.now()/1000-s))
     if(d<60) return "now"
@@ -47,7 +50,19 @@ if(page&&notes){
   document.body.append(chooser,diffTip,sheet)
   if(main) main.append(margin)
 
-  const visible=it=>!quiet&&it.open&&(filter=="all"||it.kind==filter)&&(!query||it.text.includes(query))
+  const link=document.getElementById("comments"), closer=document.createElement("button")
+  closer.type="button";closer.id="notes-close";closer.textContent="×";closer.title="Close";closer.setAttribute("aria-label","Close the comments")
+  let side=false, kind=()=>{}
+  function showSide(on,focus){side=on
+    main.classList.toggle("with-side",on)
+    if(link) link.setAttribute("aria-expanded",on)
+    if(on&&focus) (say&&!compose.isConnected?say.elements.text:closer).focus({preventScroll:wide.matches})
+    schedule()}
+  // The form for selected words stands beside them.
+  const compose=document.createElement("div");compose.className="compose";compose.dataset.ord=-1
+  const composing={el:compose,id:"compose",range:null}
+
+  const visible=it=>!quiet&&it.open&&(filter=="all"||kindsOf(it.el).includes(filter))&&(!query||it.text.includes(query))
   const restoreOrder=el=>{if(!openBox)return;const ord=+el.dataset.ord
     for(const c of openBox.children) if(+c.dataset.ord>ord){openBox.insertBefore(el,c);return}
     openBox.append(el)}
@@ -59,9 +74,9 @@ if(page&&notes){
     if(clear){delete drafts[draftKey];say.elements.text.value=""}else saveDraft()
     say.classList.remove("replying")
     const cancelBtn=say.querySelector(".cancel");if(cancelBtn)cancelBtn.hidden=true
-    if(say.parentElement!=notes){const d=notes.querySelector("details");if(d)notes.insertBefore(say,d);else notes.append(say)}
+    if(say.parentElement!=notes){compose.remove();const d=notes.querySelector("details");if(d)notes.insertBefore(say,d);else notes.append(say)}
     say.elements.parent.value="";say.elements.text.rows=1;say.elements.text.placeholder="Leave a comment"
-    if(clear){const ab=document.getElementById("about");if(ab)ab.textContent="Select words in the page to comment on them."}
+    if(clear){const ab=document.getElementById("about");if(ab)ab.textContent="Select words in the page to comment on them.";say.elements.quote.value="";kind()}
     loadDraft("")}
   function restoreSheet(){if(say&&sheet.contains(say)) returnSay(false)
     for(const el of [...sheetBody.querySelectorAll(":scope>.note")]){el.classList.remove("active");restoreOrder(el)}}
@@ -76,8 +91,10 @@ if(page&&notes){
 
   function layoutMargin(){raf=0;if(!main)return
     const active=items.filter(visible)
-    const useMargin=wide.matches&&active.length>0
+    if(compose.isConnected) active.push(composing)
+    const useMargin=wide.matches&&side
     main.classList.toggle("with-margin",useMargin)
+    notes.classList.toggle("drawer",side&&!wide.matches)
     if(!useMargin){
       if(say&&margin.contains(say)) returnSay(false)
       for(const el of [...margin.querySelectorAll(":scope>.note")]){el.style.top="";restoreOrder(el)}
@@ -87,8 +104,8 @@ if(page&&notes){
     for(const el of [...margin.querySelectorAll(":scope>.note")]) if(!keep.has(el)){
       if(say&&el.contains(say)) returnSay(false)
       el.style.top="";el.classList.remove("active");restoreOrder(el)}
-    const base=main.getBoundingClientRect().top
-    const placed=active.map(it=>({it,y:Math.max(0,Math.round(it.range.getBoundingClientRect().top-base))}))
+    const base=main.getBoundingClientRect().top, start=notes.offsetHeight+16
+    const placed=active.map(it=>({it,y:Math.max(start,Math.round(it.range.getBoundingClientRect().top-base))}))
     placed.sort((a,b)=>a.y-b.y||(+a.it.el.dataset.ord)-(+b.it.el.dataset.ord))
     placed.forEach((p,i)=>{const cur=margin.children[i];if(cur!=p.it.el)margin.insertBefore(p.it.el,cur||null)})
     // Position cards without overlap; if one is active, keep it aligned with its highlight.
@@ -96,13 +113,13 @@ if(page&&notes){
     if(fi>=0){
       tops[fi]=placed[fi].y
       for(let i=fi-1;i>=0;i--) tops[i]=Math.min(placed[i].y,tops[i+1]-placed[i].it.el.offsetHeight-gap)
-      if(tops[0]<0){const shift=-tops[0];for(let i=0;i<=fi;i++)tops[i]+=shift}
+      if(tops[0]<start){const shift=start-tops[0];for(let i=0;i<=fi;i++)tops[i]+=shift}
       for(let i=fi+1;i<placed.length;i++) tops[i]=Math.max(placed[i].y,tops[i-1]+placed[i-1].it.el.offsetHeight+gap)
     }else{
-      let cur=0
+      let cur=start
       for(let i=0;i<placed.length;i++){tops[i]=Math.max(placed[i].y,cur);cur=tops[i]+placed[i].it.el.offsetHeight+gap}
     }
-    let bottom=0
+    let bottom=start
     for(let i=0;i<placed.length;i++){const el=placed[i].it.el;el.style.top=tops[i]+"px";bottom=Math.max(bottom,tops[i]+el.offsetHeight+gap)}
     margin.style.minHeight=bottom+"px"
     main.style.minHeight=bottom+"px"}
@@ -110,8 +127,8 @@ if(page&&notes){
 
   function applyFilter(anchorBtn){
     const y0=anchorBtn?anchorBtn.getBoundingClientRect().top:null
-    for(const el of allOpen){const k=el.dataset.kind||"comment"
-      el.hidden=(filter!="all"&&k!=filter)||(query&&!el._txt.includes(query))}
+    for(const el of allOpen){
+      el.hidden=(filter!="all"&&!kindsOf(el).includes(filter))||(query&&!el._txt.includes(query))}
     for(const it of items) if(it.mark) it.mark.hidden=!visible(it)
     paintHighlights()
     if(anchorBtn){layoutMargin();const dy=anchorBtn.getBoundingClientRect().top-y0;if(dy)scrollBy(0,dy)}
@@ -122,20 +139,30 @@ if(page&&notes){
     activeId=it.id
     if(HL&&!quiet) HL.set("chosen",new Highlight(it.range))
     if(scroll) it.range.startContainer.parentElement.scrollIntoView({block:"center"})
+    if(wide.matches||!it.open) showSide(true)
     if(wide.matches&&!quiet&&it.open){layoutMargin();it.el.focus({preventScroll:true})}
     else if(it.open&&!wide.matches){closeSheet();sheetBody.append(it.el);it.el.classList.add("active");sheet.showModal();sheet.querySelector(".close").focus()}
     else{it.el.scrollIntoView({block:"center"})}}
 
-  function openHash(hash){if(!hash||!hash.startsWith("#note-"))return
+  function openHash(hash){if(hash=="#notes") showSide(true)
+    if(!hash||!hash.startsWith("#note-"))return
     for(const el of document.querySelectorAll(".note.jump")) el.classList.remove("jump")
     const target=document.getElementById(hash.slice(1));if(!target)return
     const det=target.closest("details");if(det) det.open=true
     const root=target.closest("#open>.note,#margin>.note,#note-sheet .body>.note")||target
     const hit=items.find(x=>x.el==root)
     if(hit){focusItem(hit,true);if(target!=hit.el){target.classList.add("jump");target.scrollIntoView({block:"nearest"})}}
-    else{target.classList.add("jump");target.scrollIntoView({block:"center"})}}
+    else{showSide(true);target.classList.add("jump");target.scrollIntoView({block:"center"})}}
 
-  // Filter and Hide/Show highlights controls (synced between nav and #note-bar so the toggle never jumps away).
+  notes.prepend(closer)
+  closer.onclick=()=>{returnSay(false);showSide(false);link?.focus()}
+  if(link) link.onclick=e=>{e.preventDefault();showSide(!side,true)}
+  document.addEventListener("keydown",e=>{if(e.key=="Escape"&&side&&!wide.matches&&!sheet.open) closer.click()})
+  document.body.classList.add("sided")
+  if(say){say.classList.add("brief");say.addEventListener("focusin",()=>{if(say.classList.replace("brief","begun")) schedule()})}
+  if(wide.matches&&allOpen.length&&!quiet) showSide(true)
+
+  // Filter and Hide/Show .
   const hlBtns=[]
   const syncHL=()=>{for(const b of hlBtns){b.textContent=quiet?"Show highlights":"Hide highlights";b.setAttribute("aria-pressed",quiet?"true":"false")}}
   const toggleHL=btn=>{quiet=!quiet;try{sessionStorage.setItem("notes-quiet",quiet?"1":"0")}catch{}
@@ -144,17 +171,14 @@ if(page&&notes){
     const bar=document.createElement("div");bar.id="note-bar"
     const addBtn=(label,pressed,fn)=>{const b=document.createElement("button");b.type="button";b.textContent=label;b.setAttribute("aria-pressed",pressed?"true":"false")
       b.onclick=()=>fn(b);bar.append(b);return b}
-    const kinds=new Set(allOpen.map(e=>e.dataset.kind||"comment"))
-    if(kinds.size>1){const btns=[]
-      for(const [k,lbl] of [["all","All ("+allOpen.length+")"],["comment","Comments"],["suggestion","Suggestions"]]){
+    const kinds=new Set(allOpen.flatMap(kindsOf))
+    if(kinds.size>1&&allOpen.length>4){const btns=[]
+      for(const [k,lbl] of [["all","All ("+allOpen.length+")"],["comment","Comments"],["suggestion","Corrections"],["bug","Bug reports"]].filter(([k])=>k=="all"||kinds.has(k))){
         btns.push(addBtn(lbl,k=="all",b=>{filter=k;for(const x of btns)x.setAttribute("aria-pressed",x==b?"true":"false");applyFilter(b)}))}}
     if(allOpen.length>10){const inp=document.createElement("input");inp.type="search";inp.placeholder="Filter comments";inp.setAttribute("aria-label","Filter comments")
       inp.oninput=()=>{query=inp.value.trim().toLowerCase();applyFilter()};bar.append(inp)}
     const qb=addBtn("",quiet,b=>toggleHL(b));qb.title="Hide highlights and margin comments while reading";hlBtns.push(qb)
     notes.querySelector("h2").after(bar)
-    const navLink=document.querySelector('nav a[href="#notes"]')
-    if(navLink){const nb=document.createElement("button");nb.type="button";nb.className="hl-toggle";nb.title=qb.title
-      nb.onclick=()=>toggleHL();navLink.after(nb);hlBtns.push(nb)}
     syncHL()
   }
 
@@ -198,7 +222,7 @@ if(page&&notes){
     page.addEventListener("load",schedule,true)
     wide.addEventListener("change",schedule)
     addEventListener("resize",schedule)})
-  else if(location.hash.startsWith("#note-")) openHash(location.hash)
+  else openHash(location.hash)
   addEventListener("hashchange",()=>openHash(location.hash))
 
   // Hit-test clicks on highlighted words; offer a chooser when highlights overlap.
@@ -219,8 +243,8 @@ if(page&&notes){
 
   if(say){
     const f=say.elements, about=document.getElementById("about"), reword=document.getElementById("reword"), cancelBtn=say.querySelector(".cancel"), pick=document.createElement("button");pick.id="pick";pick.type="button";pick.textContent="Comment";pick.hidden=true;document.body.append(pick)
-    const kind=()=>{const rep=!!f.parent.value, s=!rep&&f.kind.value=="suggestion";reword.hidden=!s||!f.quote.value;if(!rep) f.text.placeholder=s?"What should change, and why?":"Leave a comment"}
-    for(const k of f.kind) k.onchange=()=>{kind();if(!reword.hidden&&!f.words.value)f.words.value=f.quote.value}
+    kind=()=>{const rep=!!f.parent.value, s=!rep&&f.correction.checked;reword.hidden=!s||!f.quote.value;if(!rep) f.text.placeholder=s?"What should change, and why?":"Leave a comment"}
+    f.correction.onchange=()=>{kind();if(!reword.hidden&&!f.words.value)f.words.value=f.quote.value;if(compose.isConnected){layoutMargin();compose.scrollIntoView({block:"nearest"})}}
     if(cancelBtn) cancelBtn.onclick=()=>{returnSay(true);schedule()}
     f.text.addEventListener("keydown",e=>{if(e.key=="Enter"&&!e.shiftKey&&!e.isComposing&&e.keyCode!=229&&say.classList.contains("replying")){e.preventDefault();if(f.text.value.trim())say.requestSubmit()}})
     let got=null
@@ -232,10 +256,14 @@ if(page&&notes){
       while(ws.t[a]==" ")a++;while(ws.t[z-1]==" ")z--
       const q=ws.t.slice(a,z);if(!q)return;let n=0;for(let i=ws.t.indexOf(q);i>=0&&i<a;i=ws.t.indexOf(q,i+1))n++
       returnSay(false);f.quote.value=q;f.nth.value=n;f.prefix.value=ws.t.slice(Math.max(0,a-32),a);f.suffix.value=ws.t.slice(z,z+32);f.parent.value="";f.words.value="";about.textContent="About: “"+(q.length>160?q.slice(0,159)+"…":q)+"”"
-      if(HL) HL.set("chosen",new Highlight(got));pick.hidden=true;getSelection().removeAllRanges();kind();if(!reword.hidden)f.words.value=q;f.text.focus()}
+      if(HL) HL.set("chosen",new Highlight(got));pick.hidden=true;getSelection().removeAllRanges();kind();if(!reword.hidden)f.words.value=q
+      showSide(true)
+      if(wide.matches){composing.range=got.cloneRange();compose.append(say);margin.append(compose);activeId="compose";if(cancelBtn)cancelBtn.hidden=false;layoutMargin();say.classList.replace("brief","begun");compose.scrollIntoView({block:"nearest"})}
+      else say.scrollIntoView({block:"nearest"})
+      f.text.focus({preventScroll:wide.matches})}
     document.addEventListener("click",e=>{const b=e.target.closest(".reply");if(!b)return
       const n=document.getElementById("note-"+b.dataset.id);saveDraft()
-      f.parent.value=b.dataset.id;f.quote.value="";f.prefix.value="";f.suffix.value="";f.kind.value="comment"
+      f.parent.value=b.dataset.id;f.quote.value="";f.prefix.value="";f.suffix.value="";f.correction.checked=f.bug.checked=false;compose.remove()
       say.classList.add("replying");if(cancelBtn)cancelBtn.hidden=false
       f.text.rows=1;f.text.placeholder="Reply to "+n.querySelector("b").textContent+"…"
       loadDraft("r-"+b.dataset.id);kind()

@@ -3,9 +3,11 @@
 package main
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -62,7 +64,7 @@ func TestNotes(t *testing.T) {
 	post("/note", ed, "title", "Plough", "text", "I think so", "parent", id)
 	_, sug, _ := post("/note", ann, "title", "Plough", "kind", "suggestion", "quote", "one Horse", "words", "one Mare")
 	_, b := do("GET", "/w/Plough", "", "")
-	for _, x := range []string{"Is this", "I think so", "suggests a change", "Comments (2)", "<ins>"} {
+	for _, x := range []string{"Is this", "I think so", `<i class="tag">correction</i>`, "Comments (2)", "<ins>"} {
 		if !strings.Contains(b, x) {
 			t.Errorf("page lacks %q", x)
 		}
@@ -73,7 +75,7 @@ func TestNotes(t *testing.T) {
 	if _, b = do("GET", "/suggestions?json", "", ""); !strings.Contains(b, `"title":"Plough"`) {
 		t.Error("suggestion not listed for agents")
 	}
-	if _, b = do("GET", "/recent", "", ""); !strings.Contains(b, "suggestion:") || !strings.Contains(b, "1 open suggestion<") {
+	if _, b = do("GET", "/recent", "", ""); !strings.Contains(b, "correction:") || !strings.Contains(b, "1 open correction<") {
 		t.Error("recent changes lacks the suggestion")
 	}
 	_, b = do("GET", "/w/Plough?edit&note="+sug, ed, "")
@@ -443,5 +445,78 @@ func TestNotesReviewRegressions(t *testing.T) {
 	p, _ := s.load("P")
 	if got, _ := apply(p.Text, ns.Edits); !strings.Contains(got, "The new tractor is large.") {
 		t.Errorf("suggestion changed wrong sentence:\n%s", got)
+	}
+}
+
+// Someone who comments can tick "a correction", "a bug report", both or neither.
+func TestNoteTags(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", false)
+	do("PUT", "/w/Plough", ann, "The plough turns the soil.\n")
+	post := func(kv ...string) string {
+		f := url.Values{"title": {"Plough"}}
+		for i := 0; i < len(kv); i += 2 {
+			f.Set(kv[i], kv[i+1])
+		}
+		w, b := do("POST", "/note", ann, f.Encode(), "Content-Type", "application/x-www-form-urlencoded")
+		if w.StatusCode != 303 {
+			t.Fatal(w.StatusCode, b)
+		}
+		return w.Header.Get("X-Note")
+	}
+	first := post("text", "plain words")
+	post("text", "wrong soil", "correction", "1")
+	post("text", "page looks odd", "bug", "1")
+	post("text", "both at once", "bug", "1", "correction", "1")
+	post("text", "a reply is neither", "bug", "1", "parent", first)
+	for path, want := range map[string][2][]string{
+		"/suggestions":           {{"wrong soil", "both at once"}, {"plain words", "looks odd", "a reply"}},
+		"/suggestions?bugs":      {{"looks odd", "both at once"}, {"plain words", "wrong soil", "a reply"}},
+		"/suggestions?json":      {{"wrong soil", "both at once"}, {"looks odd"}},
+		"/suggestions?bugs&json": {{"looks odd", "both at once"}, {"wrong soil"}},
+		"/recent":                {{"2 open corrections", "2 open bug reports", "<i>bug report:</i>"}, nil},
+		"/w/Plough":              {{`id="comments"`, "Comments (4)", `name="bug"`, `name="correction"`}, nil},
+		"/w/Plough?history":      {nil, {`id="comments"`}},
+		"/w/Plough?edit":         {nil, {`id="comments"`}},
+	} {
+		w, b := do("GET", path, ann, "")
+		if w.StatusCode != 200 || !strings.Contains(b, "</html>") && !strings.Contains(path, "json") {
+			t.Error(path, w.StatusCode)
+		}
+		for _, x := range want[0] {
+			if !strings.Contains(b, x) {
+				t.Errorf("%s lacks %q", path, x)
+			}
+		}
+		for _, x := range want[1] {
+			if strings.Contains(b, x) {
+				t.Errorf("%s has %q", path, x)
+			}
+		}
+	}
+}
+
+// A wiki file from before the tags keeps its comments.
+func TestNoteTagsOldFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite3", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(noteSchema + `insert into notes(page,time,author,text) values(1,1,'ann','kept')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	for range 2 {
+		s, err := open(file, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var text string
+		if err = s.r.QueryRow(`select text from notes where bug=0`).Scan(&text); err != nil || text != "kept" {
+			t.Error(text, err)
+		}
+		s.r.Close()
+		s.w.Close()
 	}
 }
