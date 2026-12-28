@@ -81,3 +81,27 @@ func TestShort(t *testing.T) {
 		}
 	}
 }
+
+func TestShortLinks(t *testing.T) {
+	body := "CURULE chair.\n\n## See also\nFrench: [[fr/Curule|Curule]]\nFrench: [[fr/Siège#Chaise|Siège (Chaise)]]"
+	for _, x := range []struct {
+		shown, want string
+		moved       int
+	}{
+		{"fr/Curule fr/Siège", "CURULE chair.", 2},
+		{"fr/Curule", "CURULE chair.\n\n## See also\nFrench: [[fr/Siège#Chaise|Siège (Chaise)]]", 1},
+		{"fr/Rome", body, 0},
+	} {
+		shown := map[string]bool{}
+		for _, n := range strings.Fields(x.shown) {
+			shown[fold(n)] = true
+		}
+		got, moved := withoutLinks(body, shown)
+		if got != x.want || len(moved) != x.moved {
+			t.Errorf("%s shown: %q, moved %v", x.shown, got, moved)
+		}
+		if x.moved == 2 && moved[fold("fr/Siège")][0] != "[[fr/Siège#Chaise|Siège (Chaise)]]" {
+			t.Error("the section is lost", moved)
+		}
+	}
+}
