@@ -319,7 +319,7 @@ func (s *Server) shortData(sub string, b shortBook, at int, p *Page, rev int64) 
 		leaf = e.leaf
 		rows = append(rows, row)
 	}
-	d := map[string]any{"P": p, "Rev": rev, "Key": s.version(rev).Key, "Rows": rows, "Work": b.name, "Name": shortName(b.name), "Year": b.at,
+	d := map[string]any{"P": p, "Body": template.HTML(""), "Tags": tagsOf(p.Text), "Missing": false, "Old": false, "Rev": rev, "Key": s.version(rev).Key, "Rows": rows, "Work": b.name, "Name": shortName(b.name), "Year": b.at,
 		"WorkTitle": sub + "/" + b.name, "Vol": int(b.list[from].vol), "From": int(b.list[from].leaf), "To": int(b.list[to].leaf), "At": ""}
 	if !me.now {
 		d["At"] = b.at
