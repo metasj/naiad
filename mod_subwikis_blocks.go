@@ -172,7 +172,12 @@ func pagesUnder(q queryer, title string) (some bool, err error) {
 		return false, err
 	}
 	some = rows.Next()
-	return some, rows.Close()
+	rows.Close()
+	if s, ok := q.(*sql.DB); ok && !some {
+		l, err := listedIn(&Store{r: s}, from, to, 1)
+		return len(l) > 0, err
+	}
+	return some, nil
 }
 
 // parents gives the titles above a title: a and a/b for a/b/c.
@@ -217,7 +222,31 @@ func (s *Store) countUnder(title string) (int, error) {
 	return n, err
 }
 
-type entry struct{ title, name string }
+// countAway counts the titles under one that are only on a list.
+func (s *Store) countAway(title string) (n int, err error) {
+	key := fmt.Sprintf("%p away %s", s.r, fold(title))
+	if x, ok := counts.Load(key); ok && time.Since(x.(keptCount).at) < countKept {
+		return x.(keptCount).n, nil
+	}
+	from, to := under(title)
+	l, err := listedIn(s, from, to, 1<<30)
+	if n = len(l); n > countLive && err == nil {
+		counts.Store(key, keptCount{n, time.Now()})
+	}
+	return n, err
+}
+
+type entry struct {
+	title, name string
+	away        bool // it is on a list of the module listed, and its text in another archive
+}
+
+// The module listed fills these in: titles that are known but have no page.
+var (
+	listedIn    = func(s *Store, at, end string, limit int) ([]entry, error) { return nil, nil } // by name, those without a page
+	isListed    = func(q queryer, title string) bool { return false }
+	startListed = func(s *Store, title string) string { return "" }
+)
 
 type keptPages struct {
 	last int64 // the newest page then
@@ -260,13 +289,26 @@ func (s *Store) pagesAlone(all []Subwiki) ([]entry, error) {
 
 // firstLetters goes through the names between two others from each first letter to the next.
 func (s *Store) firstLetters(from, end string) (l []string, err error) {
-	for at := from; len(l) < 80; {
-		var name string
-		err = s.r.QueryRow(`select n.name from names n join pages p on p.name=n.id where n.name>=? and n.name<? and p.deleted=0 order by n.name limit 1`, at, end).Scan(&name)
-		if err == sql.ErrNoRows {
-			return l, nil
-		} else if err != nil {
+	page, at := "", from // page is the next one from at on
+	for len(l) < 80 {
+		if page < at {
+			err = s.r.QueryRow(`select n.name from names n join pages p on p.name=n.id where n.name>=? and n.name<? and p.deleted=0 order by n.name limit 1`, at, end).Scan(&page)
+			if err == sql.ErrNoRows {
+				page = end
+			} else if err != nil {
+				return nil, err
+			}
+		}
+		name := page
+		away, err := listedIn(s, at, end, 1)
+		if err != nil {
 			return nil, err
+		}
+		if len(away) > 0 {
+			name = min(name, away[0].name)
+		}
+		if name == end {
+			break
 		}
 		r, _ := utf8.DecodeRuneInString(name[len(from):])
 		l = append(l, string(r))
@@ -319,11 +361,24 @@ func contentsBlock(s *Server, w util.BufWriter, of string, set map[string]string
 		if err != nil {
 			return err
 		}
-		if n == 0 {
+		away, err := s.countAway(of)
+		if err != nil {
+			return err
+		}
+		if n+away == 0 {
 			fmt.Fprintf(w, `<p class="dim">No pages under %s yet.</p>`, h(of))
 			return nil
 		}
-		fmt.Fprintf(w, `<p class="dim">%s pages`, number(n))
+		fmt.Fprint(w, `<p class="dim">`)
+		if n > 0 {
+			fmt.Fprint(w, number(n), " pages")
+		}
+		if away > 0 {
+			if n > 0 {
+				fmt.Fprint(w, " · ")
+			}
+			fmt.Fprint(w, number(away), " titles whose text is in another archive")
+		}
 		if fold(s.page) != fold(contentsOf(of)) {
 			fmt.Fprint(w, ` · `)
 			link(contentsOf(of), "all of them")
@@ -375,6 +430,15 @@ func contentsBlock(s *Server, w util.BufWriter, of string, set map[string]string
 		if err = rows.Close(); err != nil {
 			return err
 		}
+		away, err := listedIn(s.Store, at, end, show+1)
+		if err != nil {
+			return err
+		}
+		if len(away) > 0 {
+			l = append(l, away...)
+			slices.SortFunc(l, func(a, b entry) int { return strings.Compare(a.name, b.name) })
+			l = l[:min(len(l), show+1)]
+		}
 	} else {
 		i, _ := slices.BinarySearchFunc(top, at, func(x entry, n string) int { return strings.Compare(x.name, n) })
 		l = top[i:min(len(top), i+show+1)]
@@ -389,7 +453,11 @@ func contentsBlock(s *Server, w util.BufWriter, of string, set map[string]string
 	}
 	fmt.Fprintf(w, "<ul%s>", columns)
 	for _, x := range l {
-		fmt.Fprint(w, "<li>")
+		if x.away {
+			fmt.Fprint(w, `<li class="away">`)
+		} else {
+			fmt.Fprint(w, "<li>")
+		}
 		link(x.title, x.title[min(len(from), len(x.title)):])
 		fmt.Fprint(w, "</li>")
 	}
@@ -481,6 +549,9 @@ func (s *Store) kindOf(all []Subwiki, title string) string {
 
 // startStandard is what the editor begins with on a page that is not there yet.
 func startStandard(s *Store, title string) string {
+	if t := startListed(s, title); t != "" {
+		return t
+	}
 	if name, ok := strings.CutPrefix(title, templates); ok && standardTexts[name] != "" {
 		return standardTexts[name]
 	}

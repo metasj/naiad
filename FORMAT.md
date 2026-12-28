@@ -41,6 +41,8 @@ Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as ca
 - Comments use motivation `commenting`, replies use `replying` targeting the parent annotation ID, and suggested edits use motivation `editing`.
 - Words of our own begin with `naiad:`, short for `https://github.com/metasj/naiad/blob/main/FORMAT.md#`: `naiad:state` (`open`, or how the thread was closed), `naiad:status` (`ok`, `edited` or `removed`: what later edits did to the quoted text), `naiad:wasRev` (the last version that still had it) and `naiad:edits` (the exact changes a suggestion makes, as old and new words).
 
+**Texts in other archives** (**in use**, see the module listed). The top of a source's page can say where its articles are, with `{}` for the end of the address: `article:` for readers and `text:` for programs. `copy: no` says that the texts can't be hosted here, so that pages hold only notes on them.
+
 **Leave alone what you don't know.** A program shows unknown syntax as readable text: a `> [!kind]` block as a quotation or as its lines, an unknown embed `![[target|...]]` as a link named after its target (not its options), and unknown options after an image's width not at all. A save changes only what the editor changed, leaving unknown frontmatter keys, blocks and options intact. Two things are always tidied: line ends become `\n`, and a page ends with one.
 
 **The wiki file** is SQLite. A program adds its own tables or columns, never changes the meaning of the ones in `store.go`, and ignores the rest. Data it derives from the text (links, tags, who wrote what) it can work out again, because another program may have saved in between.

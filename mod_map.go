@@ -855,6 +855,11 @@ func mapBlock(s *Server, w util.BufWriter, of string, set map[string]string) err
 		fmt.Fprintf(w, "<p class=\"dim\">There is no map of %s, because no pages stand under it.</p>\n", h(cmp.Or(of, "the whole wiki")))
 		return nil
 	}
+	if n, err := s.countUnder(x.Name); err != nil {
+		return err
+	} else if n == 0 { // only titles from a list, so there are no lengths to draw
+		return contentsBlock(s, w, x.Name, map[string]string{"show": "60"})
+	}
 	place := ""
 	if s.asStandard {
 		place = ` data-place="first"`

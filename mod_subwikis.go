@@ -99,7 +99,7 @@ func init() {
 				return Refused(w.Shown() + " is a view of other works and has no pages of its own.")
 			}
 			if w != nil && w.Source {
-				if was == 0 && !(u.Moderator && mayAdd(p)) {
+				if was == 0 && !(u.Moderator && mayAdd(p)) && !isListed(tx, p.Title) {
 					return Refused("Pages of " + w.Name + " are only added in bulk, from a source.")
 				}
 				if err = w.refuses(u); err != nil {

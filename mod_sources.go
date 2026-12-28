@@ -240,9 +240,10 @@ type Source struct {
 // editionText tells whether a page with this title and text says how a work is cited.
 func editionText(title, text string) bool {
 	head, _ := split(text)
-	return strings.Contains(title, "/") && editionRe.MatchString(head)
+	return strings.Contains(title, "/") && editionRe.MatchString(head) || strings.HasPrefix(fold(title), "d/source/") && archiveRe.MatchString(head)
 }
 
+var archiveRe = regexp.MustCompile(`(?m)^(?:article|text|copy):`) // where the module listed fetches texts
 var editionRe = regexp.MustCompile(`(?m)^(?:label:[ \t]*\S|hide:[ \t]*$)`)
 var sourceField = regexp.MustCompile(`(?m)^(of|in|short|label):[ \t]*(.+?)[ \t]*$`)
 var saysRe = regexp.MustCompile(`(?m)^(?:says|hide):[ \t]*\n((?:[ \t]*- .*(?:\n|$))+)`)
