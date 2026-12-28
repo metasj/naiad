@@ -354,6 +354,11 @@ func TestNotesStep4InboxAndW3C(t *testing.T) {
 	if w.StatusCode != 200 || !strings.Contains(body, `"Looks right to me"`) || !strings.Contains(body, `"Agreed with ed"`) || strings.Contains(body, `"Thanks both"`) {
 		t.Errorf("ann inbox JSON unexpected (%d):\n%s", w.StatusCode, body)
 	}
+	for _, want := range []string{`"/w/Field?raw"`, `"/w/Field?edit&note=` + t2 + `"`, `"/w/Field?format=w3c"`, `"/note/` + t1 + `"`, `"reply":"/note"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("inbox JSON lacks actionable link %q:\n%s", want, body)
+		}
+	}
 	// ed joined t1 before bo replied, so ed's inbox includes bo's reply and ann's follow-up, not ed's own reply.
 	_, edJSON := do("GET", "/inbox?json", ed, "")
 	if !strings.Contains(edJSON, `"Agreed with ed"`) || !strings.Contains(edJSON, `"Thanks both"`) || strings.Contains(edJSON, `"Looks right to me"`) {

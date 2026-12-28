@@ -51,10 +51,19 @@ if(page&&notes){
   const restoreOrder=el=>{if(!openBox)return;const ord=+el.dataset.ord
     for(const c of openBox.children) if(+c.dataset.ord>ord){openBox.insertBefore(el,c);return}
     openBox.append(el)}
+  const drafts={}
+  let draftKey=""
+  const saveDraft=()=>{if(say) drafts[draftKey]=say.elements.text.value}
+  const loadDraft=k=>{draftKey=k;if(say) say.elements.text.value=drafts[k]||""}
   function returnSay(clear){if(!say)return
+    if(clear){delete drafts[draftKey];say.elements.text.value=""}else saveDraft()
+    say.classList.remove("replying")
+    const cancelBtn=say.querySelector(".cancel");if(cancelBtn)cancelBtn.hidden=true
     if(say.parentElement!=notes){const d=notes.querySelector("details");if(d)notes.insertBefore(say,d);else notes.append(say)}
-    if(clear&&!say.elements.text.value.trim()){say.elements.parent.value="";const ab=document.getElementById("about");if(ab)ab.textContent="Select words in the page to comment on them."}}
-  function restoreSheet(){if(say&&sheet.contains(say)) returnSay(true)
+    say.elements.parent.value="";say.elements.text.rows=1;say.elements.text.placeholder="Leave a comment"
+    if(clear){const ab=document.getElementById("about");if(ab)ab.textContent="Select words in the page to comment on them."}
+    loadDraft("")}
+  function restoreSheet(){if(say&&sheet.contains(say)) returnSay(false)
     for(const el of [...sheetBody.querySelectorAll(":scope>.note")]){el.classList.remove("active");restoreOrder(el)}}
   function closeSheet(){if(sheet.open) sheet.close(); restoreSheet()}
   sheet.addEventListener("close",restoreSheet)
@@ -76,7 +85,7 @@ if(page&&notes){
     closeSheet()
     const keep=new Set(active.map(it=>it.el))
     for(const el of [...margin.querySelectorAll(":scope>.note")]) if(!keep.has(el)){
-      if(say&&el.contains(say)) returnSay(true)
+      if(say&&el.contains(say)) returnSay(false)
       el.style.top="";el.classList.remove("active");restoreOrder(el)}
     const base=main.getBoundingClientRect().top
     const placed=active.map(it=>({it,y:Math.max(0,Math.round(it.range.getBoundingClientRect().top-base))}))
@@ -116,6 +125,15 @@ if(page&&notes){
     if(wide.matches&&!quiet&&it.open){layoutMargin();it.el.focus({preventScroll:true})}
     else if(it.open&&!wide.matches){closeSheet();sheetBody.append(it.el);it.el.classList.add("active");sheet.showModal();sheet.querySelector(".close").focus()}
     else{it.el.scrollIntoView({block:"center"})}}
+
+  function openHash(hash){if(!hash||!hash.startsWith("#note-"))return
+    for(const el of document.querySelectorAll(".note.jump")) el.classList.remove("jump")
+    const target=document.getElementById(hash.slice(1));if(!target)return
+    const det=target.closest("details");if(det) det.open=true
+    const root=target.closest("#open>.note,#margin>.note,#note-sheet .body>.note")||target
+    const hit=items.find(x=>x.el==root)
+    if(hit){focusItem(hit,true);if(target!=hit.el){target.classList.add("jump");target.scrollIntoView({block:"nearest"})}}
+    else{target.classList.add("jump");target.scrollIntoView({block:"center"})}}
 
   // Filter and Hide/Show highlights controls (synced between nav and #note-bar so the toggle never jumps away).
   const hlBtns=[]
@@ -175,11 +193,13 @@ if(page&&notes){
         m.textContent="Comment by "+it.author+": “"+(it.quote.length>60?it.quote.slice(0,59)+"…":it.quote)+"”"
         m.onclick=()=>focusItem(it,true);blk.append(m);it.mark=m}}}
     applyFilter()
-    if(location.hash.startsWith("#note-")){const hit=items.find(x=>"#"+x.id==location.hash);if(hit)focusItem(hit,true)}
+    openHash(location.hash)
     if(typeof ResizeObserver!="undefined") new ResizeObserver(schedule).observe(page)
     page.addEventListener("load",schedule,true)
     wide.addEventListener("change",schedule)
     addEventListener("resize",schedule)})
+  else if(location.hash.startsWith("#note-")) openHash(location.hash)
+  addEventListener("hashchange",()=>openHash(location.hash))
 
   // Hit-test clicks on highlighted words; offer a chooser when highlights overlap.
   page.addEventListener("click",e=>{if(quiet||e.target.closest("a,button,input,summary"))return
@@ -198,9 +218,11 @@ if(page&&notes){
   document.addEventListener("keydown",e=>{if(e.key=="Escape"){chooser.hidden=true;diffTip.hidden=true}})
 
   if(say){
-    const f=say.elements, about=document.getElementById("about"), reword=document.getElementById("reword"), pick=document.createElement("button");pick.id="pick";pick.type="button";pick.textContent="Comment";pick.hidden=true;document.body.append(pick)
-    const kind=()=>{const s=f.kind.value=="suggestion";reword.hidden=!s||!f.quote.value;f.text.placeholder=s?"What should change, and why?":"Leave a comment"}
+    const f=say.elements, about=document.getElementById("about"), reword=document.getElementById("reword"), cancelBtn=say.querySelector(".cancel"), pick=document.createElement("button");pick.id="pick";pick.type="button";pick.textContent="Comment";pick.hidden=true;document.body.append(pick)
+    const kind=()=>{const rep=!!f.parent.value, s=!rep&&f.kind.value=="suggestion";reword.hidden=!s||!f.quote.value;if(!rep) f.text.placeholder=s?"What should change, and why?":"Leave a comment"}
     for(const k of f.kind) k.onchange=()=>{kind();if(!reword.hidden&&!f.words.value)f.words.value=f.quote.value}
+    if(cancelBtn) cancelBtn.onclick=()=>{returnSay(true);schedule()}
+    f.text.addEventListener("keydown",e=>{if(e.key=="Enter"&&!e.shiftKey&&say.classList.contains("replying")){e.preventDefault();if(f.text.value.trim())say.requestSubmit()}})
     let got=null
     document.addEventListener("selectionchange",()=>{const s=getSelection();if(!s.rangeCount||s.isCollapsed||!page.contains(s.getRangeAt(0).commonAncestorContainer)){pick.hidden=true;return}
       const r=s.getRangeAt(0),b=r.getBoundingClientRect(),q=squeeze(s.toString());if(!q||q.length>1500){pick.hidden=true;return}
@@ -212,8 +234,12 @@ if(page&&notes){
       returnSay(false);f.quote.value=q;f.nth.value=n;f.prefix.value=ws.t.slice(Math.max(0,a-32),a);f.suffix.value=ws.t.slice(z,z+32);f.parent.value="";f.words.value="";about.textContent="About: “"+(q.length>160?q.slice(0,159)+"…":q)+"”"
       if(HL) HL.set("chosen",new Highlight(got));pick.hidden=true;getSelection().removeAllRanges();kind();if(!reword.hidden)f.words.value=q;f.text.focus()}
     document.addEventListener("click",e=>{const b=e.target.closest(".reply");if(!b)return
-      const n=document.getElementById("note-"+b.dataset.id);f.parent.value=b.dataset.id;f.quote.value="";f.prefix.value="";f.suffix.value="";f.kind.value="comment";kind();about.textContent="Reply to "+n.querySelector("b").textContent
-      if(n.parentElement==margin||n.parentElement==sheetBody){n.append(say);activeId=n.id;schedule()}else n.after(say)
+      const n=document.getElementById("note-"+b.dataset.id);saveDraft()
+      f.parent.value=b.dataset.id;f.quote.value="";f.prefix.value="";f.suffix.value="";f.kind.value="comment"
+      say.classList.add("replying");if(cancelBtn)cancelBtn.hidden=false
+      f.text.rows=1;f.text.placeholder="Reply to "+n.querySelector("b").textContent+"…"
+      loadDraft("r-"+b.dataset.id);kind()
+      if(n.parentElement==margin||n.parentElement==sheetBody){n.append(say);activeId=n.id;schedule()}else n.append(say)
       f.text.focus()})
     kind()
   }

@@ -602,6 +602,24 @@ func (s *Server) pageNotes(page int64, u *User) (open, closed []*Note, err error
 	return
 }
 
+func noteLinks(title string, id, thread int64, suggestion bool) map[string]string {
+	u := pageURL(title)
+	tid := strconv.FormatInt(thread, 10)
+	edit := u + "?edit"
+	if suggestion {
+		edit += "&note=" + tid
+	}
+	return map[string]string{
+		"comment":     u + "#note-" + strconv.FormatInt(id, 10),
+		"thread":      u + "#note-" + tid,
+		"raw":         u + "?raw",
+		"edit":        edit,
+		"annotations": u + "?format=w3c",
+		"reply":       "/note",
+		"action":      "/note/" + tid,
+	}
+}
+
 // suggestions lists the open suggestions of the whole wiki, for editors and, with ?json, for agents.
 func (s *Server) suggestions(w http.ResponseWriter, r *http.Request) {
 	after, _ := strconv.ParseInt(r.FormValue("after"), 10, 64)
@@ -617,19 +635,24 @@ func (s *Server) suggestions(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Form.Has("json") {
 		type item struct {
-			ID     int64  `json:"id"`
-			Title  string `json:"title"`
-			Author string `json:"author"`
-			Text   string `json:"text"`
-			Quote  string `json:"quote,omitempty"`
-			Edits  []Edit `json:"edits,omitempty"`
+			ID     int64             `json:"id"`
+			Title  string            `json:"title"`
+			Author string            `json:"author"`
+			Text   string            `json:"text"`
+			Quote  string            `json:"quote,omitempty"`
+			Edits  []Edit            `json:"edits,omitempty"`
+			URL    string            `json:"url"`
+			Links  map[string]string `json:"links"`
 		}
 		out := []item{}
 		for _, x := range l {
-			out = append(out, item{x.ID, x.Title, x.Author, x.Text, x.Quote, x.Edits})
+			u := pageURL(x.Title) + "#note-" + strconv.FormatInt(x.ID, 10)
+			out = append(out, item{x.ID, x.Title, x.Author, x.Text, x.Quote, x.Edits, u, noteLinks(x.Title, x.ID, x.ID, true)})
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(out)
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
+		enc.Encode(out)
 		return
 	}
 	s.html(w, r, "suggestions", "Open suggestions", map[string]any{"L": l, "Next": next})
@@ -657,19 +680,21 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 	}
 	const lim = 50
 	type replyRow struct {
-		ID      int64  `json:"id"`
-		Thread  int64  `json:"thread"`
-		Time    int64  `json:"time"`
-		Author  string `json:"author"`
-		Text    string `json:"text"`
-		Title   string `json:"title"`
-		Quote   string `json:"quote,omitempty"`
-		RootTxt string `json:"thread_text,omitempty"`
-		State   string `json:"state"`
-		URL     string `json:"url"`
+		ID         int64             `json:"id"`
+		Thread     int64             `json:"thread"`
+		Time       int64             `json:"time"`
+		Author     string            `json:"author"`
+		Text       string            `json:"text"`
+		Title      string            `json:"title"`
+		Quote      string            `json:"quote,omitempty"`
+		RootTxt    string            `json:"thread_text,omitempty"`
+		State      string            `json:"state"`
+		Suggestion bool              `json:"-"`
+		URL        string            `json:"url"`
+		Links      map[string]string `json:"links"`
 	}
 	replies := []replyRow{}
-	rows, err := s.r.Query(`select r.id, r.parent, r.time, r.author, r.text, p.title, root.quote, root.text, root.state
+	rows, err := s.r.Query(`select r.id, r.parent, r.time, r.author, r.text, p.title, root.quote, root.text, root.state, root.suggestion
 		from notes r join notes root on root.id=r.parent join pages p on p.id=r.page
 		where r.parent<>0 and r.hidden=0 and root.hidden=0 and p.deleted=0 and r.author<>?1
 		  and (root.author=?1 or exists(select 1 from notes m where m.parent=root.id and m.author=?1 and m.hidden=0 and m.id<r.id))
@@ -681,12 +706,13 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 	}
 	for rows.Next() {
 		var x replyRow
-		if err = rows.Scan(&x.ID, &x.Thread, &x.Time, &x.Author, &x.Text, &x.Title, &x.Quote, &x.RootTxt, &x.State); err != nil {
+		if err = rows.Scan(&x.ID, &x.Thread, &x.Time, &x.Author, &x.Text, &x.Title, &x.Quote, &x.RootTxt, &x.State, &x.Suggestion); err != nil {
 			rows.Close()
 			fail(w, err)
 			return
 		}
 		x.URL = pageURL(x.Title) + "#note-" + strconv.FormatInt(x.ID, 10)
+		x.Links = noteLinks(x.Title, x.ID, x.Thread, x.Suggestion)
 		replies = append(replies, x)
 	}
 	rows.Close()
@@ -700,16 +726,17 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type threadRow struct {
-		ID         int64  `json:"id"`
-		Title      string `json:"title"`
-		Author     string `json:"author"`
-		Suggestion bool   `json:"suggestion,omitempty"`
-		Text       string `json:"text"`
-		Quote      string `json:"quote,omitempty"`
-		State      string `json:"state"`
-		Replies    int    `json:"replies"`
-		LastTime   int64  `json:"last_time"`
-		URL        string `json:"url"`
+		ID         int64             `json:"id"`
+		Title      string            `json:"title"`
+		Author     string            `json:"author"`
+		Suggestion bool              `json:"suggestion,omitempty"`
+		Text       string            `json:"text"`
+		Quote      string            `json:"quote,omitempty"`
+		State      string            `json:"state"`
+		Replies    int               `json:"replies"`
+		LastTime   int64             `json:"last_time"`
+		URL        string            `json:"url"`
+		Links      map[string]string `json:"links"`
 	}
 	threads := []threadRow{}
 	trows, err := s.r.Query(`select root.id, p.title, root.author, root.suggestion, root.text, root.quote, root.state,
@@ -731,6 +758,7 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		x.URL = pageURL(x.Title) + "#note-" + strconv.FormatInt(x.ID, 10)
+		x.Links = noteLinks(x.Title, x.ID, x.ID, x.Suggestion)
 		threads = append(threads, x)
 	}
 	trows.Close()
@@ -741,7 +769,9 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 
 	if r.Form.Has("json") {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"user": who, "replies": replies, "threads": threads, "next": next})
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
+		enc.Encode(map[string]any{"user": who, "replies": replies, "threads": threads, "next": next})
 		return
 	}
 	s.html(w, r, "inbox", "Replies for "+who, map[string]any{
