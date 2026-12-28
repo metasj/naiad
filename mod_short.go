@@ -31,7 +31,7 @@ const (
 	shortAge  = time.Hour
 )
 
-var shortLine = regexp.MustCompile(`(?m)^definitions under:[ \t]*(\d+)`)
+var shortLine = regexp.MustCompile(`(?m)^(?:columns|definitions under):[ \t]*(\d+)`)
 
 func init() {
 	register(Module{Name: "short", View: showShort,
@@ -70,7 +70,7 @@ var keptShorts sync.Map // the wiki and the subwiki, to *keptShort
 
 // shortLimit reads from the charter how short a definition is; 0 leaves every entry on its own.
 func (s *Server) shortLimit(sub string) (rev, limit int64) {
-	p, err := s.load("subwiki:" + sub)
+	p, err := s.load(sub)
 	if err != nil || p.Deleted {
 		return
 	}

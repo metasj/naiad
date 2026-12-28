@@ -1,1 +1,1 @@
-{{template "head" .}}<h1>{{.Title}}</h1><ul>{{range .L}}<li><a href="{{url .}}">{{.}}</a></li>{{else}}<li>None.</li>{{end}}</ul>{{if .Next}}<a href="?after={{.Next}}">More</a>{{end}}{{template "foot" .}}
+{{template "head" .}}<h1>{{.Title}}</h1><ul>{{range .L}}<li><a href="{{url .}}">{{bare $.Inside .}}</a></li>{{else}}<li>None.</li>{{end}}</ul>{{if .Next}}<a href="?after={{.Next}}">More</a>{{end}}{{template "foot" .}}

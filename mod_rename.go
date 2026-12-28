@@ -28,7 +28,7 @@ var (
 )
 
 // fixedTitle tells whether other pages use a title in more ways than in links.
-func fixedTitle(t string) bool { return imageRe.MatchString(t) || strings.HasPrefix(fold(t), "tag:") }
+func fixedTitle(t string) bool { return imageRe.MatchString(t) || strings.HasPrefix(fold(t), "t/") }
 
 // rename gives a page a new title. The page keeps its history, and a page at the old title leads to it.
 func (s *Store) rename(from, to, author string) (string, error) {

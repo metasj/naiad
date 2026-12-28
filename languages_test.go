@@ -11,7 +11,7 @@ func TestLanguages(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", true)
 	for _, w := range []string{"Britannica", "Encyclopédie", "Brockhaus"} {
-		do("PUT", "/w/subwiki:"+w, ann, "A work.\n")
+		imported(t, s, w, "---\nkind: open\n---\nA work.\n")
 	}
 	put := func(title, text string) {
 		t.Helper()

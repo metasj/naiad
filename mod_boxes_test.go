@@ -15,8 +15,8 @@ func TestBoxes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	save("nav:Tools", "# Tools\n\n:::navbox\ntitle: Farm tools\nField: [[Plough]] · [[Harrow]]\nMore: ![[nav:Tools]]\n:::\n\nNot shown elsewhere.\n")
-	src := "# Plough\n\n:::infobox\ntitle: The plough\nimage: ![[no.jpg]]\ncaption: A *swing* plough\n## Use\nInvented by: [[Adam|A. <b>]][^a]\nEmpty:\nhttps://example.org/x\n:::\nText after.\n\n![[nav:Tools]]\n\n![[nav:None]]\n\n[^a]: Ploughs, 1808.\n"
+	save("Tools box", "# Tools\n\n:::navbox\ntitle: Farm tools\nField: [[Plough]] · [[Harrow]]\nMore: ![[Tools box]]\n:::\n\nNot shown elsewhere.\n")
+	src := "# Plough\n\n:::infobox\ntitle: The plough\nimage: ![[no.jpg]]\ncaption: A *swing* plough\n## Use\nInvented by: [[Adam|A. <b>]][^a]\nEmpty:\nhttps://example.org/x\n:::\nText after.\n\n![[Tools box]]\n\n![[None]]\n\n[^a]: Ploughs, 1808.\n"
 	h, err := s.render(src)
 	if err != nil {
 		t.Fatal(err)
@@ -24,7 +24,7 @@ func TestBoxes(t *testing.T) {
 	got := string(markSelf([]byte(h), "Plough"))
 	for _, w := range []string{`<div class="infobox"><table>`, `<th colspan="2" class="title">The plough</th>`, `<td colspan="2" class="image"><a href="/w/no.jpg"`, `<em>swing</em>`,
 		`<th colspan="2" class="section">Use</th>`, `<th scope="row">Invented by</th><td><a href="/w/Adam" class="new">A. &lt;b&gt;</a><sup`, "</table></div>\n<p>Text after.</p>",
-		`Farm tools`, `<th scope="row">Field</th>`, `About this box`, `<a href="/w/nav:None" class="new">nav:None</a>`, `Ploughs, 1808.`} {
+		`Farm tools`, `<th scope="row">Field</th>`, `About this box`, `<a href="/w/None" class="new">None</a>`, `Ploughs, 1808.`} {
 		if !strings.Contains(got, w) {
 			t.Errorf("missing %s in\n%s", w, got)
 		}

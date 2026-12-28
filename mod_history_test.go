@@ -50,7 +50,7 @@ func TestDatedHistory(t *testing.T) {
 	if _, n, _ := in(first + "\n" + second); n != 2 {
 		t.Fatal("the same file twice must add nothing")
 	}
-	if h, _, _ := s.search("walrus", 5); len(h) != 0 {
+	if h, _, _ := s.search("walrus", 5, ""); len(h) != 0 {
 		t.Fatal("older text is in the search index")
 	}
 	at := func(when string) string {
@@ -240,7 +240,7 @@ func TestCorrections(t *testing.T) {
 	}
 	shows("at=1771", "war, by hand")
 	shows("", "both, mended")
-	if h, _, _ := s.search("hand", 5); len(h) != 0 {
+	if h, _, _ := s.search("hand", 5, ""); len(h) != 0 {
 		t.Error("an older text is in the search index")
 	}
 	p, _ := s.load("War")

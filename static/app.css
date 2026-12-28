@@ -14,3 +14,5 @@ textarea{width:100%;box-sizing:border-box;height:62vh;border:1px solid var(--lin
 /* Each paragraph, heading and cell starts on the side its first letters do. */
 p,h1,h2,h3,h4,h5,h6,li,td,th{unicode-bidi:plaintext}
 article>*{content-visibility:auto;contain-intrinsic-size:auto 6em}
+/* A link out of the subwiki that the page is in. */
+a.out::after{content:"↗";font-size:.7em;vertical-align:super;color:var(--dim)}nav a.in::before{content:"› ";color:var(--dim)}

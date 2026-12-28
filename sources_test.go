@@ -13,7 +13,7 @@ const sourced = "---\ntags: [x]\n---\n# Wheat\n*Transcribed from the Encyclopæd
 func TestSources(t *testing.T) {
 	s, do := setup(t)
 	ann, bob := account(t, s, "ann", true), account(t, s, "bob", false)
-	do("PUT", "/w/subwiki:Britannica", ann, "Texts.\n")
+	do("PUT", "/w/Britannica", ann, "---\nkind: open\n---\nTexts.\n")
 	do("PUT", "/w/Britannica/Wheat", bob, sourced)
 	do("PUT", "/w/Oats", bob, "# Oats\n\nSee [[Wheat]], a grain.\n")
 
@@ -21,11 +21,11 @@ func TestSources(t *testing.T) {
 	if strings.Contains(before, `class="srcline"`) || !strings.Contains(before, "Published 1788-1797") {
 		t.Error("a work without a page about it does not look as before")
 	}
-	page := "---\nof: Encyclopædia Britannica, third edition\nin: Britannica\nshort: 3rd Ed.\nsays:\n  - Transcribed by Jim Clifford\n  - \"Page images: Library of Scotland\"\n---\n# Britannica, 3rd Ed.\n"
-	if w, _ := do("PUT", "/w/source:Britannica_3rd_Ed", bob, page); w.StatusCode != 403 {
+	page := "---\nlabel: 3rd Ed.\nhide:\n  - Transcribed by Jim Clifford\n  - \"Page images: Library of Scotland\"\n---\n# Britannica, 3rd Ed.\n"
+	if w, _ := do("PUT", "/w/Britannica/Encyclop%C3%A6dia_Britannica,_third_edition", bob, page); w.StatusCode != 403 {
 		t.Error("an editor wrote a page about an import:", w.StatusCode)
 	}
-	if w, b := do("PUT", "/w/source:Britannica_3rd_Ed", ann, page); w.StatusCode != 204 {
+	if w, b := do("PUT", "/w/Britannica/Encyclop%C3%A6dia_Britannica,_third_edition", ann, page); w.StatusCode != 204 {
 		t.Fatal(w.StatusCode, b)
 	}
 	_, now := do("GET", "/w/Britannica/Wheat", "", "")
@@ -34,7 +34,7 @@ func TestSources(t *testing.T) {
 		t.Error("the words that are not shown are not there for comments to count")
 	}
 	now = regexp.MustCompile(`<p hidden>.*?</p>`).ReplaceAllString(now, "")
-	for _, x := range []string{`3rd Ed.</a> (1797), in <a href="/w/Farming"`, `vol. 18, pp. <a href="https://x.org/2">2</a>-<a href="https://x.org/3">3</a>.`, `<a href="/w/source:Britannica_3rd_Ed"><i>source</i></a>`, "Article by", "Page 3 is torn."} {
+	for _, x := range []string{`3rd Ed.</a> (1797), in <a href="/w/Britannica/Farming"`, `vol. 18, pp. <a href="https://x.org/2">2</a>-<a href="https://x.org/3">3</a>.`, `<a href="/w/Britannica/Encyclop%C3%A6dia_Britannica%2C_third_edition"><i>source</i></a>`, "Article by", "Page 3 is torn."} {
 		if !strings.Contains(now, x) {
 			t.Errorf("missing: %s", x)
 		}

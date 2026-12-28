@@ -14,7 +14,7 @@ import (
 func TestRedirectsToTopics(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", true)
-	for title, text := range map[string]string{"subwiki:Old": "Old texts.", "subwiki:New": "New texts.", "Old/Bluebell": "# Bluebell\n\nOld flower.", "New/Bluebell": "# Bluebell\n\nNew flower.\n\n## Uses\n\nGlue.",
+	for title, text := range map[string]string{"Old": "---\nkind: open\n---\nOld texts.", "New": "---\nkind: open\n---\nNew texts.", "Old/Bluebell": "# Bluebell\n\nOld flower.", "New/Bluebell": "# Bluebell\n\nNew flower.\n\n## Uses\n\nGlue.",
 		"Old/Bell": "See [[Blue bell]].", "New/Bell": "See [[Blue bell]] and [[Bluebell glue]].", "Bell": "See [[Blue bell]].", "New/Rope": "# Rope\n\n## Knots"} {
 		if w, b := do("PUT", "/w/"+strings.ReplaceAll(title, " ", "_"), ann, text); w.StatusCode != 204 {
 			t.Fatal(title, b)
@@ -39,7 +39,7 @@ func TestRedirectsToTopics(t *testing.T) {
 			t.Error(from, w.Header.Get("Location"))
 		}
 	}
-	if _, b := do("GET", "/w/bluebell?redirect", "", ""); !strings.Contains(b, "Old flower") || !strings.Contains(b, "New flower") {
+	if _, b := do("GET", "/bluebell", "", ""); !strings.Contains(b, "Old flower") || !strings.Contains(b, "New flower") {
 		t.Error("no topic page", b)
 	}
 }

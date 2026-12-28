@@ -13,7 +13,7 @@ import (
 func TestFrontPageHasNoSubject(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", true)
-	do("PUT", "/w/subwiki:Britannica", ann, "Texts.\n")
+	do("PUT", "/w/Britannica", ann, "---\nkind: open\n---\nTexts.\n")
 	do("PUT", "/w/Britannica/Index", ann, "# Index\n\nA finger.\n")
 	do("PUT", "/w/index", ann, "# Welcome\n")
 	do("PUT", "/w/Britannica/Rye", ann, "# Rye\n")
@@ -21,7 +21,7 @@ func TestFrontPageHasNoSubject(t *testing.T) {
 	if _, b := do("GET", "/w/index", "", ""); strings.Contains(b, "also in") {
 		t.Error("the front page names an article called Index")
 	}
-	if _, b := do("GET", "/w/Rye", "", ""); !strings.Contains(b, "also in") {
+	if _, b := do("GET", "/w/Rye", "", "", "Cookie", "elsewhere=1"); !strings.Contains(b, "also in") || !strings.Contains(b, `<a href="/Rye">overview`) {
 		t.Error("another page does not name the article of its title")
 	}
 }
@@ -44,11 +44,11 @@ func TestSubwikis(t *testing.T) {
 		t.Fatal(err)
 	}
 	was, _ := s.load("Wheat")
-	if w, _ := do("PUT", "/w/subwiki:Britannica", bob, "Mine.\n"); w.StatusCode != 403 {
+	if w, _ := do("PUT", "/w/Britannica", bob, "---\nkind: open\n---\nMine.\n"); w.StatusCode != 403 {
 		t.Error("an editor wrote a charter: ", w.StatusCode)
 	}
-	do("PUT", "/w/subwiki:Britannica", ann, "---\nkind: source\n---\nTexts as published.\n")
-	do("PUT", "/w/subwiki:Before_1800", ann, "What was known before 1800.\n")
+	do("PUT", "/w/Britannica", ann, "---\nkind: published\n---\nTexts as published.\n")
+	do("PUT", "/w/Before_1800", ann, "---\nkind: open\n---\nWhat was known before 1800.\n")
 
 	file := filepath.Join(t.TempDir(), "x.jsonl")
 	line := func(id, title, sub string) string {
@@ -70,10 +70,10 @@ func TestSubwikis(t *testing.T) {
 		t.Error("the page lost its number, and with it its comments")
 	}
 	for path, want := range map[string][]string{
-		"/w/Wheat":                            {"Both wheats", "New wheat", "1771, 1784", "2 subwikis"},
+		"/Wheat":                              {"Both wheats", "New wheat", "1771, 1784", "2 articles"},
 		"/w/Britannica/Wheat":                 {"New wheat", `also in <a href="/w/Before_1800/Wheat">Before 1800</a>`, "What links here", `href="/list/links/Britannica/Wheat"`},
-		"/w/Britannica/Wheat?rev=raaaaaaaaaa": {`<a href="/w/Britannica/Barley">Barley</a>`, `<a href="/w/Rye">Rye</a>`},
-		"/w/Before_1800/Wheat":                {`<a href="/w/Barley">Barley</a>`},
+		"/w/Britannica/Wheat?rev=raaaaaaaaaa": {`<a href="/w/Britannica/Barley">Barley</a>`, `<a href="/w/Rye" class="out">Rye</a>`},
+		"/w/Before_1800/Wheat":                {`<a href="/w/Barley" class="out">Barley</a>`},
 		"/w/Britannica/Barley":                {`<a href="/w/Britannica/Wheat">wheat</a>`},
 		"/w/Rye":                              {`<a href="/w/Wheat">Wheat</a>`},
 		"/w/Barley":                           {"Bob was here", `also in <a href="/w/Britannica/Barley">Britannica</a>`},
@@ -82,7 +82,7 @@ func TestSubwikis(t *testing.T) {
 		"/suggest?q=oat":                      {`["Oats"]`},
 		"/w/Before_1800/Wheat?history":        {`<a href="/v/raaaaaaaaaa">`},
 	} {
-		if w, b := do("GET", path, "", ""); w.StatusCode != 200 {
+		if w, b := do("GET", path, "", "", "Cookie", "elsewhere=1"); w.StatusCode != 200 {
 			t.Error(path, w.StatusCode, w.Header.Get("Location"))
 		} else {
 			for _, x := range want {
@@ -92,7 +92,7 @@ func TestSubwikis(t *testing.T) {
 			}
 		}
 	}
-	for path, want := range map[string]string{"/w/Oats": "/w/Britannica/Oats", "/w/Wheat?rev=raaaaaaaaaa": "/v/raaaaaaaaaa", "/v/raaaaaaaaaa": "/w/Britannica/Wheat?rev=raaaaaaaaaa", "/search?q=wheat": "/w/wheat"} {
+	for path, want := range map[string]string{"/w/Oats": "/w/Britannica/Oats", "/w/Wheat": "/Wheat", "/w/Wheat?rev=raaaaaaaaaa": "/v/raaaaaaaaaa", "/v/raaaaaaaaaa": "/w/Britannica/Wheat?rev=raaaaaaaaaa", "/search?q=wheat": "/w/wheat"} {
 		if w, _ := do("GET", path, "", ""); w.Header.Get("Location") != want {
 			t.Error(path, w.StatusCode, w.Header.Get("Location"))
 		}
@@ -113,7 +113,7 @@ func TestSubwikis(t *testing.T) {
 	if l, _ := s.versions(p); len(l) != 3 || l[0].Asof != "1784-09-18T00:00:01" || l[0].Source != "EB2" || l[0].Author != "bob" || !l[0].Current {
 		t.Errorf("%+v", l)
 	}
-	do("PUT", "/w/subwiki:Britannica", ann, "---\nkind: source\ncurators: [ann, Cy]\n---\nTexts as published.\n", "If-Match", strings.Trim(etag(do, "subwiki:Britannica"), `"`))
+	do("PUT", "/w/Britannica", ann, "---\nkind: published\ncurators: [ann, Cy]\n---\nTexts as published.\n", "If-Match", strings.Trim(etag(do, "Britannica"), `"`))
 	for path, codes := range map[string][2]int{"/w/Britannica/Wheat?edit": {200, 403}, "/correct/raaaaaaaaaa": {200, 403}} {
 		for i, who := range []string{ann, bob} {
 			if w, b := do("GET", path, who, ""); w.StatusCode != codes[i] {
@@ -137,19 +137,31 @@ func etag(do func(method, path, token, body string, h ...string) (*http.Response
 func TestCharterChanges(t *testing.T) {
 	s, _ := setup(t)
 	account(t, s, "adm", true)
-	s.save("subwiki:Atlas", "---\nkind: source\n---\nOld maps.", "adm", "", 0)
+	s.save("Atlas", "---\nkind: published\n---\nOld maps.", "adm", "", 0)
 	for _, x := range []struct {
 		text, rules string
 		source      bool
-	}{{"", "Old maps.", true}, {"New rules.", "New rules.", false}} {
+	}{{"", "Old maps.", true}, {"---\nkind: open\n---\nNew rules.", "New rules.", false}} {
 		if x.text != "" {
-			p, _ := s.load("subwiki:Atlas")
-			s.save("subwiki:Atlas", x.text, "adm", "", p.Rev)
+			p, _ := s.load("Atlas")
+			s.save("Atlas", x.text, "adm", "", p.Rev)
 		}
 		for range 2 { // the second time from what was kept
 			if l, err := s.subwikis(); err != nil || len(l) != 1 || l[0].Rules != x.rules || l[0].Source != x.source {
 				t.Error(l, err)
 			}
 		}
+	}
+}
+
+// imported writes a page as the command import does, which old wikis with other rules came from.
+func imported(t *testing.T, s *Server, title, text string) {
+	t.Helper()
+	b := s.bulk()
+	if err := b.add(title, text); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.done(); err != nil {
+		t.Fatal(err)
 	}
 }

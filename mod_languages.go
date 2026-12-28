@@ -16,6 +16,12 @@ import (
 // is enough: the English page lists all pages that name it, and so do the pages in third languages.
 
 func init() {
+	alsoCalled = func(s *Store, names []string) ([]string, error) {
+		in, args := listed(names)
+		rows, err := s.r.Query(`select p.title from names n join named x on x.name=n.id join pages p on p.id=x.page where n.name in (`+in+`) and p.deleted=0 order by p.id limit 50`, args...)
+		return oneColumn(rows, err)
+	}
+	languageNamed = func(code string) string { return languageNames[code] }
 	register(Module{Name: "languages", Schema: languageSchema, Start: (*Store).startLanguages, Index: indexLanguage, Data: languageData})
 }
 

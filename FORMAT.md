@@ -1,6 +1,6 @@
 # What every Naiad keeps to
 
-Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as categories, infoboxes, drafts, comments, rich media, spreadsheets and more. These rules let any of them open what another wrote. Any module that introduces a new page prefix, embed option or block kind enters it here first.
+Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as categories, infoboxes, drafts, comments, rich media, spreadsheets and more. These rules let any of them open what another wrote. Any module that introduces a new first part of an address, embed option or block kind enters it here first.
 
 **Pages** are Markdown. Lines between `---` at the top hold tags and other details. Links are `[[Page|words]]`, references `[^name]`, and embeds `![[target|...]]` (or `![words](name.jpg)` for plain Markdown images) with an italic caption on the line below.
 
@@ -18,18 +18,19 @@ Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as ca
 - `#t=95` or `#t=95,120` — seconds (start, or start and end), as in `[[talk.webm#t=95|at 1:35]]` or `![[talk.webm#t=95|440]]`.
 - `#xywh=pixel:x,y,w,h` (or `#xywh=percent:x,y,w,h`) — points at a place on an image without cropping what is displayed (`crop=` changes what is shown; `#xywh=` points at a region), using the same oriented pixel coordinates.
 
-**Page prefixes and subwikis.** Modules use prefixes to keep special pages from colliding with articles or each other:
+**Titles have no prefixes.** The first part of an address says what kind of page it is, and a title begins with its subject:
 
-- `tag:NAME` (**in use**) — description and parent tags for a category.
-- `source:NAME` (**in use**) — page describing an imported source or edition (distinct from the frontmatter `source` key on an individual article).
-- `nav:NAME` (**in use**) — navigation box embedded with `![[nav:NAME]]`.
-- `sheet:NAME` (**planned**) — tabular data page (CSV with optional column types and formulas), embedded with `![[sheet:NAME]]`.
-- `captions:FILE/LANG` (**planned**) — WebVTT timed text for media `FILE` in BCP-47 language `LANG` (for example `captions:talk.webm/fr`).
-- `data:QID` (**planned**) — structured entity page (for example `data:Q42`).
-- **Subwikis** (`SUBWIKI/Title`, **in use**): a subwiki's name must not start with any reserved prefix above. Subwiki-scoped prefix pages (`SUBWIKI/tag:NAME`, `SUBWIKI/nav:NAME`, **planned**; `tags` currently recognises `tag:` only at the start of a title) put the subwiki prefix first, whereas slashes *after* a prefix (such as `captions:talk.webm/fr`) belong to that prefix's own key.
-- **Fixed titles** (cannot be renamed, kept in one shared list in code): image files (`*.jpg`, `*.png`, `*.gif`, `*.webp`) and `tag:` (**in use**), plus `source:`, `captions:`, and `data:` (**planned** for `rename` to enforce via `hasFixedPrefix`).
+- `/w/Title` (**in use**) — an article, in a link `[[Title]]`.
+- `/w/SUBWIKI` and `/w/SUBWIKI/Title` (**in use**) — a subwiki's landing page and its articles. The landing page has `kind: open`, `published` or `view` at its top. Inside a subwiki its own articles are meant: `[[Title]]`; another one is named: `[[SUBWIKI/Title]]`. A subwiki's name has more than one character, only letters a to z, digits, spaces and hyphens; `title:` gives its full name and `language:` the default language of its pages.
+- `/t/NAME` (**in use**) — a tag, shared by all subwikis: its description, its parent tags and its pages. In a link `[[t/NAME]]`.
+- `/d/COLLECTION/ITEM` (**in use**) — an item of a collection, such as `/d/wikidata/Q42`; in a link `[[d/wikidata/Q42]]`. A single table can be `/d/prices` (typed columns and formulas **planned**).
+- `/Title` (**in use**) — that title in all subwikis.
+- A navigation box stands on any page and is shown elsewhere with `![[Title]]` (**in use**). The page of a work has `label:` and `hide:` at its top (**in use**, see the module sources).
+- Captions are files beside the film: `talk.webm.fr.vtt` (**planned**).
+- **Read, but no longer written:** `tag:NAME` is `t/NAME`, `subwiki:NAME` is `NAME`.
+- **Fixed titles** (cannot be renamed): image files (`*.jpg`, `*.png`, `*.gif`, `*.webp`), tags and landing pages.
 
-**Frontmatter and blocks.** Common frontmatter keys include `tags`, `source`, `license`, `author` (**in use**), and `qid`, `derived_from` (**planned**). Fenced blocks start with `:::kind` and end with `:::`: `:::infobox` and `:::navbox` (**in use**), and `:::gallery`, `:::table`, `:::template` (**planned**).
+**Frontmatter and blocks.** Common frontmatter keys include `tags`, `source`, `license`, `author`, `kind`, `title`, `language`, `label`, `hide` (**in use**), and `qid`, `derived_from` (**planned**). Fenced blocks start with `:::kind` and end with `:::`: `:::infobox` and `:::navbox` (**in use**), and `:::gallery`, `:::table`, `:::template` (**planned**).
 
 **Annotations** (**in use** in `notes` for prose; media fragments **planned**). Highlights and discussion threads interchange in the W3C Web Annotation JSON-LD format:
 

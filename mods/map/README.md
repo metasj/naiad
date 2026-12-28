@@ -16,7 +16,7 @@ A treatise is an article of any length with parts that are pages of their own. T
 
 **Pictures.** A work with several editions has one of all editions side by side, and one for each edition. An article opens with the text of the edition shown.
 
-An overlay (`draws on:` in its charter, see the module subwikis) has a picture of all works it draws on, one of its own combined pages, and one for each edition that is old enough. They lead to the articles in their own subwikis.
+A view (`kind: view`, see the module subwikis) has a picture of all works it draws on, and one for each edition that is old enough. They lead to the articles in their own subwikis.
 
 **Following a subject.** A line in the charter names articles that readers can follow from edition to edition:
 

@@ -77,14 +77,49 @@ func open(path string, cacheMB int) (*Store, error) {
 		if _, err = w.Exec(m.Schema); err != nil {
 			return nil, err
 		}
+	}
+	if err = (&Store{w, w}).move(true); err != nil {
+		return nil, err
+	}
+	for _, m := range modules {
 		if m.Start != nil {
 			if err = m.Start(&Store{w, w}); err != nil {
 				return nil, err
 			}
 		}
 	}
+	if err = (&Store{w, w}).move(false); err != nil {
+		return nil, err
+	}
 	r, err := openReaders(path, cacheMB*3/4, readers)
 	return &Store{r, w}, err
+}
+
+// move brings the names in an older wiki file up to date: first the titles, which modules read when they
+// start, and then what modules themselves have to move.
+func (s *Store) move(titles bool) error {
+	tx, err := s.w.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if titles {
+		if err = oldCharters(tx); err == nil { // it still needs the old names
+			err = moveNames(tx)
+		}
+		if err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	for _, m := range modules {
+		if m.Move != nil {
+			if err = m.Move(tx); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 func dsn(path, extra string, cache int) string {
@@ -102,7 +137,7 @@ func openReaders(path string, cacheMB, n int) (*sql.DB, error) {
 
 func fold(t string) string { return strings.ToLower(cleanTitle(t)) }
 func cleanTitle(t string) string {
-	return strings.Join(strings.Fields(strings.ReplaceAll(t, "_", " ")), " ")
+	return newPrefix(strings.Join(strings.Fields(strings.ReplaceAll(t, "_", " ")), " "))
 }
 func validTitle(t string) bool {
 	return t != "" && len(t) <= 250 && !strings.ContainsAny(t, "[]|#<>") && strings.IndexFunc(t, unicode.IsControl) < 0
@@ -470,14 +505,15 @@ const rankCap = 20000 // at most this many matches are ranked, so common words s
 type Hit struct{ Title, Text string }
 
 // search ranks pages with the words in the title first, then pages with them in the text.
-func (s *Store) search(q string, limit int) (hits []Hit, n int, err error) {
+func (s *Store) search(q string, limit int, inside string) (hits []Hit, n int, err error) {
 	m := ftsQuery(q)
 	if m == "" {
 		return
 	}
 	ids, seen := []int64{}, map[int64]bool{}
 	run := func(match string, count bool) error {
-		rows, err := s.r.Query(`select rowid, count(*) over () from (select rowid, bm25(search,8,1) b from search where search match ? limit ?) order by b limit ?`, match, rankCap, limit)
+		rows, err := s.r.Query(`select rowid, count(*) over () from (select rowid, bm25(search,8,1) b from search where search match ?1 and (?4='' or exists(select 1 from pages p where p.id=search.rowid and p.title>?4 and p.title<?5)) limit ?2) order by b limit ?3`,
+			match, rankCap, limit, inside, strings.TrimSuffix(inside, "/")+"0")
 		if err != nil {
 			return err
 		}
@@ -496,7 +532,7 @@ func (s *Store) search(q string, limit int) (hits []Hit, n int, err error) {
 		}
 		return rows.Err()
 	}
-	if p, e := s.find(q); e == nil && !p.Deleted {
+	if p, e := s.find(inside + q); e == nil && !p.Deleted {
 		seen[p.ID] = true
 		ids = append(ids, p.ID)
 	}
@@ -515,11 +551,27 @@ func (s *Store) search(q string, limit int) (hits []Hit, n int, err error) {
 }
 
 // suggest lists titles that begin with q, from the index of names.
-func (s *Store) suggest(q string) ([]string, error) {
+// Inside a subwiki its own come first, by their bare names; those of others have their full titles.
+func (s *Store) suggest(q, inside string) ([]string, error) {
 	f := fold(q)
 	out := []string{}
 	if f == "" {
 		return out, nil
+	}
+	if inside != "" {
+		rows, err := s.r.Query(`select p.title from names n join pages p on p.name=n.id where n.name>=? and n.name<? and p.deleted=0 order by n.name limit 12`, fold(inside)+f, fold(inside)+f+"\U0010FFFF")
+		if err != nil {
+			return nil, err
+		}
+		if out, err = titlesOf(rows); err != nil {
+			return nil, err
+		}
+		for i := range out {
+			out[i] = strings.TrimPrefix(out[i], inside)
+		}
+		l, err := suggestOthers(s, f, inside)
+		out = append(out, l...)
+		return out[:min(len(out), 12)], err
 	}
 	rows, err := s.r.Query(`select p.title from names n join pages p on p.name=n.id where n.name>=? and n.name<? and p.deleted=0 order by n.name limit 12`, f, f+"\U0010FFFF")
 	if err != nil {
@@ -539,4 +591,17 @@ func (s *Store) suggest(q string) ([]string, error) {
 		}
 	}
 	return out[:min(len(out), 12)], errors.Join(err, rows.Err())
+}
+
+func titlesOf(rows *sql.Rows) ([]string, error) {
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }

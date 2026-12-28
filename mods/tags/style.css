@@ -1,1 +1,2 @@
 .cols{columns:16em;padding-left:1.2em}.tree ul{list-style:none;padding-left:1.1em;margin:.2em 0}.tree>ul{padding:0}
+.choice{font:14px/1.5 system-ui,sans-serif;margin:.4em 0 1em}.choice div{display:flex;flex-wrap:wrap;gap:4px 8px;margin:5px 0;align-items:baseline}.choice div>span{min-width:5.5em}.choice a{border:1px solid var(--line);border-radius:12px;padding:0 9px}.choice small{color:var(--dim)}.choice .on{background:var(--link);border-color:var(--link);color:var(--bg)}.choice .on small{color:inherit}.choice .on::after{content:" ×"}

@@ -12,8 +12,8 @@ import (
 func TestShort(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", true)
-	charter := "---\nkind: source\n---\nTexts as published.\n"
-	do("PUT", "/w/subwiki:Britannica", ann, charter)
+	charter := "---\nkind: published\n---\nTexts as published.\n"
+	do("PUT", "/w/Britannica", ann, charter)
 	const work = "Encyclopædia Britannica, third edition"
 	line := func(title, to, page, text string) string {
 		b, _ := json.Marshal(map[string]string{"title": "Britannica/" + title, "to": to, "source": work,
@@ -49,7 +49,7 @@ func TestShort(t *testing.T) {
 			t.Fatal(u, w.StatusCode, b)
 		}
 	}
-	change("/w/subwiki:Britannica", strings.Replace(charter, "source\n", "source\ndefinitions under: 200 words\n", 1))
+	change("/w/Britannica", strings.Replace(charter, "published\n", "published\ndefinitions under: 200 words\n", 1))
 	made()
 	_, b := do("GET", "/w/Britannica/Steris", "", "")
 	for _, want := range []string{`class="defs"`, "vol. 17, pp. 2–3", `id="hit"`, ">STERIS</a>, a plant", ">STERN</a>-Mast", ">STOF</a>", "Zinc to Zinc"} {
@@ -66,7 +66,7 @@ func TestShort(t *testing.T) {
 		}
 	}
 	// With a page about the import, the shared line stands above, with all printed pages of this page.
-	do("PUT", "/w/source:Britannica 3rd Ed", ann, "---\nof: "+work+"\nin: Britannica\nshort: 3rd Ed.\n---\nWho made it.\n")
+	do("PUT", "/w/Britannica/"+work, ann, "---\nlabel: 3rd Ed.\n---\n# "+work+"\n\nWho made it.\n")
 	_, b = do("GET", "/w/Britannica/Steris", "", "")
 	for _, want := range []string{`class="srcline"`, "<i>source</i>", `vol. 17, pp. <a href="https://example.org/2">2</a>-<a href="https://example.org/3">3</a>.`} {
 		if !strings.Contains(b, want) {
@@ -111,7 +111,7 @@ func TestShortLinks(t *testing.T) {
 func TestShortLanguageNames(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", true)
-	do("PUT", "/w/subwiki:Brockhaus", ann, "---\nkind: source\ndefinitions under: 200 words\n---\nTexts as published.\n")
+	do("PUT", "/w/Brockhaus", ann, "---\nkind: published\ndefinitions under: 200 words\n---\nTexts as published.\n")
 	const work = "Brockhaus, 14. Auflage"
 	var in []string
 	for i, x := range []string{"Aal", "Abart", "Abend", "Achse"} {

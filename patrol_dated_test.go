@@ -62,10 +62,10 @@ func TestCleanDated(t *testing.T) {
 	if p, _ := s.load("C"); p.Rev != was.Rev {
 		t.Error("C has a new version")
 	}
-	if h, _, _ := s.search("rubbish", 9); len(h) != 1 { // B
+	if h, _, _ := s.search("rubbish", 9, ""); len(h) != 1 { // B
 		t.Error("found", h)
 	}
-	if h, _, _ := s.search("third", 9); len(h) != 3 {
+	if h, _, _ := s.search("third", 9, ""); len(h) != 3 {
 		t.Error("the texts that are back are not found", h)
 	}
 	if strings.Join(c.Left, " ") != "B" || c.Undone != 4 || c.Restored != 3 {

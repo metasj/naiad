@@ -13,8 +13,8 @@ import (
 func TestLanguagesThroughRedirects(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", true)
-	for title, text := range map[string]string{"subwiki:Britannica": "A work.\n", "subwiki:Encyclopédie": "A work.\n", "subwiki:Brockhaus": "A work.\n"} {
-		do("PUT", "/w/"+title, ann, text)
+	for title, text := range map[string]string{"Britannica": "---\nkind: open\n---\nA work.\n", "Encyclopédie": "---\nkind: open\n---\nA work.\n", "Brockhaus": "---\nkind: open\n---\nA work.\n"} {
+		imported(t, s, title, text)
 	}
 	for title, text := range map[string]string{"Britannica/Cask": "# Cask\n\nA vessel.\n", "Encyclopédie/fr/Tonneau": "# Tonneau\n\nEnglish: [[Barrel]]\n",
 		"Encyclopédie/fr/Douve": "# Douve\n\nEnglish: [[Cask staves]]\n", "Brockhaus/de/Fass": "# Fass\n\nEnglish: [[Cask]]\n"} {

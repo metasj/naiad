@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -47,9 +48,7 @@ func init() {
 //	:::
 //
 // All infoboxes share one layout, and so do all navigation boxes. A navigation
-// box stands on a page of its own, nav:NAME, and ![[nav:NAME]] shows it elsewhere.
-
-const navPrefix = "nav:"
+// box stands on an ordinary page, such as Crops of Europe, and ![[Crops of Europe]] shows it elsewhere.
 
 var (
 	boxOpen = regexp.MustCompile(`^ {0,3}:::[ \t]*(infobox|navbox)[ \t]*\r?\n?$`)
@@ -151,13 +150,13 @@ func boxOf(src string) string {
 	return strings.Join(out, "")
 }
 
-// navOf gives the name in ![[nav:NAME]] when it stands alone in a paragraph.
+// navOf gives the title in ![[TITLE]] when it stands alone in a paragraph.
 func navOf(p *ast.Paragraph) (string, bool) {
 	if p.ChildCount() != 1 {
 		return "", false
 	}
 	l, ok := p.FirstChild().(*wikilink.Node)
-	if !ok || !l.Embed || !strings.HasPrefix(fold(string(l.Target)), navPrefix) {
+	if !ok || !l.Embed || len(l.Fragment) > 0 || len(l.Target) == 0 || imageRe.Match(l.Target) {
 		return "", false
 	}
 	return cleanTitle(string(l.Target)), true
@@ -230,16 +229,45 @@ func (b boxRenderer) row(w util.BufWriter, src []byte, node ast.Node, enter bool
 
 const boxImage = "260" // pixels
 
-// navigation shows the box that stands on the page nav:NAME.
-func (s *Server) navigation(w util.BufWriter, title string) error {
-	href := string(util.EscapeHTML([]byte(pageURL(title))))
-	p, err := s.find(title)
-	if err == nil && !p.Deleted {
-		var hidden bool
-		if p.Text, hidden, err = s.text(p.Rev); err != nil {
-			return err
+// boxPage finds the page that a title in a text leads to, also when that page was renamed.
+func (s *Server) boxPage(title string) (*Page, error) {
+	for hops := 0; ; hops++ {
+		if _, to, err := leadOn(s, []string{fold(title)}); err != nil {
+			return nil, err
+		} else if t, _, _ := strings.Cut(to[fold(title)], "#"); t != "" {
+			title = t
 		}
-		if src := boxOf(p.Text); src != "" && !hidden {
+		p, err := s.find(title)
+		if err != nil || p.Deleted {
+			return p, err
+		}
+		var hidden bool
+		if p.Text, hidden, err = s.text(p.Rev); err != nil || hidden {
+			p.Text = ""
+			return p, err
+		}
+		if t, _ := redirectOf(p.Text); t != "" && hops < 3 {
+			title = t
+			continue
+		}
+		return p, nil
+	}
+}
+
+// navigation shows the box that stands on another page, or a link to that page if it has none.
+func (s *Server) navigation(w util.BufWriter, title string) error {
+	p, err := s.boxPage(title)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	there := err == nil && !p.Deleted
+	to := title
+	if there {
+		to = p.Title
+	}
+	href := string(util.EscapeHTML([]byte(pageURL(to))))
+	if there {
+		if src := boxOf(p.Text); src != "" {
 			h, err := s.renderInside(src)
 			if err != nil {
 				return err
@@ -249,7 +277,7 @@ func (s *Server) navigation(w util.BufWriter, title string) error {
 		}
 	}
 	class := ""
-	if err != nil || p.Deleted {
+	if !there {
 		class = ` class="new"`
 	}
 	fmt.Fprintf(w, "<p><a href=\"%s\"%s>%s</a></p>\n", href, class, util.EscapeHTML([]byte(title)))

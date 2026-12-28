@@ -4,7 +4,6 @@ package main
 
 import (
 	"database/sql"
-	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -12,7 +11,6 @@ import (
 )
 
 func init() {
-	funcs["num"] = number
 	register(Module{Name: "tags", Schema: tagSchema, Start: (*Store).startTags, Index: indexParents, Data: tagData,
 		Exist: func(s *Store, names []string, have map[string]bool) error { // a tag in use has something to show even before its page is written
 			for _, n := range names {
@@ -28,14 +26,15 @@ func init() {
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /tags", s.allTags)
+			m.HandleFunc("GET /t/{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/tags", http.StatusFound) })
 			m.HandleFunc("GET /tags/orphans", s.orphans)
 			m.HandleFunc("GET /list/tag/{key...}", func(w http.ResponseWriter, r *http.Request) {
-				http.Redirect(w, r, pageURL("tag:"+r.PathValue("key")), http.StatusMovedPermanently)
+				http.Redirect(w, r, pageURL("t/"+r.PathValue("key")), http.StatusMovedPermanently)
 			})
 		}})
 }
 
-// tagData turns the page tag:NAME into a category, and shows the way up from the tags of any other page.
+// tagData turns the page t/NAME into a category, and shows the way up from the tags of any other page.
 func tagData(s *Server, r *http.Request, u *User, page string, d map[string]any) (err error) {
 	p, _ := d["P"].(*Page)
 	if p == nil {
@@ -49,13 +48,14 @@ func tagData(s *Server, r *http.Request, u *User, page string, d map[string]any)
 		tags := d["Tags"]
 		d["Tags"] = nil // shown by this module
 		if isTag && d["Old"] == false {
-			after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
-			v, err := s.tagView(name, after)
+			q := r.URL.Query()
+			after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
+			v, err := s.tagView(name, after, choiceOf(q))
 			if err != nil {
 				return err
 			}
 			if d["Missing"] == false || v.Tag.N > 0 || len(v.Tag.Children) > 0 {
-				d["TagView"], d["Undescribed"], d["Missing"] = v, d["Missing"], false
+				d["TagView"], d["Undescribed"], d["Missing"], d["Heading"], d["TagName"] = v, d["Missing"], false, false, d["Heading"]
 				return nil // its tags are the parents in the tree
 			}
 		}
@@ -76,7 +76,7 @@ func tagData(s *Server, r *http.Request, u *User, page string, d map[string]any)
 	return
 }
 
-// Tags work as categories. The page "tag:NAME" describes a tag, and the tags
+// Tags work as categories. The page t/NAME, at the address /t/NAME, describes a tag, and the tags
 // on that page are its parents, so the tree is written in the same plain
 // Markdown as everything else.
 const tagSchema = `
@@ -112,7 +112,7 @@ func (s *Store) startTags() error {
 		}
 	}
 	rows, err := tx.Query(`select p.id, p.title, r.text from names n join pages p on p.name=n.id join revisions r on r.id=p.rev
-		where n.name>='tag:' and n.name<'tag;' and p.deleted=0 and exists(select 1 from tags where page=p.id)`)
+		where (n.name>='t/' and n.name<'t0' or n.name>='tag:' and n.name<'tag;') and p.deleted=0 and exists(select 1 from tags where page=p.id)`)
 	if err != nil {
 		return err
 	}
@@ -140,7 +140,7 @@ func (s *Store) startTags() error {
 }
 
 func tagName(title string) (string, bool) {
-	t, ok := strings.CutPrefix(fold(title), "tag:")
+	t, ok := strings.CutPrefix(fold(title), "t/")
 	return strings.TrimSpace(t), ok && strings.TrimSpace(t) != ""
 }
 
@@ -192,7 +192,7 @@ func (s *Server) orphans(w http.ResponseWriter, r *http.Request) {
 	after, _ := strconv.ParseInt(r.FormValue("after"), 10, 64)
 	const n = 300
 	rows, err := s.r.Query(`select p.id, p.title from pages p where p.id>? and p.deleted=0
-		and p.title not like 'tag:%' and p.title not like 'subwiki:%' and p.title not like '%.pdf/%'
+		and p.title not like 't/%' and p.title not like 'd/%' and p.id not in (`+notArticles+`) and p.title not like '%.pdf/%'
 		and not exists(select 1 from tags t where t.page=p.id and (t.tag not in `+structuralTags+` or t.tag in `+noArticleTags+`))
 		order by p.id limit ?`, after, n)
 	l, next, err := scanTitles(rows, err)
@@ -213,7 +213,7 @@ type Tag struct {
 	Children []Tag
 }
 
-func (t Tag) URL() string { return pageURL("tag:" + t.Name) }
+func (t Tag) URL() string { return pageURL("t/" + t.Name) }
 
 func (s *Store) tagRows(q string, args ...any) (out []Tag, err error) {
 	rows, err := s.r.Query(q, args...)
@@ -261,11 +261,14 @@ type TagView struct {
 	Tag   Tag
 	Up    []Tag // above the first parent
 	Trees []Tag // each parent with its children, this tag among them
-	Pages []string
-	Next  int64
+	Pages []PageLink
+	More  string // the address of the next part
+	N     int    // the pages that fit the choice
+	Some  bool   // a choice is made
+	Rows  []choiceRow
 }
 
-func (s *Store) tagView(name string, after int64) (v *TagView, err error) {
+func (s *Store) tagView(name string, after int64, c choice) (v *TagView, err error) {
 	v = &TagView{}
 	if v.Tag, err = s.tag(name); err != nil {
 		return
@@ -295,11 +298,7 @@ func (s *Store) tagView(name string, after int64) (v *TagView, err error) {
 	} else {
 		v.Trees = []Tag{v.Tag}
 	}
-	const n = 200
-	rows, e := s.r.Query(`select p.id, p.title from tags t join pages p on p.id=t.page where tag=? and t.page>? order by t.page limit ?`, name, after, n)
-	if v.Pages, v.Next, err = scanTitles(rows, e); len(v.Pages) < n {
-		v.Next = 0
-	}
+	err = s.choose(v, name, after, c)
 	return
 }
 
@@ -343,12 +342,4 @@ func (s *Server) allTags(w http.ResponseWriter, r *http.Request) {
 		next = after + n
 	}
 	s.html(w, r, "tags", "Tags", map[string]any{"L": l, "Total": total, "Next": next})
-}
-
-func number(n int) string {
-	t := fmt.Sprint(n)
-	for i := len(t) - 3; i > 0; i -= 3 {
-		t = t[:i] + "," + t[i:]
-	}
-	return t
 }

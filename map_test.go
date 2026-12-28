@@ -14,7 +14,7 @@ import (
 func TestMap(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", true)
-	do("PUT", "/w/subwiki:Britannica", ann, "---\nkind: source\nfollow: agriculture; Bee + Yak; Nothing\n---\nTexts as published.\n\n## Rules\n\nNone.\n")
+	do("PUT", "/w/Britannica", ann, "---\nkind: published\nfollow: agriculture; Bee + Yak; Nothing\n---\nTexts as published.\n\n## Rules\n\nNone.\n")
 	line := func(title, to, source, place, more string) string {
 		b, _ := json.Marshal(map[string]string{"title": "Britannica/" + title, "to": to, "source": source, "text": "# " + title + "\n*Transcribed.*\n\n" + place + " Published.\n\n" + more})
 		return string(b)
@@ -117,7 +117,7 @@ func TestMap(t *testing.T) {
 	if v = later(3); len(v.Views) != 3 || v.Views[2].Name != "Fourteenth edition" {
 		t.Error("an edition taken out: ", v.Views)
 	}
-	if _, body := do("GET", "/w/subwiki:Britannica", "", ""); !strings.Contains(body, `<figure id="map" data-name="Britannica">`) {
+	if _, body := do("GET", "/w/Britannica", "", ""); !strings.Contains(body, `<figure id="map" data-name="Britannica">`) {
 		t.Error("no map on the landing page")
 	}
 	if _, body := do("GET", "/w/Britannica/Bee", "", ""); strings.Contains(body, `id="map"`) {
@@ -129,7 +129,7 @@ func TestMap(t *testing.T) {
 func TestMapWithoutPlace(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", true)
-	do("PUT", "/w/subwiki:Work", ann, "---\nkind: source\n---\nTexts as published.\n\n## Rules\n\nNone.\n")
+	do("PUT", "/w/Work", ann, "---\nkind: published\n---\nTexts as published.\n\n## Rules\n\nNone.\n")
 	line := func(title, place string) string {
 		b, _ := json.Marshal(map[string]string{"title": "Work/" + title, "to": "1791-12-31", "source": "Work, sayings", "text": "# " + title + "\n[[Work|Work]]" + place + ". Text: read by machine.\n\nA text.\n"})
 		return string(b)
@@ -142,14 +142,16 @@ func TestMapWithoutPlace(t *testing.T) {
 	}
 }
 
-// An overlay shows what it draws on, from before its year, and leads to the articles where they are.
+// A view shows what it draws on, from before its year, and leads to the articles where they are.
 func TestMapOfOverlay(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", true)
-	do("PUT", "/w/subwiki:Britannica", ann, "---\nkind: source\n---\nTexts.\n")
-	do("PUT", "/w/subwiki:Encyclopédie", ann, "---\nkind: source\n---\nTexts.\n")
-	do("PUT", "/w/subwiki:Before 1800", ann, "---\nkind: overlay\ndraws on: Britannica, Encyclopédie\nbefore: 1800\n---\nAll together.\n")
-	do("PUT", "/w/Before 1800/Bee", ann, "# Bee\n\nPut together.\n")
+	do("PUT", "/w/Britannica", ann, "---\nkind: published\n---\nTexts.\n")
+	imported(t, s, "Encyclopédie", "---\nkind: published\n---\nTexts.\n")
+	do("PUT", "/w/Before 1800", ann, "---\nkind: view\ndraws: Britannica, Encyclopédie\nbefore: 1800\n---\nAll together.\n")
+	if w, _ := do("PUT", "/w/Before 1800/Bee", ann, "# Bee\n\nPut together.\n"); w.StatusCode != 403 {
+		t.Error("a view got a page of its own")
+	}
 	line := func(title, to, source string) string {
 		b, _ := json.Marshal(map[string]string{"title": title, "to": to, "source": source, "text": "# " + title + "\n[[W|W]], page 7.\n\nA text.\n"})
 		return string(b)
@@ -162,6 +164,13 @@ func TestMapOfOverlay(t *testing.T) {
 	}, "\n"))); err != nil {
 		t.Fatal(err)
 	}
+	imported(t, s, "Before 1800/Bee", "# Bee\n\nPut together.\n") // from before it was a view
+	if _, b := do("GET", "/w/Before_1800/Bee", "", ""); !strings.Contains(b, `<a href="/w/Britannica/Bee">Britannica</a>`) || !strings.Contains(b, "1771") || strings.Contains(b, "1889") || strings.Contains(b, "Put together") {
+		t.Error("the view of one subject", b[strings.Index(b, "<main"):])
+	}
+	if _, b := do("GET", "/w/Britannica/Bee", "", ""); strings.Contains(b, "Before 1800") {
+		t.Error("the view counts as a subwiki with an article")
+	}
 	_, body := do("GET", "/subwikis/before 1800/map", "", "")
 	var v mapView
 	head, titles, _ := strings.Cut(body, "\n")
@@ -172,13 +181,13 @@ func TestMapOfOverlay(t *testing.T) {
 	for _, x := range v.Views {
 		got += x.Name + " " + x.At + " " + x.Prefix + "; "
 	}
-	if want := "All works  ; Combined pages  ; Encyclopédie, first edition 1751 Encyclopédie/; Britannica, first edition 1771 Britannica/; Supplément à l'Encyclopédie 1776 Encyclopédie/; "; got != want {
+	if want := "All works  ; Encyclopédie, first edition 1751 Encyclopédie/; Britannica, first edition 1771 Britannica/; Supplément à l'Encyclopédie 1776 Encyclopédie/; "; got != want {
 		t.Error(got)
 	}
-	if titles != "Bee\nfr/Abeille\nBee\nfr/Abricot\n" || len(v.Groups) != 4 || v.Groups[2].View != 3 {
+	if titles != "fr/Abeille\nBee\nfr/Abricot\n" || len(v.Groups) != 3 || v.Groups[1].View != 2 {
 		t.Error(titles, v.Groups)
 	}
-	if _, body = do("GET", "/subwikis/before 1800/map?view=2", "", ""); !strings.Contains(body, `"prefix":"Encyclopédie/"`) || !strings.Contains(body, `"after":"encyclopédie/fr/a"`) {
+	if _, body = do("GET", "/subwikis/before 1800/map?view=1", "", ""); !strings.Contains(body, `"prefix":"Encyclopédie/"`) || !strings.Contains(body, `"after":"encyclopédie/fr/a"`) {
 		t.Error(body)
 	}
 }

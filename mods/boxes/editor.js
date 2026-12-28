@@ -1,5 +1,5 @@
 // Infoboxes and navigation boxes: data in the page ("Label: value" lines between :::infobox and :::), edited as a form.
-// A navigation box stands on its own page, nav:NAME. ![[nav:NAME]] shows it, and the form changes that page.
+// A navigation box stands on an ordinary page. ![[TITLE]] shows it, and the form changes that page.
 import {WidgetType} from "@codemirror/view"
 import {hooks} from "../../ed/hooks.js"
 import {inline} from "../../ed/blocks.js"
@@ -7,7 +7,7 @@ import {suggest} from "../../ed/links.js"
 import {open, close, button, oneLine, el} from "../../ed/popup.js"
 import "./editor.css"
 
-const OPEN=/^ {0,3}:::[ \t]*(infobox|navbox)[ \t]*$/, END=/^ {0,3}:::[ \t]*$/, NAV=/^!\[\[(nav:[^\]|\n]+)\]\]\s*$/i
+const OPEN=/^ {0,3}:::[ \t]*(infobox|navbox)[ \t]*$/, END=/^ {0,3}:::[ \t]*$/, NAV=/^!\[\[([^\]|#\n]+)\]\]\s*$/, PIC=/\.(jpe?g|png|gif|webp|svg|tiff?)$/i
 const TOP=["title","image","caption"]
 
 // Rows as {role, label, value}, as on the server (boxes.go).
@@ -61,7 +61,7 @@ class Nav extends WidgetType{
   constructor(name,show){super();this.name=name;this.show=show}
   eq(o){return o.name==this.name}
   toDOM(view){const d=el("div","box opens navbox",this.name);d.fill=async()=>{
-      try{const c=cut((await page(this.name)).text);if(c)draw(d,c[1],this.show);else d.replaceChildren(el("div","dim",this.name+" is empty. Click to fill it in."))}catch{}
+      try{const c=cut((await page(this.name)).text);if(c)draw(d,c[1],this.show);else d.replaceChildren(el("div","dim",this.name+" has no box yet. Click to make one."))}catch{}
       view.requestMeasure()}
     d.name=this.name;d.title="Click to edit this box";shown.add(d);d.fill()
     d.onmousedown=e=>{e.preventDefault();const at=view.posAtDOM(d);nav(this.name,d.getBoundingClientRect(),()=>view.focus(),()=>{
@@ -72,7 +72,7 @@ class Nav extends WidgetType{
 }
 async function nav(name,rect,back,drop){
   let p;try{p=await page(name)}catch(e){return}
-  const title=name.replace(/^nav:/i,"").trim(), c=cut(p.text)||[p.text||`# ${title}\n\n`,"","\n"]
+  const title=name.trim(), c=cut(p.text)||[p.text||`# ${title}\n\n`,"","\n"]
   const rows=c[1]?parse(c[1]).rows:[{role:"title",label:"",value:title}]
   form(rect,"navbox",rows,{back,drop,note:"Every page with this box will show your change.",save:async t=>{
     const r=await fetch(path(name)+"?comment="+encodeURIComponent(p.rev=="0"?"New navigation box":"Changed the navigation box"),{method:"PUT",headers:{"If-Match":p.rev},body:c[0]+t+c[2]}).catch(()=>null)
@@ -149,11 +149,11 @@ function choose(view,rect){
       const d=view.dom.querySelector(".box.infobox");d?.dispatchEvent(new MouseEvent("mousedown",{bubbles:true,cancelable:true}));return}
     form(rect,"infobox",[{role:"title",label:"",value:title}],{back,save:t=>{view.dispatch({changes:{from:at,insert:h?"\n\n"+t+(doc.lines>n&&doc.line(n+1).text.trim()?"\n":""):t+"\n\n"},userEvent:"input"});view.focus()}})}
   const put=name=>{close();const doc=view.state.doc,end=doc.toString().trimEnd().length;view.dispatch({changes:{from:end,to:doc.length,insert:`\n\n![[${name}]]\n`},userEvent:"input"})}
-  const made=()=>{const n=i.value.replace(/[[\]|#<>]/g,"").trim().replace(/^nav:/i,"");if(!n){i.focus();return}
-    const name="nav:"+n;put(name);nav(name,rect,back)}
+  const made=()=>{const n=i.value.replace(/[[\]|#<>]/g,"").trim();if(!n){i.focus();return}
+    put(n);nav(n,rect,back)}
   i.placeholder="Name of a navigation box";i.setAttribute("aria-label",i.placeholder);let n=0
-  i.oninput=async()=>{const k=++n,q=i.value.trim(),l=q?(await suggest("nav:"+q).catch(()=>[])).slice(0,6):[];if(k!=n)return
-    hits.replaceChildren(...l.map(p=>button(p.slice(4),()=>{put(p);back()})))}
+  i.oninput=async()=>{const k=++n,q=i.value.trim(),l=q?(await suggest(q).catch(()=>[])).slice(0,6):[];if(k!=n)return
+    hits.replaceChildren(...l.map(p=>button(p,()=>{put(p);back()})))}
   i.onkeydown=e=>{if(e.key=="Enter"){e.preventDefault();made()}}
   const bar=el("div","bar");bar.append(button("New navigation box",made),button("Cancel",()=>{close();back()}))
   b.append(button("Infobox for this page",info),el("div","dim","Or a navigation box, which many pages can show:"),i,hits,bar);i.focus({preventScroll:true})}
@@ -164,7 +164,7 @@ hooks.kinds.push({name:"box",solid:true,
     return {from:l.from,to,last:k-1}},
   widget:(b,state)=>new Box(state.sliceDoc(b.from,b.to),inline)})
 hooks.kinds.push({name:"nav",solid:true,
-  match(doc,l){const m=l.text.startsWith("![[")&&l.text.match(NAV);return m?{from:l.from,to:l.to,file:m[1].trim()}:null},
+  match(doc,l){const m=l.text.startsWith("![[")&&l.text.match(NAV);return m&&!PIC.test(m[1].trim())?{from:l.from,to:l.to,file:m[1].trim()}:null},
   widget:b=>new Nav(b.file,inline)})
 hooks.buttons.push({name:"box",label:"Box",title:"Add an infobox or a navigation box",after:"table",
   run:ed=>{ed.leave();choose(ed.view,document.querySelector("#tb [data-do=box]").getBoundingClientRect())}})

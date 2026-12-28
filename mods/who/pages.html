@@ -1,4 +1,4 @@
 {{define "who.html"}}{{template "head" .}}<p class="dim">{{if .Old}}An older version, by who first wrote each word.{{else}}The current text, by who first wrote each word.{{end}} Point at words to see the change that added them, or click to open it. <a href="{{url .P.Title}}">Back to the page</a></p>
 <ul class="writers">{{range .Key}}<li><span class="by {{.Class}}">{{.Name}}</span> {{if .Share}}{{.Share}}%{{else}}under 1%{{end}}</li>{{end}}</ul>
-<article class="who">{{if .Heading}}<h1>{{.P.Title}}</h1>{{end}}{{.Body}}</article>{{template "foot" .}}{{end}}
+<article class="who">{{if .Heading}}<h1>{{bare .Inside .P.Title}}</h1>{{end}}{{.Body}}</article>{{template "foot" .}}{{end}}
 {{define "who/footer"}}{{if and .P.ID (not .P.Deleted)}}<div><a href="{{url .P.Title}}?who{{if .Old}}&amp;rev={{.Rev}}{{end}}">Who wrote this</a></div>{{end}}{{end}}

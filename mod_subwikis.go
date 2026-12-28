@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,21 +24,27 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // ---- Subwikis
 //
 // A subwiki is a group of pages under one name: Britannica/Wheat is the page Wheat of the subwiki
-// Britannica. It exists when it has a charter, the page subwiki:Britannica. "kind: source" at the top
-// of a charter says that its pages hold texts published elsewhere: every edit is a correction of the
-// transcription and keeps the date of the text.
+// Britannica. It exists when it has a charter, the page Britannica with a line "kind:" at the top.
+// "kind: open" is for pages written here. "kind: published" says that the pages hold texts published
+// elsewhere: every edit is a correction of the transcription and keeps the date of the text.
+// "kind: view" is for a look at other subwikis, with "draws: Britannica, Encyclopedie" and "before: 1800".
+// Older wikis had the charter at subwiki:Britannica, and "kind: source" for published texts.
 //
 // Pages with the same title in different subwikis are about one topic. /w/Wheat leads to the topic
 // when the wiki has no page Wheat outside the subwikis.
 
 const subwikiSchema = `
 create table if not exists topics(name integer not null, page integer not null, primary key(name, page)) without rowid;
-create index if not exists topics_page on topics(page);`
+create index if not exists topics_page on topics(page);
+create table if not exists charters(page integer primary key);`
 
 func init() {
 	mayCorrect = func(s *Server, u *User, title string) error {
@@ -49,6 +56,25 @@ func init() {
 	}
 	funcs["skip"] = func(n int, t string) string { return t[min(n, len(t)):] }
 	leads = subwikiLeads
+	placesIn = subwikiPlaces
+	insideOf = func(s *Store, page string) string {
+		all, err := s.subwikis()
+		if w := home(all, page); w != nil && err == nil {
+			return w.Name + "/"
+		}
+		return ""
+	}
+	suggestOthers = func(s *Store, start, inside string) ([]string, error) {
+		rows, err := s.r.Query(`select p.title from names n join pages p on p.name=n.id where n.name>=?1 and n.name<?2 and p.deleted=0
+			union all select p.title from names n join topics t on t.name=n.id join pages p on p.id=t.page where n.name>=?1 and n.name<?2 and p.deleted=0 and not (p.title>?3 and p.title<?4) limit 12`,
+			start, start+"\U0010FFFF", inside, strings.TrimSuffix(inside, "/")+"0")
+		if err != nil {
+			return nil, err
+		}
+		return titlesOf(rows)
+	}
+	notArticles = `select page from charters`
+	oldPrefix["subwiki"], oldCharters = "", moveCharters
 	register(Module{Name: "subwikis", Schema: subwikiSchema,
 		Index: indexTopic, Exist: topicsExist, Suggest: suggestTopics, Missing: showTopic, Data: subwikiData, View: subwikiView,
 		Saved: func(tx *sql.Tx, p *Page, was int64) error {
@@ -58,17 +84,50 @@ func init() {
 			}
 			u := &User{}
 			tx.QueryRow(`select u.name, u.admin from users u join revisions r on r.author=u.name where r.id=?`, p.Rev).Scan(&u.Name, &u.Admin)
-			if w, _ := within(all, p.Title); w != nil && w.Source {
-				if was == 0 {
+			w, _ := within(all, p.Title)
+			if w != nil && w.View {
+				return Refused(w.Shown() + " is a view of other subwikis and has no pages of its own.")
+			}
+			if w != nil && w.Source {
+				if was == 0 && !(u.Admin && mayAdd(p)) {
 					return Refused("Pages of " + w.Name + " are only added in bulk, from a source.")
 				}
 				if err = w.refuses(u); err != nil {
 					return err
 				}
+				if was == 0 {
+					return nil
+				}
 				return keepDate(tx, p.Rev, was)
 			}
-			if _, ok := charterOf(p.Title); ok && !u.Admin {
-				return Refused("Only admins can change the charter of a subwiki.")
+			is, err := isCharter(tx, p.ID)
+			if err != nil {
+				return err
+			}
+			if !is && was != 0 && !strings.Contains(p.Title, "/") { // it may have been one until now
+				var b []byte
+				if err = tx.QueryRow(`select text from revisions where id=?`, was).Scan(&b); err != nil {
+					return err
+				}
+				old, err := unpack(b)
+				if err != nil {
+					return err
+				}
+				is = charterText(p.Title, old)
+			}
+			if is && !u.Admin {
+				return Refused("Only admins can start a subwiki, or change the page that says what it is for. The line \"kind:\" at the top makes a page such a one.")
+			}
+			if is && strings.IndexFunc(p.Title, func(r rune) bool {
+				return r > 126 || !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != ' ' && r != '-'
+			}) >= 0 {
+				var older bool // one from before this rule stays as it is
+				if err = tx.QueryRow(`select exists(select 1 from revisions where page=? and id<?)`, p.ID, p.Rev).Scan(&older); err != nil || !older {
+					return Refused("The name of a subwiki has only the letters a to z, digits, spaces and hyphens, because it stands in all addresses. Its full name can follow at the top of its page: \"title: Encyclopédie méthodique\".")
+				}
+			}
+			if is && len(p.Title) == 1 {
+				return Refused("A subwiki needs a name of more than one letter: /d/ and /t/ are for collections and tags.")
 			}
 			return nil
 		},
@@ -81,24 +140,39 @@ func init() {
 				if w, _ := within(all, t); w != nil && w.Source {
 					return Refused("The pages of " + w.Name + " keep the titles of their source.")
 				}
-				if _, ok := charterOf(t); ok {
-					return Refused("A charter can't be renamed, because its title names the subwiki.")
-				}
 			}
-			return nil
+			is, err := isCharter(tx, p.ID)
+			if is && err == nil {
+				err = Refused("This page can't be renamed, because its title names the subwiki.")
+			}
+			return err
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /subwikis", s.listSubwikis)
+			m.HandleFunc("/{title...}", s.everywhere)
+			m.HandleFunc("POST /elsewhere", func(w http.ResponseWriter, r *http.Request) {
+				c := &http.Cookie{Name: "elsewhere", Value: "1", Path: "/", MaxAge: 365 * 24 * 3600, SameSite: http.SameSiteLaxMode, HttpOnly: true}
+				if r.FormValue("on") != "1" {
+					c.MaxAge = -1
+				}
+				http.SetCookie(w, c)
+				http.Redirect(w, r, nextPage(r.FormValue("next")), http.StatusSeeOther)
+			})
 			m.HandleFunc("GET /subwikis/{name}", s.listSubwiki)
 		},
 		Usage: `  subwikis FILE ...   move or load versions into the subwikis that a .jsonl or .jsonl.gz file names; needs their charters
+  rename-subwiki OLD NEW [LANGUAGE]
+                      give all its pages a new first name, and with LANGUAGE (fr) take fr/ out of their titles
 `,
-		Commands: map[string]func(*Server, []string) error{"subwikis": sortFiles}})
+		Commands: map[string]func(*Server, []string) error{"subwikis": sortFiles, "rename-subwiki": renameSubwiki}})
 }
 
 type Subwiki struct {
 	Name     string
+	Full     string // its name in full, if the title is a shorter or plainer one: Methodique, Encyclopédie méthodique
+	Language string // of its pages, if not English: fr
 	Source   bool
+	View     bool     // it has no pages of its own, and shows those of others
 	Curators []string // who may correct its texts; everyone signed in if empty
 	DrawsOn  []string // the subwikis that an overlay puts together
 	Before   string   // it takes from them only texts older than this, such as 1800
@@ -114,18 +188,92 @@ func (w Subwiki) refuses(u *User) error {
 	return Refused("Only its curators can correct the texts of " + w.Name + ". Say in a comment what is wrong.")
 }
 
-func (w Subwiki) Charter() string { return "subwiki:" + w.Name }
-
-func charterOf(title string) (string, bool) {
-	if len(title) > 8 && strings.EqualFold(title[:8], "subwiki:") {
-		return strings.TrimSpace(title[8:]), true
+// Shown is the name that readers see.
+func (w Subwiki) Shown() string {
+	if w.Full != "" {
+		return w.Full
 	}
-	return "", false
+	return w.Name
 }
 
-var kindRe = regexp.MustCompile(`(?m)^kind:\s*source\s*$`)
+// Charter is the title of the page that says what the subwiki is for.
+func (w Subwiki) Charter() string { return w.Name }
+
+// charterText tells whether a page with this title and text makes a subwiki.
+func charterText(title, text string) bool {
+	head, _ := split(text)
+	return !strings.Contains(title, "/") && charterRe.MatchString(head)
+}
+
+func isCharter(tx *sql.Tx, page int64) (is bool, err error) {
+	err = tx.QueryRow(`select exists(select 1 from charters where page=?)`, page).Scan(&is)
+	return
+}
+
+// moveCharters says at the top of each charter of an older wiki that it is one. moveNames then gives it its new title.
+func moveCharters(tx *sql.Tx) error {
+	rows, err := tx.Query(`select p.id, r.text from names n join pages p on p.name=n.id join revisions r on r.id=p.rev where n.name>'subwiki:' and n.name<'subwiki;'`)
+	if err != nil {
+		return err
+	}
+	texts := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var b []byte
+		if err = rows.Scan(&id, &b); err != nil {
+			return err
+		}
+		if texts[id], err = unpack(b); err != nil {
+			return err
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for id, old := range texts {
+		text := newSettings(old)
+		if text != old {
+			r, err := tx.Exec(`insert into revisions(page,time,author,comment,size,text) values(?,?,'import','New names of settings',?,?)`, id, time.Now().Unix(), len(text), pack(text))
+			if err != nil {
+				return err
+			}
+			rev, _ := r.LastInsertId()
+			if _, err = tx.Exec(`update pages set rev=? where id=?`, rev, id); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.Exec(`insert or ignore into charters values(?)`, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var oldKindRe = regexp.MustCompile(`(?m)^kind:.*\n`)
+var oldDrawsRe = regexp.MustCompile(`(?m)^draws on:`)
+var oldColumnsRe = regexp.MustCompile(`(?m)^definitions under:[ \t]*(\d+).*$`)
+var charterTagRe = regexp.MustCompile(`(?m)^tags:[ \t]*\[?charter\]?[ \t]*\n`)
+
+// newSettings writes the top of an older charter in the words used now.
+func newSettings(text string) string {
+	head, body := split(text)
+	kind := "open"
+	if kindRe.MatchString(head) {
+		kind = "published"
+	} else if viewRe.MatchString(head) {
+		kind = "view"
+	}
+	head = strings.TrimSpace(oldKindRe.ReplaceAllString(head+"\n", ""))
+	head = oldColumnsRe.ReplaceAllString(oldDrawsRe.ReplaceAllString(head, "draws:"), "columns: $1")
+	head = charterTagRe.ReplaceAllString(head+"\n", "")
+	return "---\nkind: " + kind + "\n" + strings.TrimLeft(head, "\n") + "---\n" + strings.TrimLeft(body, "\n")
+}
+
+var charterRe = regexp.MustCompile(`(?m)^kind:[ \t]*(published|open|view|source|overlay)[ \t]*$`)
+var kindRe = regexp.MustCompile(`(?m)^kind:[ \t]*(published|source)[ \t]*$`)
+var viewRe = regexp.MustCompile(`(?m)^kind:[ \t]*(view|overlay)[ \t]*$`)
 var curatorsRe = regexp.MustCompile(`(?m)^curators:[ \t]*(.+)$`)
-var drawsOnRe = regexp.MustCompile(`(?m)^draws on:[ \t]*(.+)$`)
+var drawsOnRe = regexp.MustCompile(`(?m)^draws(?: on)?:[ \t]*(.+)$`)
 var beforeRe = regexp.MustCompile(`(?m)^before:[ \t]*["']?(\d{4})\b`)
 
 // commaList reads "ann, bob" or [ann, bob] from the line of a charter.
@@ -141,12 +289,22 @@ func commaList(m []string) (l []string) {
 	return
 }
 
+var fullRe = regexp.MustCompile(`(?m)^title:[ \t]*(.+)$`)
+var languageRe = regexp.MustCompile(`(?m)^language:[ \t]*(.+)$`)
+
+func oneSetting(re *regexp.Regexp, head string) string {
+	if m := re.FindStringSubmatch(head); m != nil {
+		return strings.Trim(m[1], ` "'`)
+	}
+	return ""
+}
+
 type queryer interface {
 	Query(string, ...any) (*sql.Rows, error)
 }
 
 func subwikis(q queryer) (l []Subwiki, err error) {
-	rows, err := q.Query(`select p.title, r.text from names n join pages p on p.name=n.id join revisions r on r.id=p.rev where ` + charters)
+	rows, err := q.Query(`select p.title, r.text from ` + charters)
 	if err != nil {
 		return
 	}
@@ -166,7 +324,8 @@ func subwikis(q queryer) (l []Subwiki, err error) {
 	return l, rows.Err()
 }
 
-const charters = `n.name>'subwiki:' and n.name<'subwiki;' and p.deleted=0 order by n.name`
+// "cross join" keeps SQLite from starting with all pages.
+const charters = `charters c cross join pages p on p.id=c.page cross join names n on n.id=p.name cross join revisions r on r.id=p.rev where p.deleted=0 order by n.name`
 
 func readCharter(title string, packed []byte) (w Subwiki, err error) {
 	text, err := unpack(packed)
@@ -174,8 +333,7 @@ func readCharter(title string, packed []byte) (w Subwiki, err error) {
 		return
 	}
 	head, body := split(text)
-	name, _ := charterOf(title)
-	w = Subwiki{Name: name, Source: kindRe.MatchString(head), Rules: lead(body),
+	w = Subwiki{Name: title, Full: oneSetting(fullRe, head), Language: oneSetting(languageRe, head), Source: kindRe.MatchString(head), View: viewRe.MatchString(head), Rules: lead(body),
 		Curators: commaList(curatorsRe.FindStringSubmatch(head)), DrawsOn: commaList(drawsOnRe.FindStringSubmatch(head))}
 	if m := beforeRe.FindStringSubmatch(head); m != nil {
 		w.Before = m[1]
@@ -194,7 +352,7 @@ type keptCharters struct {
 
 // subwikis is subwikis(s.r), but it reads the charters only when one of them has changed.
 func (s *Store) subwikis() ([]Subwiki, error) {
-	rows, err := s.r.Query(`select p.title, p.rev from names n join pages p on p.name=n.id where ` + charters)
+	rows, err := s.r.Query(`select p.title, p.rev from ` + charters)
 	if err != nil {
 		return nil, err
 	}
@@ -222,19 +380,110 @@ func (s *Store) subwikis() ([]Subwiki, error) {
 	return l, err
 }
 
-// within finds the subwiki of a page, and the page's title inside it.
+// within finds the subwiki of a page, and the page's title inside it. In a subwiki with "language: fr" the
+// title Mort comes back as fr/Mort, because it is not about the same thing as an English title Mort.
 func within(all []Subwiki, title string) (*Subwiki, string) {
 	for i, w := range all {
 		if n := len(w.Name); len(title) > n+1 && title[n] == '/' && strings.EqualFold(title[:n], w.Name) {
-			return &all[i], title[n+1:]
+			bare := title[n+1:]
+			if l := w.Language; l != "" && l != "en" && !folderRe.MatchString(bare) {
+				bare = l + "/" + bare
+			}
+			return &all[i], bare
 		}
 	}
 	return nil, title
 }
 
-func indexTopic(tx *sql.Tx, page int64, title, _ string) error {
-	if name, ok := charterOf(title); ok { // its pages may have been here before it
-		f := fold(name) + "/"
+// home is the subwiki in which a page is read: its own, also for the page that is its landing page.
+func home(all []Subwiki, title string) *Subwiki {
+	w, _ := within(all, title)
+	for i := range all {
+		if w == nil && fold(all[i].Name) == fold(title) {
+			w = &all[i]
+		}
+	}
+	return w
+}
+
+var folderRe = regexp.MustCompile(`^[a-z]{2}/.`)
+
+func subwikiPlaces(s *Store) (func(string) (string, string), func(string) string, error) {
+	all, err := s.subwikis()
+	return func(title string) (group, lang string) {
+			if rest, ok := strings.CutPrefix(title, "d/"); ok {
+				if c, _, ok := strings.Cut(rest, "/"); ok {
+					return "d/" + c, ""
+				}
+				return noGroup, ""
+			}
+			w, bare := within(all, title)
+			if group = noGroup; w != nil {
+				if group = w.Name; w.View {
+					return "", ""
+				}
+			}
+			if lang = "en"; folderRe.MatchString(bare) && languageNamed(bare[:2]) != "" {
+				lang = bare[:2]
+			}
+			return
+		}, func(group string) string {
+			for _, w := range all {
+				if w.Name == group {
+					return w.Shown()
+				}
+			}
+			return strings.TrimPrefix(group, "d/")
+		}, err
+}
+
+// plainBare is a title as it reads inside its subwiki.
+func (w *Subwiki) plainBare(bare string) string {
+	if w != nil && w.Language != "" {
+		return strings.TrimPrefix(bare, w.Language+"/")
+	}
+	return bare
+}
+
+// unaccented writes é as e. A name in a link can be typed either way.
+func unaccented(t string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Mn, r) {
+			return -1
+		}
+		return r
+	}, norm.NFD.String(t))
+}
+
+// renamed gives the title now of a page that a link calls by an older one: Encyclopédie/fr/Mort is
+// Encyclopedie/Mort since that subwiki has a plain name and says its language itself.
+func renamed(all []Subwiki, title string) string {
+	first, rest, inside := strings.Cut(title, "/")
+	f := fold(unaccented(first))
+	for _, w := range all {
+		if f != fold(unaccented(w.Name)) && f != fold(unaccented(w.Full)) {
+			continue
+		}
+		if !inside {
+			return w.Name
+		}
+		if w.Language != "" {
+			rest = strings.TrimPrefix(rest, w.Language+"/")
+		}
+		return w.Name + "/" + rest
+	}
+	return title
+}
+
+func indexTopic(tx *sql.Tx, page int64, title, text string) error {
+	if _, err := tx.Exec(`delete from charters where page=?`, page); err != nil {
+		return err
+	}
+	if charterText(title, text) { // its pages may have been here before it
+		if _, err := tx.Exec(`insert into charters values(?)`, page); err != nil {
+			return err
+		}
+		f := fold(title) + "/"
 		rows, err := tx.Query(`select p.id, p.title from names n join pages p on p.name=n.id where n.name>? and n.name<?`, f, f[:len(f)-1]+"0")
 		if err != nil {
 			return err
@@ -248,6 +497,15 @@ func indexTopic(tx *sql.Tx, page int64, title, _ string) error {
 		}
 		rows.Close()
 		for i := range ids {
+			var has bool
+			if err = tx.QueryRow(`select exists(select 1 from topics where page=?)`, ids[i]).Scan(&has); err != nil {
+				return err
+			} else if has {
+				continue
+			}
+			if l := ownLanguage(text); l != "" && l != "en" && !folderRe.MatchString(titles[i]) {
+				titles[i] = l + "/" + titles[i]
+			}
 			if err = addTopic(tx, ids[i], titles[i]); err != nil {
 				return err
 			}
@@ -263,12 +521,22 @@ func indexTopic(tx *sql.Tx, page int64, title, _ string) error {
 	}
 	if w, bare := within(all, title); w != nil {
 		// Its links count for the pages of its own subwiki.
-		if _, err = tx.Exec(`insert or ignore into links(name, page) select n.id, l.page from links l join names o on o.id=l.name join names n on n.name=?||o.name where l.page=?`, fold(w.Name)+"/", page); err != nil {
+		if _, err = tx.Exec(`insert or ignore into links(name, page) select n.id, l.page from links l join names o on o.id=l.name join names n on n.name=?1||o.name or ?2<>'' and n.name=?1||substr(o.name,4) and o.name>?2||'/' and o.name<?2||'0' where l.page=?3`, fold(w.Name)+"/", w.Language, page); err != nil {
 			return err
+		}
+		if own := ownLanguage(text); own != "" { // the page is not in the language of its subwiki
+			if bare = w.plainBare(bare); own != "en" && !folderRe.MatchString(bare) {
+				bare = own + "/" + bare
+			}
 		}
 		return addTopic(tx, page, bare)
 	}
 	return nil
+}
+
+func ownLanguage(text string) string {
+	head, _ := split(text)
+	return oneSetting(languageRe, head)
 }
 
 func addTopic(tx *sql.Tx, page int64, bare string) error {
@@ -288,6 +556,10 @@ type Topic struct {
 // topics finds those of the titles that subwikis have.
 func (s *Store) topics(names []string) (map[string]*Topic, error) {
 	out := map[string]*Topic{}
+	all, err := s.subwikis()
+	if err != nil {
+		return nil, err
+	}
 	for len(names) > 0 {
 		n := min(len(names), 512)
 		in, args := listed(names[:n])
@@ -300,6 +572,9 @@ func (s *Store) topics(names []string) (map[string]*Topic, error) {
 			var name, title string
 			var main bool
 			rows.Scan(&name, &title, &main)
+			if w, _ := within(all, title); w != nil && w.View { // pages from before it was a view
+				continue
+			}
 			if out[name] == nil {
 				out[name] = &Topic{Main: main}
 			}
@@ -325,20 +600,48 @@ func subwikiLeads(s *Server, names []string) (map[string]bool, map[string]string
 	if err != nil {
 		return nil, nil, err
 	}
-	to, err := s.topics(names)
-	if err != nil || len(to) == 0 {
+	all, err := s.subwikis()
+	if err != nil || len(all) == 0 {
 		return exist, nil, err
+	}
+	home := home(all, s.page)
+	out := map[string]string{}
+	// Names that a page has under a title a little different: in its own subwiki, or since a renaming.
+	other := map[string][]string{} // that title to the names
+	for _, n := range names {
+		if home != nil && !home.View {
+			t := fold(home.Name) + "/" + home.plainBare(n)
+			other[t] = append(other[t], n)
+		}
+		if t := fold(renamed(all, n)); t != n && !exist[n] {
+			other[t] = append(other[t], n)
+		}
+	}
+	if len(other) > 0 {
+		have, err := s.titled(slices.Collect(maps.Keys(other)))
+		if err != nil {
+			return nil, nil, err
+		}
+		for name, title := range have {
+			for _, n := range other[name] {
+				out[n] = title
+			}
+		}
+	}
+	to, err := s.topics(names)
+	if err != nil {
+		return nil, nil, err
+	}
+	for n := range out {
+		exist[n] = true
 	}
 	for n := range to {
 		exist[n] = true
 	}
-	all, err := s.subwikis()
-	if err != nil {
-		return nil, nil, err
-	}
-	home, _ := within(all, s.page)
-	out := map[string]string{}
 	for n, x := range to {
+		if out[n] != "" {
+			continue
+		}
 		if len(x.Pages) == 1 && !x.Main {
 			out[n] = x.Pages[0]
 		}
@@ -349,6 +652,30 @@ func subwikiLeads(s *Server, names []string) (map[string]bool, map[string]string
 		}
 	}
 	return exist, out, nil
+}
+
+// titled gives the titles of the pages that have these names.
+func (s *Store) titled(names []string) (map[string]string, error) {
+	out := map[string]string{}
+	for len(names) > 0 {
+		n := min(len(names), 512)
+		in, args := listed(names[:n])
+		names = names[n:]
+		rows, err := s.r.Query(`select n.name, p.title from names n join pages p on p.name=n.id where p.deleted=0 and n.name in (`+in+`) order by p.id desc`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var n, t string
+			if err = rows.Scan(&n, &t); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[n] = t
+		}
+		rows.Close()
+	}
+	return out, nil
 }
 
 func suggestTopics(s *Store, start string) (out []string, err error) {
@@ -375,7 +702,7 @@ func lead(body string) string {
 	for _, p := range strings.Split(body, "\n\n") {
 		var keep []string
 		for _, l := range strings.Split(strings.TrimSpace(p), "\n") {
-			if l != "" && !strings.ContainsAny(l[:1], "#|>:!") && !(l[0] == '*' && strings.HasSuffix(l, "*")) && !strings.Contains(l, " Published 1") {
+			if l != "" && !strings.ContainsAny(l[:1], "#|>:!") && !(l[0] == '*' && strings.HasSuffix(l, "*")) && !strings.Contains(l, ". Published ") {
 				keep = append(keep, l)
 			}
 		}
@@ -393,16 +720,32 @@ func lead(body string) string {
 
 type topicRow struct {
 	Subwiki
-	Title string
-	Lead  template.HTML
-	Years []string
+	Title  string
+	Called string // the title there, if it is another one
+	Lead   template.HTML
+	Years  []string
 }
 
 // showTopic answers a title that only subwikis have, which is also what an address from before the subwikis looks like.
 func showTopic(s *Server, w http.ResponseWriter, r *http.Request, title string) bool {
+	if showInView(s, w, r, title) {
+		return true
+	}
 	q := r.URL.Query()
 	if q.Has("edit") || r.Method != "GET" && r.Method != "HEAD" {
 		return false
+	}
+	if all, err := s.subwikis(); err == nil {
+		if now := renamed(all, title); fold(now) != fold(title) {
+			if p, err := s.find(now); err == nil && !p.Deleted {
+				to := pageURL(p.Title)
+				if r.URL.RawQuery != "" {
+					to += "?" + r.URL.RawQuery
+				}
+				http.Redirect(w, r, to, http.StatusFound)
+				return true
+			}
+		}
 	}
 	t, err := s.topics([]string{fold(title)})
 	if err != nil || t[fold(title)] == nil {
@@ -424,34 +767,92 @@ func showTopic(s *Server, w http.ResponseWriter, r *http.Request, title string) 
 	if q.Has("raw") {
 		return false
 	}
+	http.Redirect(w, r, "/"+strings.ReplaceAll(inPath(title), "%20", "_"), http.StatusFound)
+	return true
+}
+
+// sameTitle gives the pages that have a title, in all subwikis and outside them, whatever their language.
+func (s *Store) sameTitle(all []Subwiki, title string) (l []string, err error) {
+	n := fold(title)
+	names := []string{n}
+	for _, x := range all {
+		if k := x.Language + "/" + n; x.Language != "" && x.Language != "en" && !x.View && !slices.Contains(names, k) {
+			names = append(names, k)
+		}
+	}
+	if p, err := s.find(title); err == nil && !p.Deleted && n != "index" {
+		l = append(l, p.Title)
+	}
+	t, err := s.topics(names)
+	for _, k := range names {
+		if x := t[k]; x != nil {
+			l = append(l, x.Pages...)
+		}
+	}
+	return
+}
+
+// alsoCalled gives the pages in other languages on the same subjects as some names. The module languages has it.
+var alsoCalled = func(s *Store, names []string) ([]string, error) { return nil, nil }
+
+// showInView answers an address such as /w/Before_1800/Wheat: what the subwikis that the view draws on say
+// about wheat, in their newest texts from before its year.
+func showInView(s *Server, w http.ResponseWriter, r *http.Request, title string) bool {
+	if q := r.URL.Query(); r.Method != "GET" && r.Method != "HEAD" || q.Has("raw") || q.Has("history") || q.Has("rev") {
+		return false
+	}
 	all, err := s.subwikis()
+	view, bare := within(all, title)
+	if err != nil || view == nil || !view.View {
+		return false
+	}
+	t, err := s.topics([]string{fold(bare)})
+	if err != nil {
+		fail(w, err)
+		return true
+	}
+	var titles []string
+	if x := t[fold(bare)]; x != nil {
+		titles = x.Pages
+	}
+	more, err := alsoCalled(s.Store, []string{fold(bare)})
 	if err != nil {
 		fail(w, err)
 		return true
 	}
 	var rows []topicRow
-	for _, t := range l {
-		p, err := s.load(t)
+	for _, t := range append(slices.Clone(titles), more...) {
+		in, name := within(all, t)
+		if in == nil || !slices.ContainsFunc(view.DrawsOn, func(n string) bool { return fold(renamed(all, n)) == fold(in.Name) }) ||
+			slices.ContainsFunc(rows, func(x topicRow) bool { return x.Title == t }) {
+			continue
+		}
+		var b []byte
+		x := topicRow{Subwiki: *in, Title: t}
+		var year string
+		err := s.r.QueryRow(`select r.text, substr(r.asof,1,4) from pages p join revisions r on r.page=p.id where p.title=? and p.deleted=0 and r.hidden=0 and r.asof is not null and (?2='' or r.asof<?2) order by r.asof desc, r.id desc limit 1`, t, view.Before).Scan(&b, &year)
+		if err == sql.ErrNoRows {
+			continue
+		}
+		var text string
+		if err == nil {
+			text, err = unpack(b)
+		}
+		if err == nil {
+			_, body := split(text)
+			x.Years = []string{year}
+			if n := in.plainBare(name); fold(n) != fold(bare) {
+				x.Called = n
+			}
+			x.Lead, err = s.on(t).render(lead(body))
+		}
 		if err != nil {
-			fail(w, err)
-			return true
-		}
-		x := topicRow{Title: t}
-		if in, bare := within(all, t); in != nil {
-			x.Subwiki, title = *in, bare
-		}
-		_, body := split(p.Text)
-		if x.Lead, err = s.on(t).render(lead(body)); err != nil {
-			fail(w, err)
-			return true
-		}
-		if x.Years, err = s.years(p.ID); err != nil {
 			fail(w, err)
 			return true
 		}
 		rows = append(rows, x)
 	}
-	s.html(w, r, "topic", title, map[string]any{"Topic": title, "Rows": rows})
+	s.html(w, r, "topic", bare+" · "+view.Shown(), map[string]any{"Topic": bare, "Rows": rows, "View": view})
 	return true
 }
 
@@ -470,9 +871,14 @@ func (s *Store) years(page int64) (l []string, err error) {
 }
 
 // subwikiData names the subwiki of a page and where else its topic has a page.
-func subwikiData(s *Server, _ *http.Request, u *User, page string, d map[string]any) error {
+func subwikiData(s *Server, r *http.Request, u *User, page string, d map[string]any) error {
 	p, _ := d["P"].(*Page)
 	if p == nil {
+		if in, _ := d["In"].(string); in != "" {
+			if all, err := s.subwikis(); err == nil {
+				d["InName"] = home(all, in).Shown()
+			}
+		}
 		return nil
 	}
 	all, err := s.subwikis()
@@ -480,33 +886,52 @@ func subwikiData(s *Server, _ *http.Request, u *User, page string, d map[string]
 		return err
 	}
 	in, bare := within(all, p.Title)
+	if w := home(all, p.Title); w != nil {
+		d["InName"] = w.Shown()
+	}
 	if in != nil {
 		d["Subwiki"], d["Keeps"] = in, in.Source
-		d["Fixed"] = in.Source && (p.ID == 0 || u != nil && in.refuses(u) != nil)
-		d["Title"] = bare + " · " + in.Name
-	} else if name, ok := charterOf(p.Title); ok {
-		d["Charter"] = name
+		d["Fixed"] = in.View || in.Source && (p.ID == 0 || u != nil && in.refuses(u) != nil)
+		d["Title"] = in.plainBare(bare) + " · " + in.Shown()
+	} else if slices.ContainsFunc(all, func(w Subwiki) bool { return w.Name == p.Title }) {
+		d["Charter"] = p.Title
+		for _, w := range all {
+			if w.Name == p.Title {
+				d["CharterName"], d["IsView"] = w.Shown(), w.View
+			}
+		}
 	}
 	if page == "view" && fold(p.Title) != "index" { // the front page is not about a subject
-		t, err := s.topics([]string{fold(bare)})
+		titles, err := s.sameTitle(all, in.plainBare(bare))
 		if err != nil {
 			return err
 		}
 		type also struct{ Name, Title string }
 		var l []also
-		if x := t[fold(bare)]; x != nil {
-			for _, t := range x.Pages {
-				if w, _ := within(all, t); w != nil && t != p.Title {
-					l = append(l, also{w.Name, t})
-				}
+		for _, t := range titles {
+			if w, _ := within(all, t); t == p.Title {
+				continue
+			} else if w != nil {
+				l = append(l, also{w.Shown(), t})
+			} else if !slices.ContainsFunc(all, func(x Subwiki) bool { return x.Name == t }) {
+				l = append(l, also{"a page outside the subwikis", t})
 			}
 		}
-		d["AlsoIn"], d["Topic"] = l, bare
+		if c, err := r.Cookie("elsewhere"); err == nil && c.Value == "1" {
+			d["Elsewhere"] = true
+		}
+		if d["Topic"] = in.plainBare(bare); d["Elsewhere"] == true || d["Charter"] != nil {
+			d["AlsoIn"] = l
+		}
+		d["SameTitle"] = len(l)
 	}
 	return nil
 }
 
 func subwikiView(s *Server, w http.ResponseWriter, r *http.Request, p *Page, _ int64) bool {
+	if showInView(s, w, r, p.Title) {
+		return true
+	}
 	if !r.URL.Query().Has("edit") {
 		return false
 	}
@@ -543,6 +968,16 @@ func (s *Server) listSubwikis(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listSubwiki(w http.ResponseWriter, r *http.Request) {
+	all, _ := s.subwikis()
+	for _, x := range all {
+		if now := renamed(all, r.PathValue("name")); fold(x.Name) == fold(now) && x.View {
+			http.Redirect(w, r, pageURL(x.Name), http.StatusFound)
+			return
+		} else if fold(x.Name) == fold(now) && fold(now) != fold(r.PathValue("name")) {
+			http.Redirect(w, r, "/subwikis/"+inPath(x.Name), http.StatusFound)
+			return
+		}
+	}
 	after, f := r.URL.Query().Get("after"), fold(r.PathValue("name"))
 	const n = 300
 	rows, err := s.r.Query(`select p.title, n.name from names n join pages p on p.name=n.id where n.name>? and n.name<? and p.deleted=0 order by n.name limit ?`, max(f+"/", after), f+"0", n)
@@ -584,7 +1019,9 @@ func sortFiles(s *Server, files []string) error {
 	}
 	names := map[string]*Subwiki{}
 	for i, c := range charters {
-		names[slugOf(c.Name)] = &charters[i]
+		if !c.View {
+			names[slugOf(c.Name)] = &charters[i]
+		}
 	}
 	// The texts can be larger than the memory of a small server, so they wait in a file beside the
 	// wiki, and only the place of each line is kept here.
@@ -908,4 +1345,136 @@ func refresh(tx *sql.Tx, id int64, title string) error {
 		}
 	}
 	return nil
+}
+
+// ---- Plain names
+
+// renameSubwiki gives a subwiki a plain name and takes the folder of its language out of the titles.
+// The full name and the language go to the top of its page, so that links with the old titles still lead right.
+func renameSubwiki(s *Server, args []string) error {
+	if len(args) < 2 || len(args) > 3 {
+		return errors.New("give the old name, the new one and, if its pages stand in a folder such as fr/, the language")
+	}
+	old, name, lang := cleanTitle(args[0]), cleanTitle(args[1]), ""
+	if len(args) == 3 {
+		if lang = args[2]; len(lang) != 2 {
+			return errors.New("a language has two letters, such as fr")
+		}
+	}
+	tx, err := s.w.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	p, err := findIn(tx, old)
+	if err != nil {
+		return fmt.Errorf("%s: %w", old, err)
+	}
+	if is, err := isCharter(tx, p.ID); err != nil || !is {
+		return fmt.Errorf("%s is not a subwiki", old)
+	}
+	old = p.Title
+	if fold(old) != fold(name) {
+		if _, err = findIn(tx, name); err != sql.ErrNoRows {
+			return fmt.Errorf("there is a page %s", name)
+		}
+	}
+	var b []byte
+	if err = tx.QueryRow(`select text from revisions where id=?`, p.Rev).Scan(&b); err != nil {
+		return err
+	}
+	text, err := unpack(b)
+	if err != nil {
+		return err
+	}
+	more := ""
+	if head, _ := split(text); name != old && !fullRe.MatchString(head) {
+		more = "title: " + old + "\n"
+	}
+	if lang != "" {
+		more += "language: " + lang + "\n"
+	}
+	text = strings.Replace(text, "---\n", "---\n"+more, 1)
+
+	// All names first: links and lists lead to them by number, so they follow by themselves.
+	from, to := fold(old)+"/", fold(name)+"/"
+	cut := func(col string) string { // ?1 is what the title begins with, ?2 what it gets instead, ?3 "fr/"
+		return `?2 || case when ?3<>'/' and substr(` + col + `, length(?1)+1, 3)=?3 then substr(` + col + `, length(?1)+4) else substr(` + col + `, length(?1)+1) end`
+	}
+	low, high := from, from[:len(from)-1]+"0"
+	rows, err := tx.Query(`select n.id, n.name, `+cut("n.name")+` from names n where n.name>?4 and n.name<?5`, from, to, lang+"/", low, high)
+	if err != nil {
+		return err
+	}
+	type row struct {
+		id       int64
+		was, now string
+	}
+	var l []row
+	for rows.Next() {
+		var x row
+		if err = rows.Scan(&x.id, &x.was, &x.now); err != nil {
+			return err
+		}
+		if x.was != x.now {
+			l = append(l, x)
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for _, x := range l {
+		var taken int64
+		if err = tx.QueryRow(`select id from names where name=?`, x.now).Scan(&taken); err == sql.ErrNoRows {
+			_, err = tx.Exec(`update names set name=? where id=?`, x.now, x.id)
+		} else if err == nil { // only linked until now, or a real clash
+			var both bool
+			if err = tx.QueryRow(`select exists(select 1 from pages where name=?) and exists(select 1 from pages where name=?)`, taken, x.id).Scan(&both); err == nil && both {
+				return fmt.Errorf("%s and %s would have the same title, so nothing was changed", x.was, x.now)
+			}
+			for _, q := range []string{`insert or ignore into links select ?1, page from links where name=?2`, `delete from links where name=?2 and ?1<>0`, `update pages set name=?1 where name=?2`} {
+				if err == nil {
+					_, err = tx.Exec(q, taken, x.id)
+				}
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+	r, err := tx.Exec(`update pages set title=`+cut("title")+` where id in (select p.id from names n join pages p on p.name=n.id where n.name>?4 and n.name<?5) and lower(substr(title,1,length(?1)))=lower(?1)`,
+		old+"/", name+"/", lang+"/", to, to[:len(to)-1]+"0")
+	if err != nil {
+		return err
+	}
+	n, _ := r.RowsAffected()
+	if err = retitleRaw(tx, p, name); err != nil {
+		return err
+	}
+	x, err := tx.Exec(`insert into revisions(page,time,author,comment,size,text) values(?,?,'import',?,?,?)`, p.ID, time.Now().Unix(), "Renamed from "+old, len(text), pack(text))
+	if err != nil {
+		return err
+	}
+	rev, _ := x.LastInsertId()
+	if _, err = tx.Exec(`update pages set rev=? where id=?`, rev, p.ID); err != nil {
+		return err
+	}
+	if err = unindex(tx, p.ID); err != nil {
+		return err
+	}
+	if err = index(tx, p.ID, name, text); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err == nil {
+		fmt.Printf("%s is %s now, with %s pages. Links with the old titles still work.\n", old, name, number(int(n)))
+	}
+	return err
+}
+
+func retitleRaw(tx *sql.Tx, p *Page, title string) error {
+	n, err := nameID(tx, fold(title))
+	if err == nil {
+		_, err = tx.Exec(`update pages set title=?, name=? where id=?`, title, n, p.ID)
+	}
+	return err
 }

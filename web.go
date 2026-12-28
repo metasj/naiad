@@ -41,14 +41,28 @@ type Server struct {
 	*Store
 	name, files string
 	page        string // the page whose text is shown, for links that depend on it
+	inside      string // what the titles of its subwiki begin with, or nothing
 }
 
 // on gives a server that shows the text of one page.
-func (s *Server) on(title string) *Server { c := *s; c.page = title; return &c }
+func (s *Server) on(title string) *Server {
+	c := *s
+	c.page, c.inside = title, ""
+	if title != "" {
+		c.inside = insideOf(s.Store, title)
+	}
+	return &c
+}
 
 func copyAll(w io.Writer, r io.Reader) error { _, err := io.Copy(w, r); return err }
 
-func pageURL(title string) string { return "/w/" + strings.ReplaceAll(inPath(title), "%20", "_") }
+func pageURL(title string) string {
+	at := "/w/"
+	if hasShort(title) {
+		at, title = "/"+title[:2], title[2:]
+	}
+	return at + strings.ReplaceAll(inPath(title), "%20", "_")
+}
 
 // inPath writes a title or a tag so that it can end an address, such as /list/links/ and the title.
 // Templates have it too. Without it, a ? or # in the title would cut the address short.
@@ -118,14 +132,22 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 	}
 	href, class, part := "", "", ""
 	if target != "" {
-		href = pageURL(cleanTitle(target))
-		if t, ok := l.to[fold(target)]; ok {
-			t, part, _ = strings.Cut(t, "#")
-			href = pageURL(t)
+		title := cleanTitle(target)
+		t, led := l.to[fold(target)]
+		if led {
+			title, part, _ = strings.Cut(t, "#")
 		}
+		inside := l.s.inside
+		own := inside == "" || hasShort(title) || strings.HasPrefix(fold(title)+"/", fold(inside))
 		if !l.exist[fold(target)] {
 			class = ` class="new"`
+			if !own && !led {
+				title = inside + title // it would be a page of the same subwiki
+			}
+		} else if !own {
+			class = ` class="out"`
 		}
+		href = pageURL(title)
 	}
 	if len(n.Fragment) > 0 {
 		part = string(n.Fragment)
@@ -153,7 +175,7 @@ func basicImage(_ *Server, w util.BufWriter, target, label string, _ bool) {
 }
 
 // fixedPrefixes lists page prefixes whose titles are referenced by other pages and cannot be renamed.
-var fixedPrefixes = []string{"tag:", "source:", "captions:", "data:"}
+var fixedPrefixes = []string{"t/", "source:", "captions:", "data:"}
 
 func hasFixedPrefix(t string) bool {
 	f := fold(t)
@@ -345,10 +367,14 @@ func from(r *http.Request) string {
 // The address is written anew, because http.Redirect shortens /w/../\x to /\x, which browsers read as another site.
 func nextPage(next string) string {
 	u, err := url.Parse(next)
-	if err != nil || !strings.HasPrefix(next, "/w/") {
+	if err != nil || !strings.HasPrefix(next, "/") {
 		return "/"
 	}
-	to := pageURL(strings.TrimPrefix(u.Path, "/w/"))
+	title, ok := titleIn(u.Path)
+	if !ok {
+		return "/"
+	}
+	to := pageURL(title)
 	if u.RawQuery != "" {
 		to += "?" + u.RawQuery
 	}
@@ -389,7 +415,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 
 // ---- Pages
 
-var funcs = template.FuncMap{
+var funcs = template.FuncMap{"num": number, "bare": func(inside any, title string) string { p, _ := inside.(string); return strings.TrimPrefix(title, p) },
 	"url": pageURL, "inpath": inPath, "esc": url.QueryEscape,
 	"date": func(t int64) string { return time.Unix(t, 0).UTC().Format("2006-01-02 15:04") },
 }
@@ -397,6 +423,12 @@ var funcs = template.FuncMap{
 func (s *Server) html(w http.ResponseWriter, r *http.Request, name, title string, data map[string]any) {
 	u := s.user(r)
 	data["Wiki"], data["Title"], data["User"], data["Path"] = s.name, title, u, r.URL.EscapedPath()
+	if p, _ := data["P"].(*Page); p != nil && data["Inside"] == nil {
+		data["Inside"] = insideOf(s.Store, p.Title)
+	}
+	if t, _ := data["Inside"].(string); t != "" {
+		data["In"] = strings.TrimSuffix(t, "/")
+	}
 	for _, m := range modules {
 		if m.Data != nil {
 			if err := m.Data(s, r, u, name, data); err != nil {
@@ -478,6 +510,14 @@ func brief(text string) (first, source string) {
 
 func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 	title, q := r.PathValue("title"), r.URL.Query()
+	if hasShort(cleanTitle(title)) && strings.HasPrefix(r.URL.Path, "/w/") && !q.Has("raw") { // such as /w/tag:grain
+		to := pageURL(cleanTitle(title))
+		if r.URL.RawQuery != "" {
+			to += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, to, http.StatusFound)
+		return
+	}
 	u := s.user(r)
 	p, err := s.find(title)
 	missing := err != nil || p.Deleted
@@ -495,7 +535,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-	} else if clean := pageURL(p.Title); clean != pageURL(strings.TrimPrefix(r.URL.Path, "/w/")) && !q.Has("raw") {
+	} else if clean := pageURL(p.Title); clean != pageURL(title) && !q.Has("raw") {
 		if r.URL.RawQuery != "" {
 			clean += "?" + r.URL.RawQuery
 		}
@@ -550,7 +590,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if missing {
-			p.Text = "# " + p.Title + "\n\n"
+			p.Text = "# " + strings.TrimPrefix(p.Title, insideOf(s.Store, p.Title)) + "\n\n"
 		}
 		s.html(w, r, "edit", p.Title, map[string]any{"P": p, "Base": p.Rev})
 	case q.Has("history"):
@@ -687,11 +727,12 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	var l []string
 	var last int64
 	var err error
-	head := ""
+	head, inside := "", ""
 	switch kind {
 	case "links":
 		key = cleanTitle(key)
-		head = "Pages that link to " + key
+		inside = insideOf(s.Store, key)
+		head = "Pages that link to " + strings.TrimPrefix(key, inside)
 		l, last, err = s.linked(&Page{Title: key}, key, after, n)
 	case "tag":
 		head = "Pages tagged " + key
@@ -708,7 +749,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	if len(l) < n {
 		last = 0
 	}
-	s.html(w, r, "list", head, map[string]any{"L": l, "Next": last})
+	s.html(w, r, "list", head, map[string]any{"L": l, "Next": last, "Inside": inside})
 }
 
 // Change is one line of recent changes. A module can add lines of another kind.
@@ -736,7 +777,14 @@ func (s *Server) recent(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) find_(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.FormValue("q"))
-	if q != "" && !r.Form.Has("all") {
+	inside := s.insideNamed(r.FormValue("in"))
+	if q != "" && inside != "" && !r.Form.Has("all") {
+		if p, err := s.find(inside + q); err == nil && !p.Deleted {
+			http.Redirect(w, r, pageURL(p.Title), http.StatusFound)
+			return
+		}
+	}
+	if q != "" && inside == "" && !r.Form.Has("all") {
 		if p, err := s.find(q); err == nil && !p.Deleted {
 			http.Redirect(w, r, pageURL(p.Title), http.StatusFound)
 			return
@@ -747,7 +795,7 @@ func (s *Server) find_(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	start := time.Now()
-	hits, n, err := s.search(q, 20)
+	hits, n, err := s.search(q, 20, inside)
 	if err != nil {
 		fail(w, err)
 		return
@@ -755,7 +803,15 @@ func (s *Server) find_(w http.ResponseWriter, r *http.Request) {
 	for i := range hits {
 		hits[i].Text = snippet(hits[i].Text, q)
 	}
-	s.html(w, r, "search", "Search: "+q, map[string]any{"Q": q, "Hits": hits, "N": n, "More": n >= rankCap, "Ms": time.Since(start).Milliseconds(), "Valid": validTitle(cleanTitle(q))})
+	s.html(w, r, "search", "Search: "+q, map[string]any{"Q": q, "Hits": hits, "N": n, "More": n >= rankCap, "Ms": time.Since(start).Milliseconds(), "Valid": validTitle(cleanTitle(q)), "Inside": inside})
+}
+
+// insideNamed is insideOf for a name that came with a request.
+func (s *Server) insideNamed(name string) string {
+	if name == "" {
+		return ""
+	}
+	return insideOf(s.Store, cleanTitle(name))
 }
 
 // write takes a page from the editor (a form) or from a tool (PUT with the text as body).
@@ -895,6 +951,7 @@ func (s *Server) handler() http.Handler {
 	m.HandleFunc("GET /w/{title...}", s.view)
 	m.HandleFunc("POST /w/{title...}", s.write)
 	m.HandleFunc("PUT /w/{title...}", s.write)
+	shortRoutes(m, s.view, s.write)
 	m.HandleFunc("GET /list/{kind}/{key...}", s.list)
 	m.HandleFunc("GET /search", s.find_)
 	m.HandleFunc("GET /recent", s.recent)
@@ -908,7 +965,7 @@ func (s *Server) handler() http.Handler {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	})
 	m.HandleFunc("GET /suggest", func(w http.ResponseWriter, r *http.Request) {
-		l, err := s.suggest(r.FormValue("q"))
+		l, err := s.suggest(r.FormValue("q"), s.insideNamed(r.FormValue("in")))
 		if err != nil {
 			fail(w, err)
 			return
@@ -927,7 +984,7 @@ func (s *Server) handler() http.Handler {
 		for _, t := range r.PostForm["t"] {
 			names = append(names, fold(t))
 		}
-		have, err := s.exist(names)
+		have, _, err := leadOn(s.on(cleanTitle(r.PostForm.Get("in"))), names)
 		if err != nil {
 			fail(w, err)
 			return
@@ -941,13 +998,29 @@ func (s *Server) handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(missing)
 	})
+	// Where a link to t leads from a page of the subwiki in. The editor opens links with it.
+	m.HandleFunc("GET /to", func(w http.ResponseWriter, r *http.Request) {
+		at := s.on(cleanTitle(r.FormValue("in")))
+		t := cleanTitle(r.FormValue("t"))
+		have, to, err := leadOn(at, []string{fold(t)})
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if x, _, _ := strings.Cut(to[fold(t)], "#"); x != "" {
+			t = x
+		} else if inside := at.inside; !have[fold(t)] && !hasShort(t) {
+			t = inside + strings.TrimPrefix(t, inside)
+		}
+		http.Redirect(w, r, pageURL(t), http.StatusFound)
+	})
 	m.HandleFunc("POST /preview", func(w http.ResponseWriter, r *http.Request) {
 		if s.user(r) == nil {
 			http.Error(w, "Sign in first.", http.StatusUnauthorized)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
-		h, err := s.render(r.PostFormValue("text"))
+		h, err := s.on(cleanTitle(r.PostFormValue("in"))).render(r.PostFormValue("text"))
 		if err != nil {
 			fail(w, err)
 			return

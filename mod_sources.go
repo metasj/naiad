@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ---- Sources
@@ -20,24 +21,50 @@ import (
 //
 //	Britannica, 3rd Ed. (1797), vol. 17, p. 791. [source]
 //
-// [source] leads to the page about the whole import, such as source:Britannica 3rd Ed. The top of that
-// page names the work, gives its short name, and lists the sentences it covers, which the articles then
-// need not repeat. Whatever else their notes say stands small below the text. The stored texts stay as
-// they are, and a work without such a page is shown as before.
+// [source] leads to the page about the work, such as Britannica/Encyclopædia Britannica, third edition.
+// Its top gives the short name of the work ("label:") and lists the sentences that hold for all of it
+// ("hide:"), which the articles then need not repeat. Whatever else their notes say stands small below
+// the text. The stored texts stay as they are, and a work without these two is shown as before.
+// Older wikis had this on a page of its own, such as source:Britannica 3rd Ed.
 
 func init() {
 	laidOut = shortHead
+	mayAdd = func(p *Page) bool { return editionText(p.Title, p.Text) }
 	register(Module{
-		Name: "sources",
-		Data: sourceData,
+		Name:   "sources",
+		Data:   sourceData,
+		Schema: `create table if not exists editions(page integer primary key)`,
+		Move:   moveSources,
+		Index: func(tx *sql.Tx, page int64, title, text string) error {
+			_, err := tx.Exec(`delete from editions where page=?`, page)
+			if err == nil && editionText(title, text) {
+				_, err = tx.Exec(`insert into editions values(?)`, page)
+			}
+			return err
+		},
 		Saved: func(tx *sql.Tx, p *Page, was int64) error {
-			if !strings.HasPrefix(strings.ToLower(p.Title), "source:") {
+			var is bool
+			if err := tx.QueryRow(`select exists(select 1 from editions where page=?)`, p.ID).Scan(&is); err != nil {
+				return err
+			}
+			if !is && was != 0 { // it may have been one until now
+				var b []byte
+				if err := tx.QueryRow(`select text from revisions where id=?`, was).Scan(&b); err != nil {
+					return err
+				}
+				old, err := unpack(b)
+				if err != nil {
+					return err
+				}
+				is = editionText(p.Title, old)
+			}
+			if !is {
 				return nil
 			}
 			var admin bool // its top sets the first line of thousands of articles
 			tx.QueryRow(`select u.admin from users u join revisions r on r.author=u.name where r.id=?`, p.Rev).Scan(&admin)
 			if !admin {
-				return Refused("Only admins can change the page about an import. Everyone can comment on it.")
+				return Refused("Only admins can change this page, because the first line of many articles comes from \"label:\" and \"hide:\" at its top. Everyone can comment on it.")
 			}
 			return nil
 		},
@@ -195,9 +222,9 @@ func (r Ref) Year() string {
 	return ""
 }
 
-// ---- The pages about whole imports
+// ---- The pages about whole works
 
-// Source is a page such as source:Britannica 3rd Ed.
+// Source is a page such as Britannica/Encyclopædia Britannica, third edition.
 type Source struct {
 	Title string
 	Of    string   // the work, or the beginning of the titles of its parts
@@ -206,12 +233,20 @@ type Source struct {
 	Says  []string // the sentences in articles that this page makes needless
 }
 
-var sourceField = regexp.MustCompile(`(?m)^(of|in|short):[ \t]*(.+?)[ \t]*$`)
-var saysRe = regexp.MustCompile(`(?m)^says:[ \t]*\n((?:[ \t]*- .*(?:\n|$))+)`)
+// editionText tells whether a page with this title and text says how a work is cited.
+func editionText(title, text string) bool {
+	head, _ := split(text)
+	return strings.Contains(title, "/") && editionRe.MatchString(head)
+}
+
+var editionRe = regexp.MustCompile(`(?m)^(?:label:[ \t]*\S|hide:[ \t]*$)`)
+var sourceField = regexp.MustCompile(`(?m)^(of|in|short|label):[ \t]*(.+?)[ \t]*$`)
+var saysRe = regexp.MustCompile(`(?m)^(?:says|hide):[ \t]*\n((?:[ \t]*- .*(?:\n|$))+)`)
 
 func readSource(title, text string) (x Source) {
 	head, _ := split(text)
 	x.Title = title
+	x.In, x.Of, _ = strings.Cut(title, "/")
 	for _, m := range sourceField.FindAllStringSubmatch(head+"\n", -1) {
 		v := strings.Trim(m[2], `"`)
 		switch m[1] {
@@ -219,7 +254,7 @@ func readSource(title, text string) (x Source) {
 			x.Of = v
 		case "in":
 			x.In = v
-		case "short":
+		case "short", "label":
 			x.Short = v
 		}
 	}
@@ -240,7 +275,7 @@ type keptSources struct {
 
 // sources reads the pages about imports, again only when one of them has changed.
 func (s *Store) sources() ([]Source, error) {
-	const which = ` from names n join pages p on p.name=n.id join revisions r on r.id=p.rev where n.name>'source:' and n.name<'source;' and p.deleted=0 and r.hidden=0 order by n.name`
+	const which = ` from editions e cross join pages p on p.id=e.page cross join names n on n.id=p.name cross join revisions r on r.id=p.rev where p.deleted=0 and r.hidden=0 order by n.name`
 	rows, err := s.r.Query(`select p.title, p.rev` + which)
 	if err != nil {
 		return nil, err
@@ -331,15 +366,16 @@ func (r Ref) place(x *Source, short, in, year string) string {
 
 // sourceLine is the line above the title. in is the subwiki of the page, or nil.
 func (s *Server) sourceLine(h Head, x *Source, short string, in *Subwiki) (template.HTML, error) {
-	name, t := "", ""
-	if in != nil {
-		name, t = in.Name, "[["+in.Charter()+"|"+in.Name+"]]"
+	name, before := "", ""
+	if in != nil { // written out, because [[Britannica]] in the Britannica leads to its article on the plant
+		name = in.Name
+		before = `<a href="` + template.HTMLEscapeString(pageURL(in.Charter())) + `">` + template.HTMLEscapeString(in.Shown()) + `</a>`
 		if short != "" || !strings.EqualFold(x.In, name) {
-			t += ", "
+			before += ", "
 		}
 	}
-	line, err := s.oneLine(t + h.place(x, short, name, h.Year()))
-	return line + template.HTML(` [<a href="`+template.HTMLEscapeString(pageURL(x.Title))+`"><i>source</i></a>]`), err
+	line, err := s.oneLine(h.place(x, short, name, h.Year()))
+	return template.HTML(before) + line + template.HTML(` [<a href="`+template.HTMLEscapeString(pageURL(x.Title))+`"><i>source</i></a>]`), err
 }
 
 // oneLine lays out a line of Markdown without a paragraph around it.
@@ -490,4 +526,138 @@ func sourceData(s *Server, _ *http.Request, _ *User, page string, d map[string]a
 	}
 	d["Others"] = l
 	return nil
+}
+
+// ---- Older wikis
+
+// moveSources puts what the pages source:NAME said onto the pages of the works.
+func moveSources(tx *sql.Tx) error {
+	rows, err := tx.Query(`select p.id, p.title, r.text from names n join pages p on p.name=n.id join revisions r on r.id=p.rev where n.name>'source:' and n.name<'source;' and p.deleted=0`)
+	if err != nil {
+		return err
+	}
+	var l []*Page
+	for rows.Next() {
+		p := &Page{}
+		var b []byte
+		if err = rows.Scan(&p.ID, &p.Title, &b); err != nil {
+			return err
+		}
+		if p.Text, err = unpack(b); err != nil {
+			return err
+		}
+		l = append(l, p)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for _, p := range l {
+		head, body := split(p.Text)
+		if !strings.Contains("\n"+head, "\nof:") {
+			continue // moved already, or never one
+		}
+		x := readSource(p.Title, p.Text)
+		keys := ""
+		if x.Short != "" {
+			keys = "label: " + x.Short + "\n"
+		}
+		if keys += "hide:\n"; len(x.Says) > 0 {
+			for _, t := range x.Says {
+				keys += "  - " + yamlLine(t) + "\n"
+			}
+		}
+		title := x.Of
+		if x.In != "" {
+			title = x.In + "/" + x.Of
+		}
+		work, err := findIn(tx, title)
+		if err == sql.ErrNoRows {
+			if work.Name, err = nameID(tx, fold(title)); err != nil {
+				return err
+			}
+			r, err := tx.Exec(`insert into pages(title,name,rev) values(?,?,0)`, title, work.Name)
+			if err != nil {
+				return err
+			}
+			work.ID, _ = r.LastInsertId()
+			work.Title, work.Text = title, "# "+x.Of+"\n"
+		} else if err != nil {
+			return err
+		} else {
+			var b []byte
+			if err = tx.QueryRow(`select text from revisions where id=?`, work.Rev).Scan(&b); err != nil {
+				return err
+			}
+			if work.Text, err = unpack(b); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.Exec(`update pages set deleted=0 where id=?`, work.ID); err != nil {
+			return err
+		}
+		if err = rewrite(tx, work, mergeEdition(work.Text, keys, body), "With what was on "+p.Title); err != nil {
+			return err
+		}
+		if err = rewrite(tx, p, "---\ntags: redirect\n---\nSee [["+work.Title+"]].\n", "Now on "+work.Title); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func yamlLine(t string) string {
+	if strings.ContainsAny(t, `:#"'`) {
+		return `"` + strings.ReplaceAll(t, `"`, `'`) + `"`
+	}
+	return t
+}
+
+// mergeEdition adds the keys to the top of a work's page, and the words about the import after its first paragraph.
+func mergeEdition(text, keys, more string) string {
+	head, body := split(text)
+	body = strings.TrimLeft(body, "\n")
+	title := ""
+	if strings.HasPrefix(body, "# ") {
+		title, body, _ = strings.Cut(body, "\n")
+		title += "\n\n"
+	}
+	more = strings.TrimSpace(more)
+	if strings.HasPrefix(more, "# ") {
+		_, more, _ = strings.Cut(more, "\n")
+	}
+	first, rest, _ := strings.Cut(strings.TrimSpace(body), "\n\n")
+	if strings.HasPrefix(first, "#") || strings.HasPrefix(first, "- ") || strings.HasPrefix(first, "|") {
+		first, rest = "", strings.TrimSpace(body)
+	}
+	out := "---\n" + keys
+	if head = strings.TrimSpace(head); head != "" {
+		out += head + "\n"
+	}
+	out += "---\n" + title
+	for _, p := range []string{first, strings.TrimSpace(more), rest} {
+		if p = strings.TrimSpace(p); p != "" {
+			out += p + "\n\n"
+		}
+	}
+	return strings.TrimRight(out, "\n") + "\n"
+}
+
+// rewrite adds a version of a page that keeps the date of the one before.
+func rewrite(tx *sql.Tx, p *Page, text, comment string) error {
+	r, err := tx.Exec(`insert into revisions(page,time,author,comment,size,text) values(?,?,'import',?,?,?)`, p.ID, time.Now().Unix(), comment, len(text), pack(text))
+	if err != nil {
+		return err
+	}
+	was := p.Rev
+	p.Rev, _ = r.LastInsertId()
+	if _, err = tx.Exec(`update pages set rev=? where id=?`, p.Rev, p.ID); err != nil {
+		return err
+	}
+	if err = unindex(tx, p.ID); err != nil {
+		return err
+	}
+	if err = index(tx, p.ID, p.Title, text); err != nil || was == 0 {
+		return err
+	}
+	return keepDate(tx, p.Rev, was)
 }

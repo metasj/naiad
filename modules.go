@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"database/sql"
+	"fmt"
 	"html/template"
 	"io/fs"
 	"net/http"
@@ -22,6 +23,7 @@ type Module struct {
 	Name     string
 	Schema   string                                                                           // its own tables
 	Start    func(s *Store) error                                                             // brings an older wiki file up to date
+	Move     func(tx *sql.Tx) error                                                           // gives pages of an older wiki file their new names
 	Index    func(tx *sql.Tx, page int64, title, text string) error                           // the current text of a page has gone into links, tags and search
 	Exist    func(s *Store, names []string, have map[string]bool) error                       // marks more names as having something to show
 	Follow   func(*Server, []string, map[string]bool, map[string]string) error                // adds to what leads found: the title, or title#section, that a name stands for
@@ -105,18 +107,36 @@ func cspPolicy() string {
 	return strings.Join(parts, "; ")
 }
 
+// languageNamed gives the name of a language that is a folder in titles, as fr in Encyclopédie/fr/Blé.
+var languageNamed = func(code string) string { return "" }
+
+// insideOf gives what the titles of a subwiki begin with, "Britannica/", if the page is one of its pages or
+// its landing page. There, its own pages are meant and shown by their bare names.
+var insideOf = func(s *Store, page string) string { return "" }
+
+// suggestOthers gives titles outside a subwiki that begin with start, in full.
+var suggestOthers = func(s *Store, start, inside string) ([]string, error) { return nil, nil }
+
+// placesIn gives a function that tells the subwiki of a title, or noGroup, and its language.
+// An empty group is for a page that lists leave out. shown gives the name of a group that readers see.
+var placesIn func(s *Store) (place func(title string) (group, lang string), shown func(group string) string, err error)
+
+const noGroup = "-" // pages outside the subwikis and collections
+
 // Things a module can do in place of the basic version.
 var (
-	embedImage = basicImage   // writes ![[file.jpg|label]]
-	sendImage  = basicFile    // answers /f/NAME
-	plainBoxes = basicBoxes   // writes out :::infobox blocks as lines
-	merge      = basicMerge   // joins two edits of the same version
-	pick       = basicPick    // finds the version that ?rev= asks for
-	newest     = "r.id desc"  // puts the versions r of a page in order, the current one first
-	signed     = basicSigned  // says who wrote a version
-	dated      = basicDated   // gives the date of a text published long ago; "" for an ordinary one
-	leads      = basicLeads   // says which names that s.page links to exist, and which of them lead to another title than they say
-	laidOut    = basicLaidOut // gives the text that a view of p lays out
+	embedImage  = basicImage                          // writes ![[file.jpg|label]]
+	sendImage   = basicFile                           // answers /f/NAME
+	plainBoxes  = basicBoxes                          // writes out :::infobox blocks as lines
+	merge       = basicMerge                          // joins two edits of the same version
+	pick        = basicPick                           // finds the version that ?rev= asks for
+	newest      = "r.id desc"                         // puts the versions r of a page in order, the current one first
+	signed      = basicSigned                         // says who wrote a version
+	dated       = basicDated                          // gives the date of a text published long ago; "" for an ordinary one
+	leads       = basicLeads                          // says which names that s.page links to exist, and which of them lead to another title than they say
+	laidOut     = basicLaidOut                        // gives the text that a view of p lays out
+	mayAdd      = func(p *Page) bool { return false } // whether admins may add p by hand where pages come in bulk
+	notArticles = "0"                                 // the pages that no topical tag is missing from, in SQL
 )
 
 func basicLaidOut(s *Server, p *Page) string { return p.Text }
@@ -188,4 +208,13 @@ func asset(name string) ([]byte, bool) {
 		}
 	}
 	return b, err == nil
+}
+
+// number writes 12,345.
+func number(n int) string {
+	t := fmt.Sprint(n)
+	for i := len(t) - 3; i > 0; i -= 3 {
+		t = t[:i] + "," + t[i:]
+	}
+	return t
 }

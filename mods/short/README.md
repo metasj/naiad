@@ -2,7 +2,7 @@
 
 Shows definitions in the company they have in print. A subwiki of kind `source` turns it on in its charter:
 
-    definitions under: 200 words
+    columns: 200
 
 An entry shorter than that opens a page with its neighbours, in the order of print, lightly marked. A page holds whole printed pages, at least 1,000 words of definitions; longer articles in between are a line of links. Texts, addresses and histories stay as they are. `?alone` shows an entry by itself with its comments.
 

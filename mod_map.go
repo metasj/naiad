@@ -198,19 +198,26 @@ type book struct {
 	list []*placed
 }
 
-// makeMap draws up the pictures of a subwiki. An overlay also shows what it draws on: every edition
+// makeMap draws up the pictures of a subwiki. A view shows what it draws on: every edition
 // from before its year, with links to the articles where they are.
 func makeMap(q queryer, w Subwiki) ([]*mapView, error) {
 	topics, err := readTopics(q, w)
 	if err != nil {
 		return nil, err
 	}
-	books, err := readBooks(q, w.Name, "")
+	var books []book
+	if !w.View {
+		if books, err = readBooks(q, w.Name, ""); err != nil {
+			return nil, err
+		}
+	}
+	all, err := subwikis(q)
 	if err != nil {
 		return nil, err
 	}
 	mixed := false
 	for _, from := range w.DrawsOn {
+		from = renamed(all, from)
 		if fold(from) == fold(w.Name) {
 			continue
 		}

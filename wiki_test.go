@@ -19,6 +19,10 @@ func setup(t *testing.T) (*Server, func(method, path, token, body string, h ...s
 	if err != nil {
 		t.Fatal(err)
 	}
+	return serve(t, st)
+}
+
+func serve(t *testing.T, st *Store) (*Server, func(method, path, token, body string, h ...string) (*http.Response, string)) {
 	t.Cleanup(func() { st.r.Close(); st.w.Close() }) // Windows removes no open file
 	s := &Server{Store: st, name: "Test"}
 	srv := httptest.NewServer(s.handler())
@@ -236,7 +240,7 @@ func TestLinksToAwkwardNames(t *testing.T) {
 		page := fmt.Sprint("/w/Tagged", i)
 		do("PUT", page, k, "---\ntags:\n  - "+tag+"\n---\nbody\n")
 		_, b := do("GET", page, "", "")
-		if l := append(hrefs(b, "/list/tag/"), hrefs(b, "/w/tag:")...); len(l) != 1 { // the module tags has the second address
+		if l := append(hrefs(b, "/list/tag/"), hrefs(b, "/t/")...); len(l) != 1 { // the module tags has the second address
 			t.Errorf("tag %q: links %q", tag, l)
 		} else if w, b := do("GET", l[0], "", ""); w.StatusCode != 200 || !strings.Contains(b, `href="`+page+`"`) {
 			t.Errorf("tag %q: %s gives %d without its page", tag, l[0], w.StatusCode)

@@ -652,12 +652,12 @@ func (s *Server) images(w http.ResponseWriter, r *http.Request) {
 	out := []string{}
 	if q := strings.TrimSpace(r.FormValue("q")); q != "" {
 		seen := map[string]bool{}
-		l, err := s.suggest(q)
+		l, err := s.suggest(q, "")
 		if err != nil {
 			fail(w, err)
 			return
 		}
-		hits, _, err := s.search(q, 60)
+		hits, _, err := s.search(q, 60, "")
 		if err != nil {
 			hits = nil
 		}
