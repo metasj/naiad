@@ -18,10 +18,15 @@ func (s *Store) bulk() *Bulk {
 	return &Bulk{s: s}
 }
 
+// add keeps to the rules of save. A page that breaks one is not added: the error is then ErrTitle or
+// a Refused, and the next page can follow.
 func (b *Bulk) add(title, text string) error {
-	title = cleanTitle(title)
+	title, text = cleanTitle(title), tidy(text)
 	if !validTitle(title) {
-		return nil
+		return ErrTitle
+	}
+	if err := tooLarge(text); err != nil {
+		return err
 	}
 	if b.tx == nil {
 		tx, err := b.s.w.Begin()
@@ -30,14 +35,18 @@ func (b *Bulk) add(title, text string) error {
 		}
 		b.tx = tx
 	}
-	var id, name, size int64
+	var id, name int64
 	var old []byte
-	err := b.tx.QueryRow(`select p.id, r.size, r.text from pages p join revisions r on r.id=p.rev where p.title=?`, title).Scan(&id, &size, &old)
+	err := b.tx.QueryRow(`select p.id, r.text from pages p join revisions r on r.id=p.rev where p.title=?`, title).Scan(&id, &old)
 	if err == nil {
-		if size == int64(len(text)) {
-			if t, _ := unpack(old); t == text {
-				return nil
-			}
+		t, _ := unpack(old)
+		if t == text {
+			return nil
+		}
+		// Older imports stored texts untidied. That needs a new version only where the top was not understood.
+		was, _ := split(t)
+		if now, _ := split(text); was == now && tidy(t) == text {
+			return nil
 		}
 		if err = unindex(b.tx, id); err != nil {
 			return err
