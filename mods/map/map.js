@@ -113,7 +113,7 @@ function look() {
 const many = () => V.views[V.view].kind === "new"
 const css = c => `rgb(${c})`
 
-const scale = 18000 // bytes in one cell, about 3,000 words
+const scale = 6000 // bytes in one cell, about 1,000 words
 
 // cells says how many cells each article has. On the whole map the texts run on from cell to cell, so that the picture
 // is as large as the work, and an article that shares its only cell may have none. A treatise counts as one article
@@ -194,7 +194,7 @@ function arrange(taller = 1) {
     const used = Math.max(...cols.map(c => c.y + Math.ceil(c.n / wide) * cell)) + 6
     return {count, W, H: used, cell, wide, rows, step, cols, heads, groups, starts: groups.map((g, i) => zoom < 0 ? starts[i] : first), fits: band < bands}
   }
-  for (const cell of narrow ? [8, 6, 5, 4, 3] : [12, 10, 8, 7, 6, 5]) for (const wide of zoom >= 0 ? [Math.round(96 / cell)] : narrow ? [8] : named ? [10] : [10, 8, 7]) {
+  for (const cell of narrow ? [8, 6, 5, 4, 3, 2] : [12, 10, 8, 7, 6, 5, 4, 3]) for (const wide of zoom >= 0 ? [Math.round(96 / cell)] : narrow ? [8] : named ? [10] : [10, 8, 7]) {
     const best = fit(cell, wide)
     if (best.fits) return best
   }
