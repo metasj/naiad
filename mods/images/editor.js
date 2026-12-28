@@ -53,7 +53,8 @@ function change(view,rect,b){
   const box=open(rect,"Image");box.back=()=>view.focus()
   const size=choice("Size",SIZES,b.px?"|"+b.px:""),place=choice("Place",PLACES,b.side?"|"+b.side:""),at=b.at()
   place.s.onchange=()=>{if(place.s.value&&!size.s.value)size.s.value="|260"}
-  const save=()=>{close();view.dispatch({changes:{from:at,to:at+b.to-b.from,insert:`![[${b.file}${size.s.value}${place.s.value}]]`}});view.focus()}
+  const extra=b.extra?.length?"|"+b.extra.join("|"):""
+  const save=()=>{close();view.dispatch({changes:{from:at,to:at+b.to-b.from,insert:`![[${b.file}${size.s.value}${place.s.value}${extra}]]`}});view.focus()}
   const drop=()=>{close();view.dispatch({changes:{from:at,to:Math.min((b.cap?at+b.cap.to-b.from:at+b.to-b.from)+1,view.state.doc.length)}});view.focus()}
   const page=el("a","","Open its page");page.href="/w/"+encodeURIComponent(b.file).replaceAll("%20","_");page.target="_blank";page.rel="noopener"
   const row=el("div","bar"),bar=el("div","bar");row.append(size.l,place.l);bar.append(button("Save",save),button("Remove image",drop),button("Cancel",()=>{close();view.focus()}),page)
@@ -64,7 +65,7 @@ function change(view,rect,b){
 const IMAGE=/^!\[\[([^\]|\n]+\.(?:jpe?g|png|gif|webp))((?:\|[^\]|\n]*)*)\]\]\s*$/i, CAPTION=/^\*(?![*\s]).*[^*\s]\*\s*$/
 class Image extends WidgetType{
   constructor(b){super();this.b=b}
-  eq(o){const a=this.b,b=o.b;return a.file==b.file&&a.px==b.px&&a.side==b.side&&!a.cap==!b.cap&&a.to-a.from==b.to-b.from&&(!a.cap||a.cap.to-a.from==b.cap.to-b.from)}
+  eq(o){const a=this.b,b=o.b;return a.file==b.file&&a.px==b.px&&a.side==b.side&&(a.extra||[]).join("|")==(b.extra||[]).join("|")&&!a.cap==!b.cap&&a.to-a.from==b.to-b.from&&(!a.cap||a.cap.to-a.from==b.cap.to-b.from)}
   toDOM(view){const {b}=this,d=el("div","pic opens"),i=el("img");i.src=src(b.file,b.px&&b.px<=480?960:1440);i.alt=b.file
     if(b.px||b.side)i.style.width=(b.px||260)+"px";if(b.side)d.classList.add(b.side)
     i.onload=()=>view.requestMeasure()
@@ -80,7 +81,9 @@ hooks.kinds.push({name:"image",solid:true,
   match(doc,l){const m=l.text.startsWith("![[")&&l.text.match(IMAGE);if(!m)return null
     const o=m[2].split("|").map(x=>x.trim());let k=l.number+1;while(k<=doc.lines&&!doc.line(k).text.trim())k++
     const c=k>l.number+1&&k<=doc.lines&&CAPTION.test(doc.line(k).text)&&(k==doc.lines||!doc.line(k+1).text.trim())?doc.line(k):null
-    return {from:l.from,to:l.to,file:m[1],px:+o.find(x=>/^\d+$/.test(x))||0,side:o.find(x=>x=="left"||x=="right")||"",cap:c&&{from:c.from,to:c.to}}},
+    const px=+o.find(x=>/^\d+$/.test(x))||0, side=o.find(x=>x=="left"||x=="right")||""
+    const extra=o.filter(x=>x&&!/^\d+$/.test(x)&&x!="left"&&x!="right")
+    return {from:l.from,to:l.to,file:m[1],px,side,extra,cap:c&&{from:c.from,to:c.to}}},
   widget:b=>new Image(b),
   lines:b=>b.cap?[Decoration.line({class:"caption",attributes:b.side?{style:`width:${b.px||260}px;${b.side=="right"?"margin-left:auto":""}`}:{}}).range(b.cap.from)]:[]})
 
