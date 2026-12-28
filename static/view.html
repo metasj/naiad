@@ -1,6 +1,4 @@
-{{template "head" .}}{{if .Old}}<p class="dim">Older version. <a href="{{url .P.Title}}">See the current one</a>.</p>{{end}}{{slot "top" .}}{{if .P.Deleted}}<p class="dim">Deleted. Only admins can read this.</p>{{end}}
+{{template "head" .}}{{if .Old}}<p class="dim">Older version. <a href="{{url .P.Title}}">See the current one</a>.</p>{{end}}{{slot "top" .}}{{if .P.Deleted}}<form method="post" action="/admin" class="bar"><input type="hidden" name="title" value="{{.P.Title}}">Deleted. Only admins can read this. <button name="do" value="restore">Restore this page</button></form>{{end}}
 <article>{{if .Heading}}<h1>{{.P.Title}}</h1>{{end}}{{.Body}}</article>
 {{if .Missing}}<p>No page here yet. <a href="{{url .P.Title}}?edit">Write it</a>.</p>{{end}}{{slot "after" .}}
-<footer>{{slot "footer" .}}{{if .Back}}<div>Linked from: {{range $i, $t := .Back}}{{if $i}} · {{end}}<a href="{{url $t}}">{{$t}}</a>{{end}} · <a href="/list/links/{{inpath .P.Title}}">all</a></div>{{end}}
-{{if .Tags}}<div>Tags: {{range .Tags}}<a href="/list/tag/{{inpath .}}">{{.}}</a> {{end}}</div>{{end}}
-{{if and .User .User.Admin .P.ID}}<form method="post" action="/admin"><input type="hidden" name="title" value="{{.P.Title}}"><button name="do" value="{{if .P.Deleted}}restore{{else}}delete{{end}}">{{if .P.Deleted}}Restore{{else}}Delete{{end}} this page</button></form>{{end}}</footer>{{slot "end" .}}{{template "foot" .}}
+<footer>{{slot "footer" .}}{{if .Tags}}<div>Tags: {{range .Tags}}<a href="/list/tag/{{inpath .}}">{{.}}</a> {{end}}</div>{{end}}{{if .Back}}<div><a href="/list/links/{{inpath .P.Title}}">What links here</a></div>{{end}}</footer>{{slot "end" .}}{{template "foot" .}}
