@@ -153,21 +153,129 @@ func layout(db, files string) error {
 	return err
 }
 
-// largeOnes are the requests with a large text that are read at a time.
+// largeOnes are the requests with a large text that are worked on at a time.
 var largeOnes = make(chan bool, 3)
+
+const (
+	largeText   = 1 << 20
+	mostBody    = 8 << 20
+	mostArrive  = 8 // large texts of one account that may be on their way at a time
+	largeWait   = 20 * time.Second
+	slowestBody = 1 << 10 // bytes a second, after the first two minutes
+)
+
+// bodyStall is how long nothing at all may arrive of what someone sends.
+var bodyStall = time.Minute
+
+// arriving counts the large texts on their way, by account.
+var arriving = struct {
+	sync.Mutex
+	n map[string]int
+}{n: map[string]int{}}
 
 // bounded limits what a request may hold: little from someone without an account, and only a few large texts at once.
 func (s *Server) bounded(w http.ResponseWriter, r *http.Request, serve func()) {
 	if s.user(r) == nil {
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-	} else if r.ContentLength < 0 || r.ContentLength > 1<<20 {
+	} else if r.ContentLength < 0 || r.ContentLength > largeText {
+		s.large(w, r, serve)
+		return
+	}
+	serve()
+}
+
+// large lets a large text wait on disk until all of it is here, so that a slow connection holds up nobody else.
+func (s *Server) large(w http.ResponseWriter, r *http.Request, serve func()) {
+	u := s.user(r)
+	if u == nil {
+		http.Error(w, "Sign in first.", http.StatusUnauthorized)
+		return
+	}
+	arriving.Lock()
+	many := arriving.n[u.Name] >= mostArrive
+	if !many {
+		arriving.n[u.Name]++
+	}
+	arriving.Unlock()
+	if many {
+		http.Error(w, "You are sending many large texts already. Your text is still here, so try again when they are done.", http.StatusTooManyRequests)
+		return
+	}
+	defer func() {
+		arriving.Lock()
+		defer arriving.Unlock()
+		if arriving.n[u.Name]--; arriving.n[u.Name] == 0 {
+			delete(arriving.n, u.Name)
+		}
+	}()
+	f, err := os.CreateTemp("", "naiad-text-")
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	n, err := io.Copy(f, http.MaxBytesReader(w, r.Body, mostBody))
+	switch {
+	case errors.As(err, new(*http.MaxBytesError)):
+		http.Error(w, "The page is larger than 8 MB.", http.StatusRequestEntityTooLarge)
+		return
+	case errors.As(err, new(*os.PathError)): // the disk, not the connection
+		fail(w, err)
+		return
+	case err != nil:
+		http.Error(w, "The connection was too slow or broke off. Your text is still here, so try again.", http.StatusRequestTimeout)
+		return
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		fail(w, err)
+		return
+	}
+	r.Body = f
+	if n > largeText {
 		select {
 		case largeOnes <- true:
 			defer func() { <-largeOnes }()
-		default:
+		case <-time.After(largeWait):
 			http.Error(w, "The server is busy with other large texts. Your text is still here, so try again in a moment.", http.StatusServiceUnavailable)
 			return
 		}
 	}
 	serve()
+}
+
+// paced is what someone sends. It may come slowly, but not stop: each piece that arrives gives time for the next.
+type paced struct {
+	io.ReadCloser
+	c     *http.ResponseController
+	start time.Time
+	n     int64
+}
+
+func pace(w http.ResponseWriter, r *http.Request) {
+	if r.Body == nil || r.Body == http.NoBody {
+		return
+	}
+	p := &paced{r.Body, http.NewResponseController(w), time.Now(), 0}
+	p.more() // also for a body that is never read, which the server itself takes in at the end
+	r.Body = p
+}
+
+func (p *paced) more() {
+	end := p.start.Add(2*time.Minute + time.Duration(p.n/slowestBody)*time.Second)
+	if t := time.Now().Add(bodyStall); t.Before(end) {
+		end = t
+	}
+	p.c.SetReadDeadline(end)
+}
+
+func (p *paced) Read(b []byte) (int, error) {
+	n, err := p.ReadCloser.Read(b)
+	p.n += int64(n)
+	if err == nil {
+		p.more()
+	} else if err == io.EOF {
+		p.c.SetReadDeadline(time.Time{}) // all is here, and the work on it may take its time
+	}
+	return n, err
 }
