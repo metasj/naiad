@@ -521,7 +521,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
-		back, _, err := s.linked(p, title, 0, 12)
+		back, _, err := s.linked(p, title, 0, 1)
 		if err != nil {
 			fail(w, err)
 			return
@@ -687,6 +687,15 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 	u := s.user(r)
 	if u == nil || !u.Admin {
 		http.Error(w, "Only admins can do this.", http.StatusForbidden)
+		return
+	}
+	if t := r.URL.Query().Get("delete"); r.Method == "GET" && t != "" {
+		p, err := s.find(t)
+		if err != nil || p.Deleted {
+			http.NotFound(w, r)
+			return
+		}
+		s.html(w, r, "delete", "Delete "+p.Title, map[string]any{"P": p})
 		return
 	}
 	if r.Method == "GET" {
