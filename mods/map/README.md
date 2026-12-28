@@ -8,11 +8,11 @@ Every article is a run of cells, read down narrow columns, in a color for its le
 |---|---|---|
 | Definition, under 200 words | one | light gray |
 | Short article, under 1,000 words | one | gray |
-| Article | as long as its text, at least two | beige |
-| Treatise, over 10,000 words | as long as its text | orange |
-| Long treatise, over 50,000 words | as long as its text | brick red |
+| Article, 1,000 to 200,000 words and more | as long as its text, at least two | from beige over red to reddish purple |
 
-The words of a definition are counted as in the module `short`; the other lengths are measured in bytes, six to a word. A cell is about 2,000 words. It is as large as the page has room for, and the picture grows taller where the cells would get too small. The first cell of an article is brighter. A treatise may stand on one page or be divided into several, which then stand together; each treatise starts in blue, and its name is blue in the label under the pointer. The key below the picture counts definitions and treatises. The picture of what is new in each edition keeps the colors of the editions instead. Each cell leads to its article. A letter, subject or edition leads to a closer view.
+The color follows the logarithm of the length, so each tenfold step moves it by the same amount. The first cell of an article is brighter, by the same amount at every length. A cell is about 2,000 words. It is as large as the page has room for, and the picture grows taller where the cells would get too small. The words of a definition are counted as in the module `short`; the other lengths are measured in bytes, six to a word.
+
+A treatise is an article of any length with parts that are pages of their own. They stand together in the color of the whole length. It starts in blue, and its name is blue in the label under the pointer. The key below the picture counts treatises and definitions. The picture of what is new in each edition keeps the colors of the editions instead. Each cell leads to its article. A letter, subject or edition leads to a closer view.
 
 **Pictures.** A work with several editions has one of all editions side by side, one that shows in color which edition has each article first, and one for each edition. An article opens with the text of the edition shown.
 

@@ -63,6 +63,10 @@ func TestMap(t *testing.T) {
 	if v.Kinds != "cbffff" || len(v.Parts) != 1 || v.Parts[0] != (mapPart{"Agriculture", 0, 2}) {
 		t.Error("treatise: ", v.Kinds, v.Parts)
 	}
+	small := printOrder([]*placed{{title: "Bee", key: "bee", size: 900}, {title: "Hive", key: "hive", size: 700, parent: "Bee"}})
+	if p := drawing("w", small, false).Parts; len(p) != 1 || p[0] != (mapPart{"Bee", 0, 2}) { // of any length
+		t.Error("short treatise: ", p)
+	}
 	if g := v.Groups; len(g) != 3 || g[0].Name != "A" || g[0].N != 3 || g[1].N != 2 {
 		t.Error("letters: ", g)
 	}
