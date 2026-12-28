@@ -10,6 +10,7 @@ import (
 	"html/template"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1330,7 +1331,14 @@ func buildTextMap(old, new string) textMap {
 	}
 	const ambigMargin = 0.05
 	if len(remD) > 0 && len(remI) > 0 {
-		if len(remD)*len(remI) <= 50_000 {
+		full := len(remD)*len(remI) <= 50_000
+		byWord := map[string][]int{}
+		for _, ii := range remI {
+			for w := range inss[ii].words {
+				byWord[w] = append(byWord[w], ii)
+			}
+		}
+		{
 			type cand struct {
 				di, ii   int
 				sc       float64
@@ -1339,9 +1347,29 @@ func buildTextMap(old, new string) textMap {
 			}
 			var cands []cand
 			top1, top2 := make([]float64, len(dels)), make([]float64, len(dels))
-			for _, di := range remD {
+			for rdi, di := range remD {
 				d := dels[di]
-				for _, ii := range remI {
+				try := remI
+				if !full {
+					set := map[int]bool{}
+					mid := rdi * len(remI) / len(remD)
+					for _, ii := range remI[max(0, mid-8):min(len(remI), mid+8)] {
+						set[ii] = true
+					}
+					for w := range d.words {
+						if l := byWord[w]; len(l) <= 8 {
+							for _, ii := range l {
+								set[ii] = true
+							}
+						}
+					}
+					try = nil
+					for ii := range set {
+						try = append(try, ii)
+					}
+					slices.Sort(try)
+				}
+				for _, ii := range try {
 					in := inss[ii]
 					hd := absInt(d.hunk - in.hunk)
 					if hd > 1 && (len(d.trim) < 20 || len(in.trim) < 20) {
@@ -1372,36 +1400,6 @@ func buildTextMap(old, new string) textMap {
 			for _, c := range cands {
 				if !usedD[c.di] && !usedI[c.ii] {
 					pair(c.di, c.ii, top2[c.di] > 0 && top1[c.di]-top2[c.di] < ambigMargin)
-				}
-			}
-		} else {
-			// O(N) local-window pairing for huge multi-thousand-paragraph cleanups.
-			hint := 0
-			for _, di := range remD {
-				d := dels[di]
-				lo, hi := max(0, hint-8), min(len(remI), hint+16)
-				bestK, bestSc, secondSc := -1, 0.25, 0.0
-				for k := lo; k < hi; k++ {
-					ii := remI[k]
-					if usedI[ii] || absInt(inss[ii].hunk-d.hunk) > 1 {
-						continue
-					}
-					sc, inter := wordJaccard(d.words, inss[ii].words)
-					if inter < 1 {
-						continue
-					}
-					if sc > bestSc {
-						if bestK >= 0 {
-							secondSc = bestSc
-						}
-						bestSc, bestK = sc, k
-					} else if sc > secondSc {
-						secondSc = sc
-					}
-				}
-				if bestK >= 0 {
-					pair(di, remI[bestK], secondSc > 0 && bestSc-secondSc < ambigMargin)
-					hint = bestK + 1
 				}
 			}
 		}
