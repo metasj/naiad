@@ -30,8 +30,8 @@ import (
 //
 // The landing page of a subwiki, its charter, shows the whole subwiki as one picture: every article as
 // a run of cells as long as its text, in the order of the printed work, with a link to each. A subwiki
-// with several editions has a view for each, one of all of them side by side, and one that shows what
-// each edition added.
+// with several editions has a view for each, and one of all of them side by side. Its charter can name
+// articles that readers can follow from edition to edition, "follow: Anatomy; America + United States".
 
 const (
 	mapUnit       = 64        // bytes of text for each step of a length
@@ -64,8 +64,9 @@ type mapView struct {
 	Unit   int        `json:"unit"`
 	Groups []mapGroup `json:"groups"`
 	Sizes  []int      `json:"sizes"`
-	Kinds  string     `json:"kinds"` // a letter: a short article, b part of a treatise, c its start, d and e the same over 50,000 words, f definition, g article from 1,000 words; in "new" twice the edition's number, and one more for a treatise
+	Kinds  string     `json:"kinds"` // a letter: a short article, b part of a treatise, c its start, d and e the same over 50,000 words, f definition, g article from 1,000 words
 	Parts  []mapPart  `json:"parts"` // the treatises: articles of any length that are divided into pages
+	Follow []mapTopic `json:"follow,omitempty"`
 	titles []string
 }
 
@@ -74,7 +75,7 @@ type mapName struct {
 	Years string `json:"years"`
 	At    string `json:"at"` // for ?at=, to open the article as this edition has it
 	N     int    `json:"n"`
-	Kind  string `json:"kind"` // "all" editions one after another, or "new": each article once, by the edition it is first in
+	Kind  string `json:"kind"` // "all" editions one after another, or nothing
 	// What the addresses of this picture begin with, where it shows another subwiki.
 	Prefix string `json:"prefix,omitempty"`
 }
@@ -92,6 +93,13 @@ type mapPart struct {
 	N    int    `json:"n"`
 }
 
+// mapTopic is a subject that readers can follow through the editions, under one title or several.
+type mapTopic struct {
+	Name   string    `json:"name"`
+	At     []mapPart `json:"at"` // where the picture has it
+	titles []string
+}
+
 // placed is the text of one page in one edition.
 type placed struct {
 	page, rev       int64
@@ -105,7 +113,6 @@ type placed struct {
 	key             string // for the order by title
 	treatise, found bool
 	opens, huge     bool   // the first page of a treatise; one over 50,000 words
-	first, nth      int    // the edition that has the page first, and the one of this text
 	of              string // the treatise it is a part of
 	words           int    // how many it has, where all of it is short; else 0
 	head            string // the capitals it opens with
@@ -194,6 +201,10 @@ type book struct {
 // makeMap draws up the pictures of a subwiki. An overlay also shows what it draws on: every edition
 // from before its year, with links to the articles where they are.
 func makeMap(q queryer, w Subwiki) ([]*mapView, error) {
+	topics, err := readTopics(q, w)
+	if err != nil {
+		return nil, err
+	}
 	books, err := readBooks(q, w.Name, "")
 	if err != nil {
 		return nil, err
@@ -229,42 +240,86 @@ func makeMap(q queryer, w Subwiki) ([]*mapView, error) {
 	var views []*mapView
 	var list []mapName
 	for _, b := range books {
-		views = append(views, drawing(b.in, b.list, false))
+		views = append(views, drawing(b.in, b.list, topics))
 		list = append(list, b.mapName)
 	}
 	if len(books) > 1 {
-		ahead := 1
-		if !mixed {
-			ahead = 2
-		}
-		var every, all []*placed
-		for i, b := range books {
+		var every []*placed
+		for _, b := range books {
 			for _, p := range b.list {
-				p.first, p.nth = i, i
 				x := *p
 				x.group = b.Name
 				every = append(every, &x)
 			}
-			all = append(all, b.list...)
 		}
-		each := drawing(w.Name, every, false)
+		each := drawing(w.Name, every, topics)
 		for i := range each.Groups {
-			each.Groups[i].After, each.Groups[i].View = "", i+ahead
+			each.Groups[i].After, each.Groups[i].View = "", i+1
 		}
-		first, names := []*mapView{each}, []mapName{{Name: "All editions", N: len(every), Kind: "all"}}
+		all := mapName{Name: "All editions", N: len(every), Kind: "all"}
 		if mixed {
-			names[0].Name = "All works"
-		} else {
-			l := together(all)
-			first = append(first, drawing(w.Name, l, true))
-			names = append(names, mapName{Name: "New in each edition", N: len(l), Kind: "new"})
+			all.Name = "All works"
 		}
-		views, list = append(first, views...), append(names, list...)
+		views, list = append([]*mapView{each}, views...), append([]mapName{all}, list...)
 	}
 	for i, v := range views {
 		v.Views, v.View = list, i
 	}
 	return views, nil
+}
+
+var followLine = regexp.MustCompile(`(?m)^follow:[ \t]*(.+)$`)
+
+// readTopics reads from the charter what readers can follow: "follow: Anatomy; America + United States".
+func readTopics(q queryer, w Subwiki) (l []mapTopic, err error) {
+	rows, err := q.Query(`select r.text from names n join pages p on p.name=n.id join revisions r on r.id=p.rev where n.name=? and p.deleted=0`, fold(w.Charter()))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var b []byte
+		if err = rows.Scan(&b); err != nil {
+			return nil, err
+		}
+		text, err := unpack(b)
+		if err != nil {
+			return nil, err
+		}
+		head, _ := split(text)
+		m := followLine.FindStringSubmatch(head)
+		if m == nil {
+			continue
+		}
+		for _, one := range strings.Split(strings.Trim(strings.TrimSpace(m[1]), `"'`), ";") {
+			var t mapTopic
+			var names []string
+			for _, n := range strings.Split(one, "+") {
+				if n = strings.TrimSpace(n); n != "" {
+					names, t.titles = append(names, n), append(t.titles, fold(n))
+				}
+			}
+			if t.Name = strings.Join(names, ", "); t.Name != "" && len(l) < 12 {
+				l = append(l, t)
+			}
+		}
+	}
+	return l, rows.Err()
+}
+
+// find gives the places of a topic among articles in their order: whole treatises, or articles on one page.
+func (t mapTopic) find(l []*placed) mapTopic {
+	at := []mapPart{}
+	for i := 0; i < len(l); i++ {
+		name, from := cmp.Or(l[i].of, l[i].title), i
+		for l[i].of != "" && i+1 < len(l) && l[i+1].of == l[i].of && l[i+1].group == l[i].group {
+			i++
+		}
+		if slices.Contains(t.titles, fold(name)) {
+			at = append(at, mapPart{name, from, i - from + 1})
+		}
+	}
+	return mapTopic{Name: t.Name, At: at}
 }
 
 // readBooks reads the editions of a subwiki, or those of them that are older than a year.
@@ -622,74 +677,30 @@ func letters(l []*placed) bool {
 	return true
 }
 
-// together takes each article once, as its newest edition has it, by title, in the letter where the
-// newest edition prints it.
-func together(all []*placed) []*placed {
-	of := map[int64]*placed{}
-	var l []*placed
-	for _, p := range all {
-		o := of[p.page]
-		if o == nil {
-			x := *p
-			of[p.page] = &x
-			l = append(l, &x)
-			continue
-		}
-		first, treatise := min(o.first, p.first), o.treatise || p.treatise
-		if p.nth > o.nth {
-			*o = *p
-		}
-		o.first, o.treatise = first, treatise
-	}
-	for _, p := range l {
-		if len(p.group) > 3 {
-			continue // a subject
-		}
-		if g := strings.ToLower(p.group); p.key != "" && !strings.Contains(g, p.key[:1]) {
-			// Aaron Burr is under B in print: Burr Aaron.
-			i := 0
-			for _, c := range strings.Fields(g) {
-				i = max(i, strings.LastIndex(" "+p.key, " "+c))
-			}
-			if i > 0 {
-				p.key = p.key[i:] + " " + p.key[:i]
-			}
-		}
-		p.group = letterName(initial(p.key))
-	}
-	slices.SortFunc(l, func(a, b *placed) int {
-		return cmp.Or(cmp.Compare(unaccent.Replace(fold(a.group)), unaccent.Replace(fold(b.group))), cmp.Compare(a.key, b.key), cmp.Compare(a.page, b.page))
-	})
-	return l
-}
-
-// drawing writes the articles down. With editions, their kinds tell which edition has them first.
-func drawing(name string, l []*placed, editions bool) *mapView {
+// drawing writes the articles down.
+func drawing(name string, l []*placed, topics []mapTopic) *mapView {
 	v := &mapView{Prefix: name + "/", Unit: mapUnit, Groups: []mapGroup{}, Sizes: make([]int, len(l)), Parts: []mapPart{}, titles: make([]string, len(l))}
 	kinds := make([]byte, len(l))
 	for i, p := range l {
 		v.Sizes[i] = (p.size + mapUnit - 1) / mapUnit
 		v.titles[i] = p.title
 		k := byte('a')
-		if editions {
-			k += byte(min(p.first, 11) * 2)
-		}
 		if p.treatise {
 			k++
 		}
-		if !editions && p.opens {
+		if p.opens {
 			k++
 		}
-		if !editions && p.huge {
+		if p.huge {
 			k += 2
 		}
-		if !editions && !p.treatise && p.size >= mapPlain {
+		if !p.treatise && p.size >= mapPlain {
 			k = 'g'
-		} else if !editions && !p.treatise && p.words > 0 && p.words < mapDefinition {
+		} else if !p.treatise && p.words > 0 && p.words < mapDefinition {
 			k = 'f'
 		}
 		kinds[i] = k
-		if n := len(v.Parts); !editions && p.of != "" {
+		if n := len(v.Parts); p.of != "" {
 			if n > 0 && v.Parts[n-1].Name == p.of {
 				v.Parts[n-1].N++
 			} else {
@@ -709,6 +720,11 @@ func drawing(name string, l []*placed, editions bool) *mapView {
 		v.Groups[len(v.Groups)-1].N++
 	}
 	v.Kinds = string(kinds)
+	for _, t := range topics {
+		if t = t.find(l); len(t.At) > 0 {
+			v.Follow = append(v.Follow, t)
+		}
+	}
 	return v
 }
 
