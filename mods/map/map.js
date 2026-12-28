@@ -92,7 +92,7 @@ function colors() {
       out.push([rgb(`oklch(from ${base} calc(l + .14) c h)`), c, c]) // the start is brighter by the same amount at every length
     }
   }
-  const blue = rgb("var(--ks)")
+  const blue = rgb("var(--kb)")
   probe.remove()
   return {out, blue}
 }
