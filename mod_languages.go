@@ -157,7 +157,7 @@ const otherShown = 4 // pages of one work that show at once
 // languageData lists the pages on the same subject in other languages, English first.
 func languageData(s *Server, _ *http.Request, _ *User, page string, d map[string]any) error {
 	p, _ := d["P"].(*Page)
-	if p == nil || page != "view" {
+	if p == nil || page != "view" || fold(p.Title) == "index" { // the front page has no subject
 		return nil
 	}
 	all, err := s.subwikis()
