@@ -22,6 +22,7 @@ type Module struct {
 	Start    func(s *Store) error                                                             // brings an older wiki file up to date
 	Index    func(tx *sql.Tx, page int64, title, text string) error                           // the current text of a page has gone into links, tags and search
 	Exist    func(s *Store, names []string, have map[string]bool) error                       // marks more names as having something to show
+	Follow   func(*Server, []string, map[string]bool, map[string]string) error                // adds to what leads found: the title, or title#section, that a name stands for
 	Under    func(tx *sql.Tx, page int64) error                                               // a version has gone into the history below others
 	Markdown func(s *Server, exist map[string]bool) []goldmark.Option                         // more syntax
 	Saved    func(tx *sql.Tx, p *Page, was int64) error                                       // a new version of p is in, on top of version was; an error undoes the save
@@ -61,6 +62,20 @@ func basicDated(s *Store, rev int64) string { return "" }
 func basicLeads(s *Server, names []string) (map[string]bool, map[string]string, error) {
 	exist, err := s.exist(names)
 	return exist, nil, err
+}
+
+// leadOn is leads, and then asks the modules where the names lead that no page has.
+func leadOn(s *Server, names []string) (map[string]bool, map[string]string, error) {
+	exist, to, err := leads(s, names)
+	for _, m := range modules {
+		if m.Follow != nil && err == nil {
+			if to == nil {
+				to = map[string]string{}
+			}
+			err = m.Follow(s, names, exist, to)
+		}
+	}
+	return exist, to, err
 }
 
 //go:generate sh build.sh
