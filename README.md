@@ -1,6 +1,6 @@
 # Naiad Light
 
-Naiad is a minimal editor for reading and editing Markdown pages, with a single program and one SQLite file. Optimized for wikis with millions of pages (so: no client-side indexing). Search, links and tags are indexed on the server; the browser loads only the page being read or edited.
+Naiad is a minimal editor for reading and editing Markdown pages, with one program and one SQLite file. Optimized for wikis with millions of pages (so: no client-side indexing). Search, links and tags are indexed on the server; the browser loads only the page being read or edited.
 
 **Usage**
 
@@ -68,16 +68,17 @@ Finds pages that have an instance of all words in the search.  To search for a p
 
 **Modules:** features beyond reading and editing are modules in `mods/`, and each can be left out. See [mods/README.md](mods/README.md).
 
-**Future flavors:** each holds everything in the one before it, and all work with the same files and vaults.
+**Future flavors:** 
+A few flavor variations are maintained for environments of different capacities.  Light should be tiny, fast, and have the smallest surface area to monitor and secure. All flavors are designed to work with the same files and vaults.  Lighter flavors should be able to read but not necessarily understand all parts of vaults edited with heavier flavors.
 
 | Flavor | Adds |
 | --- | --- |
 | **Light**  | reading, editing, links, search, history |
 | **Spring** | sources (references), images, undo, rename, a list of all edits |
-| **Stream** | tools for bulk work: dated texts loaded and exported by file, subwikis, a tag tree, suggestions with drafts made in batches, error reports for scripts |
-| **Rapids** | planned: parallel work and networks of automated systems working in tandem |
+| **Stream** | bulk work: dated texts loaded and exported by file, subwikis, a tag tree, suggestions with drafts made in batches, error reports for scripts |
+| **Rapids** | ''planned'': parallel work and networks of automated systems working in tandem. editable shared prompts, jobs, and pipelines |
 
-Light is the branch `main`. Spring and Stream are built from `all`, with `sh build.sh spring` or `sh build.sh stream`.
+Naiad Light is the branch `main`. Spring and Stream are built from `all`, with `sh build.sh spring` or `sh build.sh stream`.
 Each branch has its own readme.
 
 | Branch | Holds |
@@ -91,4 +92,7 @@ Each branch has its own readme.
 To add a feature, start a branch `mod/NAME` from `modules`, not from `main`. Read [FORMAT.md](FORMAT.md) for notes on what should be left alone to ensure interoperability.  Read `mods/README.md` in that branch, see `mod/refs` for a short example. 
 Any fixes or features for Light go to `main` and are accessible from there by all users.
 
-**Build:** you will need Go 1.27, Node and a C compiler. `(cd ed && npm ci)`, then `sh build.sh`, or `sh build.sh NAME...` with only some modules. Test with `go test -tags sqlite_fts5 .`
+**Build requirements:** 
+You will need Go 1.27, Node, and a C compiler. 
+Run `(cd ed && npm ci)`, then `sh build.sh`, or `sh build.sh NAME...` with only some modules. 
+Test with `go test -tags sqlite_fts5 .`
