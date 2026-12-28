@@ -361,7 +361,7 @@ func (s *Server) addNote(w http.ResponseWriter, r *http.Request) {
 		return strings.TrimSpace(strings.ReplaceAll(strings.ToValidUTF8(r.PostFormValue(k), "\uFFFD"), "\r\n", "\n"))
 	}
 	text, quote, words, sug := f("text"), squeeze(f("quote")), f("words"), f("kind") == "suggestion"
-	prefix, suffix := lastRunes(f("prefix"), anchorContext), firstRunes(f("suffix"), anchorContext)
+	prefix, suffix := clipRunes(f("prefix"), anchorContext, true), clipRunes(f("suffix"), anchorContext, false)
 	p, err := s.load(f("title"))
 	if err != nil || p.Deleted {
 		http.NotFound(w, r)
@@ -549,7 +549,15 @@ type noteAnchor struct {
 	Status                                  string
 }
 
-func firstRunes(s string, n int) string {
+func clipRunes(s string, n int, tail bool) string {
+	if tail {
+		i := len(s)
+		for k := 0; k < n && i > 0; k++ {
+			_, w := utf8.DecodeLastRuneInString(s[:i])
+			i -= w
+		}
+		return s[i:]
+	}
 	i := 0
 	for k := 0; k < n && i < len(s); k++ {
 		_, w := utf8.DecodeRuneInString(s[i:])
@@ -558,430 +566,54 @@ func firstRunes(s string, n int) string {
 	return s[:i]
 }
 
-func lastRunes(s string, n int) string {
-	i := len(s)
-	for k := 0; k < n && i > 0; k++ {
-		_, w := utf8.DecodeLastRuneInString(s[:i])
-		i -= w
-	}
-	return s[i:]
-}
-
-func countBefore(text, sub string, pos int, cache map[string][]int) int {
-	if sub == "" || pos <= 0 {
-		return 0
+func findHits(text, sub string, cache map[string][]int) []int {
+	if sub == "" {
+		return nil
 	}
 	if cache != nil {
-		hits, ok := cache[sub]
-		if !ok {
-			for i := 0; i < len(text); {
-				j := strings.Index(text[i:], sub)
-				if j < 0 {
-					break
-				}
-				hits = append(hits, i+j)
-				i += j + 1
-			}
-			cache[sub] = hits
+		if hits, ok := cache[sub]; ok {
+			return hits
 		}
-		return sort.SearchInts(hits, pos)
 	}
-	n := 0
-	for i := 0; i < pos; {
+	var hits []int
+	for i := 0; i < len(text); {
 		j := strings.Index(text[i:], sub)
-		if j < 0 || i+j >= pos {
+		if j < 0 {
 			break
 		}
-		n++
+		hits = append(hits, i+j)
 		i += j + 1
 	}
-	return n
+	if cache != nil {
+		cache[sub] = hits
+	}
+	return hits
 }
 
-// spanToShown projects a Markdown byte range [from, to) onto the shown text and computes context and nth.
-func spanToShown(shownText string, at []int, from, to int, cache map[string][]int) (exact, prefix, suffix string, nth int, ok bool) {
+// spanToShown projects Markdown byte range [from, to) onto shown text with 32-rune context and nth.
+func spanToShown(sh string, at []int, from, to int, cache map[string][]int) (exact, pre, suf string, nth int, ok bool) {
 	if from < 0 || to <= from || len(at) == 0 {
 		return
 	}
-	sFrom := sort.SearchInts(at, from)
-	sTo := sort.SearchInts(at, to)
-	if sFrom >= len(shownText) || sTo <= sFrom {
+	a, z := sort.SearchInts(at, from), sort.SearchInts(at, to)
+	for a < z && a < len(sh) && sh[a] == ' ' {
+		a++
+	}
+	for z > a && z <= len(sh) && sh[z-1] == ' ' {
+		z--
+	}
+	if z <= a || z > len(sh) {
 		return
 	}
-	for sFrom < sTo && shownText[sFrom] == ' ' {
-		sFrom++
-	}
-	for sTo > sFrom && shownText[sTo-1] == ' ' {
-		sTo--
-	}
-	if sTo <= sFrom {
-		return
-	}
-	exact = shownText[sFrom:sTo]
-	prefix = lastRunes(shownText[:sFrom], anchorContext)
-	suffix = firstRunes(shownText[sTo:], anchorContext)
-	nth = countBefore(shownText, exact, sFrom, cache)
-	return exact, prefix, suffix, nth, true
-}
-
-// contextScore scores how well shownText around [pos, pos+qlen) matches prefix and suffix (0..1).
-func contextScore(shownText string, pos, qlen int, prefix, suffix string) float64 {
-	var parts, score float64
-	if prefix != "" {
-		parts++
-		got := lastRunes(shownText[:pos], anchorContext)
-		score += suffixSim(prefix, got)
-	}
-	if suffix != "" {
-		parts++
-		got := firstRunes(shownText[pos+qlen:], anchorContext)
-		score += prefixSim(suffix, got)
-	}
-	if parts == 0 {
-		return 0
-	}
-	return score / parts
-}
-
-func suffixSim(want, got string) float64 {
-	a, b := []rune(want), []rune(got)
-	if len(a) == 0 || len(b) == 0 {
-		return 0
-	}
-	k := 0
-	for k < len(a) && k < len(b) && a[len(a)-1-k] == b[len(b)-1-k] {
-		k++
-	}
-	edge := float64(k) / float64(len(a))
-	return max(edge, trigramJaccard(want, got))
-}
-
-func prefixSim(want, got string) float64 {
-	a, b := []rune(want), []rune(got)
-	if len(a) == 0 || len(b) == 0 {
-		return 0
-	}
-	k := 0
-	for k < len(a) && k < len(b) && a[k] == b[k] {
-		k++
-	}
-	edge := float64(k) / float64(len(a))
-	return max(edge, trigramJaccard(want, got))
-}
-
-func trigramJaccard(a, b string) float64 {
-	ra, rb := []rune(strings.ToLower(a)), []rune(strings.ToLower(b))
-	if len(ra) < 3 || len(rb) < 3 {
-		if strings.EqualFold(a, b) && a != "" {
-			return 1
-		}
-		return 0
-	}
-	sa := make(map[string]struct{}, len(ra))
-	for i := 0; i+3 <= len(ra); i++ {
-		sa[string(ra[i:i+3])] = struct{}{}
-	}
-	seen := make(map[string]struct{}, len(rb))
-	inter := 0
-	for i := 0; i+3 <= len(rb); i++ {
-		g := string(rb[i : i+3])
-		if _, dup := seen[g]; dup {
-			continue
-		}
-		seen[g] = struct{}{}
-		if _, ok := sa[g]; ok {
-			inter++
-		}
-	}
-	union := len(sa) + len(seen) - inter
-	if union == 0 {
-		return 0
-	}
-	return float64(inter) / float64(union)
-}
-
-// findByContext locates quote in shownText using prefix/suffix context.
-// It refuses ambiguous or low-confidence matches rather than guessing silently.
-func findByContext(shownText string, at []int, quote, prefix, suffix string) (from, to int, ok bool) {
-	quote = squeeze(quote)
-	if quote == "" || len(at) == 0 {
-		return 0, 0, false
-	}
-	var hits []int
-	for i := 0; i < len(shownText); {
-		j := strings.Index(shownText[i:], quote)
-		if j < 0 {
-			break
-		}
-		hits = append(hits, i+j)
-		i += j + 1
-	}
-	if len(hits) == 0 {
-		return 0, 0, false
-	}
-	if len(hits) == 1 {
-		pos := hits[0]
-		if prefix != "" || suffix != "" {
-			sc := contextScore(shownText, pos, len(quote), prefix, suffix)
-			minSc := 0.30
-			if len(quote) >= 40 {
-				minSc = 0.15
-			}
-			if sc < minSc {
-				return 0, 0, false
-			}
-		}
-		return at[pos], at[pos+len(quote)-1] + 1, true
-	}
-	if prefix == "" && suffix == "" {
-		return 0, 0, false
-	}
-	bestPos, bestScore, secondScore := -1, -1.0, -1.0
-	for _, pos := range hits {
-		sc := contextScore(shownText, pos, len(quote), prefix, suffix)
-		if sc > bestScore {
-			secondScore = bestScore
-			bestScore = sc
-			bestPos = pos
-		} else if sc > secondScore {
-			secondScore = sc
-		}
-	}
-	if bestScore < 0.45 || bestScore-secondScore < 0.20 {
-		return 0, 0, false
-	}
-	return at[bestPos], at[bestPos+len(quote)-1] + 1, true
-}
-
-// locateShown locates quote at initial comment creation using context first, then nth.
-func locateShown(shownText string, at []int, quote string, nth int, prefix, suffix string) (from, to int, ok bool) {
-	quote = squeeze(quote)
-	if quote == "" || len(at) == 0 {
-		return 0, 0, false
-	}
-	var hits []int
-	for i := 0; i < len(shownText); {
-		j := strings.Index(shownText[i:], quote)
-		if j < 0 {
-			break
-		}
-		hits = append(hits, i+j)
-		i += j + 1
-	}
-	if len(hits) == 0 {
-		return 0, 0, false
-	}
-	pos := hits[0]
-	if nth >= 0 && nth < len(hits) {
-		pos = hits[nth]
-	}
-	if len(hits) > 1 && (prefix != "" || suffix != "") {
-		best, bestDist := -1.0, len(hits)+1
-		for idx, p := range hits {
-			sc := contextScore(shownText, p, len(quote), prefix, suffix)
-			d := idx - nth
-			if d < 0 {
-				d = -d
-			}
-			if sc > best || (sc == best && d < bestDist) {
-				best, bestDist, pos = sc, d, p
-			}
-		}
-	}
-	return at[pos], at[pos+len(quote)-1] + 1, true
-}
-
-// ---- Move-aware diff map (reusable for both highlight tracking and live editing)
-
-const (
-	segEqual = iota
-	segReplace
-	segDelete
-)
-
-type textSeg struct {
-	oldStart, oldEnd int
-	newStart, newEnd int
-	kind             byte
-}
-
-type textMap struct {
-	segs     []textSeg
-	inserted [][2]int
-}
-
-func (tm textMap) inInserted(from, to int) bool {
-	for _, sp := range tm.inserted {
-		if from >= sp[0] && to <= sp[1] {
-			return true
-		}
-	}
-	return false
-}
-
-type lineSpan struct {
-	text       string
-	trim       string
-	start, end int
-}
-
-func splitLineSpans(s string) []lineSpan {
-	if s == "" {
-		return nil
-	}
-	out := make([]lineSpan, 0, strings.Count(s, "\n")+1)
-	for i := 0; i < len(s); {
-		j := strings.IndexByte(s[i:], '\n')
-		end := len(s)
-		if j >= 0 {
-			end = i + j + 1
-		}
-		t := s[i:end]
-		out = append(out, lineSpan{text: t, trim: strings.TrimSpace(t), start: i, end: end})
-		i = end
-	}
-	return out
-}
-
-type lineHunk struct {
-	equal          bool
-	a0, a1, b0, b1 int
-}
-
-// diffLines compares line slices with common-prefix/suffix trimming and Patience unique-line anchoring for large diffs.
-func diffLines(a, b []lineSpan) []lineHunk {
-	var out []lineHunk
-	emit := func(eq bool, a0, a1, b0, b1 int) {
-		if a0 == a1 && b0 == b1 {
-			return
-		}
-		if len(out) > 0 && out[len(out)-1].equal == eq && out[len(out)-1].a1 == a0 && out[len(out)-1].b1 == b0 {
-			out[len(out)-1].a1, out[len(out)-1].b1 = a1, b1
-			return
-		}
-		out = append(out, lineHunk{equal: eq, a0: a0, a1: a1, b0: b0, b1: b1})
-	}
-	var walk func(a0, a1, b0, b1 int)
-	walk = func(a0, a1, b0, b1 int) {
-		for a0 < a1 && b0 < b1 && a[a0].text == b[b0].text {
-			emit(true, a0, a0+1, b0, b0+1)
-			a0++
-			b0++
-		}
-		suf := 0
-		for a0 < a1-suf && b0 < b1-suf && a[a1-1-suf].text == b[b1-1-suf].text {
-			suf++
-		}
-		ma1, mb1 := a1-suf, b1-suf
-		if a0 == ma1 || b0 == mb1 {
-			emit(false, a0, ma1, b0, mb1)
-		} else if (ma1-a0)*(mb1-b0) <= 400_000 {
-			sa := make([]string, ma1-a0)
-			for i := range sa {
-				sa[i] = a[a0+i].text
-			}
-			sb := make([]string, mb1-b0)
-			for i := range sb {
-				sb[i] = b[b0+i].text
-			}
-			ai, bi := a0, b0
-			edits(sa, sb, func(op byte, s []string) {
-				switch op {
-				case '=':
-					emit(true, ai, ai+len(s), bi, bi+len(s))
-					ai += len(s)
-					bi += len(s)
-				case '-':
-					emit(false, ai, ai+len(s), bi, bi)
-					ai += len(s)
-				case '+':
-					emit(false, ai, ai, bi, bi+len(s))
-					bi += len(s)
-				}
-			})
-		} else {
-			anchors := patienceAnchors(a, a0, ma1, b, b0, mb1)
-			if len(anchors) == 0 {
-				emit(false, a0, ma1, b0, mb1)
-			} else {
-				pa, pb := a0, b0
-				for _, anc := range anchors {
-					walk(pa, anc[0], pb, anc[1])
-					emit(true, anc[0], anc[0]+1, anc[1], anc[1]+1)
-					pa, pb = anc[0]+1, anc[1]+1
-				}
-				walk(pa, ma1, pb, mb1)
-			}
-		}
-		if suf > 0 {
-			emit(true, ma1, a1, mb1, b1)
-		}
-	}
-	walk(0, len(a), 0, len(b))
-	return out
-}
-
-// patienceAnchors returns the LIS of lines unique to both a[a0:a1] and b[b0:b1].
-func patienceAnchors(a []lineSpan, a0, a1 int, b []lineSpan, b0, b1 int) [][2]int {
-	ca := make(map[string]int, a1-a0)
-	for i := a0; i < a1; i++ {
-		if a[i].trim != "" {
-			ca[a[i].text]++
-		}
-	}
-	cb := make(map[string]int, b1-b0)
-	posB := make(map[string]int, b1-b0)
-	for j := b0; j < b1; j++ {
-		if ca[b[j].text] == 1 {
-			cb[b[j].text]++
-			posB[b[j].text] = j
-		}
-	}
-	var pairs [][2]int
-	for i := a0; i < a1; i++ {
-		if ca[a[i].text] == 1 && cb[a[i].text] == 1 {
-			pairs = append(pairs, [2]int{i, posB[a[i].text]})
-		}
-	}
-	if len(pairs) == 0 {
-		return nil
-	}
-	// Longest increasing subsequence on pairs[k][1].
-	tails := make([]int, 0, len(pairs))
-	prev := make([]int, len(pairs))
-	for k, p := range pairs {
-		idx := sort.Search(len(tails), func(t int) bool { return pairs[tails[t]][1] >= p[1] })
-		if idx > 0 {
-			prev[k] = tails[idx-1]
-		} else {
-			prev[k] = -1
-		}
-		if idx == len(tails) {
-			tails = append(tails, k)
-		} else {
-			tails[idx] = k
-		}
-	}
-	res := make([][2]int, len(tails))
-	for k, i := tails[len(tails)-1], len(tails)-1; i >= 0; i-- {
-		res[i] = pairs[k]
-		k = prev[k]
-	}
-	return res
-}
-
-type paraBlock struct {
-	hunk       int
-	start, end int
-	words      map[string]struct{}
-	charLen    int
+	exact = sh[a:z]
+	pre, suf = clipRunes(sh[:a], anchorContext, true), clipRunes(sh[z:], anchorContext, false)
+	nth = sort.SearchInts(findHits(sh, exact, cache), a)
+	return exact, pre, suf, nth, true
 }
 
 func wordSet(s string) map[string]struct{} {
 	out := map[string]struct{}{}
-	for _, f := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
-	}) {
+	for _, f := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }) {
 		if len(f) >= 2 {
 			out[f] = struct{}{}
 		}
@@ -1005,445 +637,402 @@ func wordJaccard(a, b map[string]struct{}) (float64, int) {
 	return float64(inter) / float64(len(a)+len(b)-inter), inter
 }
 
-// buildTextMap constructs a sorted, non-overlapping segment map from old to new,
-// tracking unchanged regions, moved lines/paragraphs, and in-place token edits.
+func edgeSim(want, got string, rev bool) float64 {
+	a, b := []rune(want), []rune(got)
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	k := 0
+	for k < len(a) && k < len(b) {
+		x, y := a[k], b[k]
+		if rev {
+			x, y = a[len(a)-1-k], b[len(b)-1-k]
+		}
+		if x != y {
+			break
+		}
+		k++
+	}
+	j, _ := wordJaccard(wordSet(want), wordSet(got))
+	return max(float64(k)/float64(len(a)), j)
+}
+
+func contextScore(sh string, pos, qlen int, pre, suf string) float64 {
+	var n, sum float64
+	if pre != "" {
+		n++
+		sum += edgeSim(pre, clipRunes(sh[:pos], anchorContext, true), true)
+	}
+	if suf != "" {
+		n++
+		sum += edgeSim(suf, clipRunes(sh[pos+qlen:], anchorContext, false), false)
+	}
+	if n == 0 {
+		return 0
+	}
+	return sum / n
+}
+
+// findByContext finds quote in sh using prefix/suffix context, refusing ambiguous or weak matches.
+func findByContext(sh string, at []int, quote, pre, suf string, cache map[string][]int) (int, int, bool) {
+	quote = squeeze(quote)
+	hits := findHits(sh, quote, cache)
+	if len(hits) == 0 || len(at) == 0 {
+		return 0, 0, false
+	}
+	if len(hits) == 1 {
+		p := hits[0]
+		if pre != "" || suf != "" {
+			minSc := 0.30
+			if len(quote) >= 40 {
+				minSc = 0.15
+			}
+			if contextScore(sh, p, len(quote), pre, suf) < minSc {
+				return 0, 0, false
+			}
+		}
+		return at[p], at[p+len(quote)-1] + 1, true
+	}
+	if pre == "" && suf == "" {
+		return 0, 0, false
+	}
+	bestPos, best, second := -1, -1.0, -1.0
+	for _, p := range hits {
+		if sc := contextScore(sh, p, len(quote), pre, suf); sc > best {
+			best, second, bestPos = sc, best, p
+		} else if sc > second {
+			second = sc
+		}
+	}
+	if best < 0.45 || best-second < 0.20 {
+		return 0, 0, false
+	}
+	return at[bestPos], at[bestPos+len(quote)-1] + 1, true
+}
+
+// locateShown locates a quote at comment creation using context first, then nth.
+func locateShown(sh string, at []int, quote string, nth int, pre, suf string, cache map[string][]int) (int, int, bool) {
+	quote = squeeze(quote)
+	hits := findHits(sh, quote, cache)
+	if len(hits) == 0 || len(at) == 0 {
+		return 0, 0, false
+	}
+	pos := hits[0]
+	if nth >= 0 && nth < len(hits) {
+		pos = hits[nth]
+	}
+	if len(hits) > 1 && (pre != "" || suf != "") {
+		best, bestDist := -1.0, len(hits)+1
+		for idx, p := range hits {
+			sc, d := contextScore(sh, p, len(quote), pre, suf), idx-nth
+			if d < 0 {
+				d = -d
+			}
+			if sc > best || (sc == best && d < bestDist) {
+				best, bestDist, pos = sc, d, p
+			}
+		}
+	}
+	return at[pos], at[pos+len(quote)-1] + 1, true
+}
+
+// ---- Move-aware diff map (reusable for highlight tracking and live editing)
+
+type textSeg struct {
+	o0, o1, n0, n1 int
+	eq             bool
+}
+
+type textMap struct {
+	segs []textSeg
+	ins  [][2]int
+}
+
+func (tm textMap) inInserted(from, to int) bool {
+	for _, sp := range tm.ins {
+		if from >= sp[0] && to <= sp[1] {
+			return true
+		}
+	}
+	return false
+}
+
+func splitLines(s string) ([]string, []int) {
+	if s == "" {
+		return nil, nil
+	}
+	lines := make([]string, 0, strings.Count(s, "\n")+1)
+	off := make([]int, 0, cap(lines)+1)
+	for i := 0; i < len(s); {
+		off = append(off, i)
+		j := strings.IndexByte(s[i:], '\n')
+		end := len(s)
+		if j >= 0 {
+			end = i + j + 1
+		}
+		lines = append(lines, s[i:end])
+		i = end
+	}
+	return lines, append(off, len(s))
+}
+
 func buildTextMap(old, new string) textMap {
 	if old == new {
 		if old == "" {
 			return textMap{}
 		}
-		return textMap{segs: []textSeg{{0, len(old), 0, len(new), segEqual}}}
+		return textMap{segs: []textSeg{{0, len(old), 0, len(new), true}}}
 	}
-	if old == "" {
+	if old == "" || new == "" {
 		return textMap{}
 	}
-	if new == "" {
-		return textMap{segs: []textSeg{{0, len(old), 0, 0, segDelete}}}
-	}
-	la, lb := splitLineSpans(old), splitLineSpans(new)
-	hunks := diffLines(la, lb)
+	la, oa := splitLines(old)
+	lb, ob := splitLines(new)
 
-	var segs []textSeg
-	usedA := make([]bool, len(la))
-	usedB := make([]bool, len(lb))
-
-	type chgRef struct{ hunk, a0, a1, b0, b1 int }
-	var chgs []chgRef
-	for hi, h := range hunks {
-		if h.equal {
-			for k := 0; k < h.a1-h.a0; k++ {
-				usedA[h.a0+k] = true
-				usedB[h.b0+k] = true
-			}
-			segs = append(segs, textSeg{
-				oldStart: la[h.a0].start, oldEnd: la[h.a1-1].end,
-				newStart: lb[h.b0].start, newEnd: lb[h.b1-1].end,
-				kind: segEqual,
-			})
-			continue
-		}
-		chgs = append(chgs, chgRef{hi, h.a0, h.a1, h.b0, h.b1})
+	type para struct {
+		hunk, start, end int
+		trim             string
+		words            map[string]struct{}
 	}
-
-	// Pass 1: exact cross-hunk line-run move matching.
-	delByTrim := map[string][]int{}
-	insByTrim := map[string][]int{}
-	hunkOfA := make([]int, len(la))
-	hunkOfB := make([]int, len(lb))
-	for _, c := range chgs {
-		for i := c.a0; i < c.a1; i++ {
-			hunkOfA[i] = c.hunk
-			if la[i].trim != "" {
-				delByTrim[la[i].trim] = append(delByTrim[la[i].trim], i)
-			}
-		}
-		for j := c.b0; j < c.b1; j++ {
-			hunkOfB[j] = c.hunk
-			if lb[j].trim != "" {
-				insByTrim[lb[j].trim] = append(insByTrim[lb[j].trim], j)
-			}
-		}
-	}
-	for _, c := range chgs {
-		for i := c.a0; i < c.a1; i++ {
-			if usedA[i] || la[i].trim == "" {
-				continue
-			}
-			cands := insByTrim[la[i].trim]
-			if len(cands) == 0 {
-				continue
-			}
-			// Pick the best cross-hunk candidate by maximal contiguous matching run length.
-			bestJ, bestRun, bestNonBlank, ties := -1, 0, 0, 0
-			for _, j := range cands {
-				if usedB[j] || hunkOfB[j] == c.hunk {
-					continue
-				}
-				r, nb := 0, 0
-				for i+r < c.a1 && j+r < len(lb) && !usedA[i+r] && !usedB[j+r] && hunkOfB[j+r] == hunkOfB[j] && la[i+r].trim == lb[j+r].trim {
-					if la[i+r].trim != "" {
-						nb++
-					}
-					r++
-				}
-				if nb > bestNonBlank || (nb == bestNonBlank && r > bestRun) {
-					bestJ, bestRun, bestNonBlank, ties = j, r, nb, 1
-				} else if nb == bestNonBlank && r == bestRun {
-					ties++
-				}
-			}
-			if bestJ < 0 {
-				continue
-			}
-			// Accept if unambiguous multi-line run, or unambiguous single line >= 12 chars.
-			if ties > 1 || (bestNonBlank == 1 && len(la[i].trim) < 12) {
-				continue
-			}
-			// Also require unique in deleted pool if single line, to avoid ambiguous swaps.
-			if bestNonBlank == 1 && len(delByTrim[la[i].trim]) > 1 {
-				continue
-			}
-			for k := 0; k < bestRun; k++ {
-				usedA[i+k], usedB[bestJ+k] = true, true
-				if la[i+k].text == lb[bestJ+k].text {
-					segs = append(segs, textSeg{la[i+k].start, la[i+k].end, lb[bestJ+k].start, lb[bestJ+k].end, segEqual})
-				} else {
-					segs = append(segs, refinePair(old, new, la[i+k].start, la[i+k].end, lb[bestJ+k].start, lb[bestJ+k].end)...)
-				}
-			}
-			i += bestRun - 1
-		}
-	}
-
-	// Collect remaining unmatched paragraphs per hunk.
-	collectParas := func(lines []lineSpan, used []bool, hunk, from, to int) []paraBlock {
-		var ps []paraBlock
+	addParas := func(src string, lines []string, off []int, hunk, from, to int, dst *[]para) {
 		for i := from; i < to; {
-			if used[i] || lines[i].trim == "" {
+			if strings.TrimSpace(lines[i]) == "" {
 				i++
 				continue
 			}
 			j := i
-			chars := 0
-			for j < to && !used[j] && lines[j].trim != "" {
-				chars += len(lines[j].trim)
+			for j < to && strings.TrimSpace(lines[j]) != "" {
 				j++
 			}
-			s, e := lines[i].start, lines[j-1].end
-			src := old
-			if &lines[0] == &lb[0] {
-				src = new
-			}
-			ps = append(ps, paraBlock{hunk: hunk, start: s, end: e, words: wordSet(src[s:e]), charLen: chars})
+			s, e := off[i], off[j]
+			*dst = append(*dst, para{hunk, s, e, strings.TrimSpace(src[s:e]), wordSet(src[s:e])})
 			i = j
 		}
-		return ps
 	}
 
-	var remDel, remIns []paraBlock
-	for _, c := range chgs {
-		var dParas, iParas []paraBlock
-		if c.a0 < c.a1 {
-			dParas = collectParas(la, usedA, c.hunk, c.a0, c.a1)
+	var segs []textSeg
+	var dels, inss []para
+	ai, bi, hunk := 0, 0, 0
+	edits(la, lb, func(op byte, s []string) {
+		switch op {
+		case '=':
+			segs = append(segs, textSeg{oa[ai], oa[ai+len(s)], ob[bi], ob[bi+len(s)], true})
+			ai, bi, hunk = ai+len(s), bi+len(s), hunk+1
+		case '-':
+			addParas(old, la, oa, hunk, ai, ai+len(s), &dels)
+			ai += len(s)
+		case '+':
+			addParas(new, lb, ob, hunk, bi, bi+len(s), &inss)
+			bi += len(s)
 		}
-		if c.b0 < c.b1 {
-			iParas = collectParas(lb, usedB, c.hunk, c.b0, c.b1)
+	})
+
+	usedD, usedI := make([]bool, len(dels)), make([]bool, len(inss))
+	pair := func(di, ii int) {
+		usedD[di], usedI[ii] = true, true
+		d, in := dels[di], inss[ii]
+		if old[d.start:d.end] == new[in.start:in.end] {
+			segs = append(segs, textSeg{d.start, d.end, in.start, in.end, true})
+		} else {
+			segs = append(segs, refinePair(old, new, d.start, d.end, in.start, in.end)...)
 		}
-		// Pair same-hunk paragraphs only when they share words; unrelated ones may match moved paragraphs in Pass 2.
-		if len(dParas) > 0 && len(iParas) > 0 {
-			matchedD := make([]bool, len(dParas))
-			matchedI := make([]bool, len(iParas))
-			for di, dp := range dParas {
-				bestI, bestSc := -1, 0.25
-				for ii, ip := range iParas {
-					if matchedI[ii] {
-						continue
-					}
-					if sc, inter := wordJaccard(dp.words, ip.words); sc >= bestSc && inter >= 1 {
-						bestSc, bestI = sc, ii
-					}
-				}
-				if bestI >= 0 {
-					matchedD[di], matchedI[bestI] = true, true
-					segs = append(segs, refinePair(old, new, dp.start, dp.end, iParas[bestI].start, iParas[bestI].end)...)
-				}
-			}
-			for di, dp := range dParas {
-				if !matchedD[di] {
-					remDel = append(remDel, dp)
-				}
-			}
-			for ii, ip := range iParas {
-				if !matchedI[ii] {
-					remIns = append(remIns, ip)
-				}
-			}
-			continue
-		}
-		remDel = append(remDel, dParas...)
-		remIns = append(remIns, iParas...)
 	}
 
-	// Pass 2: cross-hunk moved-and-edited paragraph matching.
-	matchedIns := make([]bool, len(remIns))
-	matchedDel := make([]bool, len(remDel))
-	for di, dp := range remDel {
-		if dp.charLen < 20 {
-			continue
+	// Pass 1: exact trimmed block match (handles verbatim moves of paragraphs/lines).
+	insByTrim := map[string][]int{}
+	delCount := map[string]int{}
+	for i, in := range inss {
+		insByTrim[in.trim] = append(insByTrim[in.trim], i)
+	}
+	for _, d := range dels {
+		delCount[d.trim]++
+	}
+	for di, d := range dels {
+		cands := insByTrim[d.trim]
+		if len(cands) == 1 && delCount[d.trim] == 1 && !usedI[cands[0]] && (len(d.trim) >= 12 || d.hunk == inss[cands[0]].hunk) {
+			pair(di, cands[0])
 		}
-		bestI, bestSc := -1, 0.50
-		for ii, ip := range remIns {
-			if matchedIns[ii] || ip.hunk == dp.hunk || ip.charLen < 20 {
+	}
+
+	// Pass 2: fuzzy word-Jaccard pairing (same-hunk edits first, then moved-and-edited blocks).
+	for _, cross := range []bool{false, true} {
+		for di, d := range dels {
+			if usedD[di] || (cross && len(d.trim) < 20) {
 				continue
 			}
-			if sc, inter := wordJaccard(dp.words, ip.words); sc >= bestSc && inter >= 3 {
-				bestSc, bestI = sc, ii
+			bestI, bestSc, minInter := -1, 0.25, 1
+			if cross {
+				bestSc, minInter = 0.50, 3
+			}
+			for ii, in := range inss {
+				if usedI[ii] || (in.hunk == d.hunk) == cross || (cross && len(in.trim) < 20) {
+					continue
+				}
+				if sc, inter := wordJaccard(d.words, in.words); sc >= bestSc && inter >= minInter {
+					bestSc, bestI = sc, ii
+				}
+			}
+			if bestI >= 0 {
+				pair(di, bestI)
 			}
 		}
-		if bestI >= 0 {
-			matchedDel[di], matchedIns[bestI] = true, true
-			segs = append(segs, refinePair(old, new, dp.start, dp.end, remIns[bestI].start, remIns[bestI].end)...)
-		}
 	}
 
-	// Pair leftover same-hunk unmatched paragraphs if any (complete in-place rewrite).
-	var inserted [][2]int
-	for di, dp := range remDel {
-		if matchedDel[di] {
-			continue
-		}
-		paired := false
-		for ii, ip := range remIns {
-			if !matchedIns[ii] && ip.hunk == dp.hunk {
-				matchedDel[di], matchedIns[ii] = true, true
-				segs = append(segs, refinePair(old, new, dp.start, dp.end, ip.start, ip.end)...)
-				inserted = append(inserted, [2]int{ip.start, ip.end})
-				paired = true
-				break
-			}
-		}
-		if !paired {
-			segs = append(segs, textSeg{oldStart: dp.start, oldEnd: dp.end, kind: segDelete})
+	var ins [][2]int
+	for ii, in := range inss {
+		if !usedI[ii] {
+			ins = append(ins, [2]int{in.start, in.end})
 		}
 	}
-	for ii, ip := range remIns {
-		if !matchedIns[ii] {
-			inserted = append(inserted, [2]int{ip.start, ip.end})
-		}
-	}
-
-	sort.Slice(segs, func(i, j int) bool { return segs[i].oldStart < segs[j].oldStart })
-	return textMap{segs: segs, inserted: inserted}
+	sort.Slice(segs, func(i, j int) bool { return segs[i].o0 < segs[j].o0 })
+	return textMap{segs: segs, ins: ins}
 }
 
-type tokSpan struct {
-	text       string
-	start, end int
-}
-
-func tokenize(s string, base int) []tokSpan {
-	var out []tokSpan
+func tokenize(s string, base int) ([]string, []int) {
+	var toks []string
+	var off []int
 	for i := 0; i < len(s); {
 		r, w := utf8.DecodeRuneInString(s[i:])
 		j := i + w
-		if unicode.IsLetter(r) || unicode.IsNumber(r) {
-			for j < len(s) {
-				r2, w2 := utf8.DecodeRuneInString(s[j:])
-				if !unicode.IsLetter(r2) && !unicode.IsNumber(r2) {
-					break
-				}
-				j += w2
+		isWord := unicode.IsLetter(r) || unicode.IsNumber(r)
+		isSp := unicode.IsSpace(r)
+		for j < len(s) && (isWord || isSp) {
+			r2, w2 := utf8.DecodeRuneInString(s[j:])
+			if (isWord && !unicode.IsLetter(r2) && !unicode.IsNumber(r2)) || (isSp && !unicode.IsSpace(r2)) {
+				break
 			}
-		} else if unicode.IsSpace(r) {
-			for j < len(s) {
-				r2, w2 := utf8.DecodeRuneInString(s[j:])
-				if !unicode.IsSpace(r2) {
-					break
-				}
-				j += w2
-			}
+			j += w2
 		}
-		out = append(out, tokSpan{text: s[i:j], start: base + i, end: base + j})
+		toks, off = append(toks, s[i:j]), append(off, base+i)
 		i = j
 	}
-	return out
+	return toks, append(off, base+len(s))
 }
 
-// refinePair computes a token-level segment map between paired regions old[o0:o1] and new[n0:n1].
 func refinePair(old, new string, o0, o1, n0, n1 int) []textSeg {
-	a, b := old[o0:o1], new[n0:n1]
-	if a == b {
-		return []textSeg{{o0, o1, n0, n1, segEqual}}
-	}
-	ta, tb := tokenize(a, o0), tokenize(b, n0)
+	ta, oa := tokenize(old[o0:o1], o0)
+	tb, ob := tokenize(new[n0:n1], n0)
 	if len(ta)*len(tb) > 250_000 {
-		return []textSeg{{o0, o1, n0, n1, segReplace}}
+		return []textSeg{{o0, o1, n0, n1, false}}
 	}
-	sa, sb := make([]string, len(ta)), make([]string, len(tb))
-	for i, t := range ta {
-		sa[i] = t.text
-	}
-	for i, t := range tb {
-		sb[i] = t.text
-	}
-	type opRun struct {
+	type run struct {
 		op     byte
 		a0, a1 int
 		b0, b1 int
 	}
-	var ops []opRun
+	var ops []run
 	ai, bi := 0, 0
-	edits(sa, sb, func(op byte, s []string) {
+	edits(ta, tb, func(op byte, s []string) {
 		switch op {
 		case '=':
-			ops = append(ops, opRun{'=', ai, ai + len(s), bi, bi + len(s)})
-			ai += len(s)
-			bi += len(s)
+			ops = append(ops, run{'=', ai, ai + len(s), bi, bi + len(s)})
+			ai, bi = ai+len(s), bi+len(s)
 		case '-':
-			ops = append(ops, opRun{'-', ai, ai + len(s), bi, bi})
+			ops = append(ops, run{'-', ai, ai + len(s), bi, bi})
 			ai += len(s)
 		case '+':
-			ops = append(ops, opRun{'+', ai, ai, bi, bi + len(s)})
+			ops = append(ops, run{'+', ai, ai, bi, bi + len(s)})
 			bi += len(s)
 		}
 	})
 	var segs []textSeg
 	for i := 0; i < len(ops); i++ {
 		op := ops[i]
-		switch op.op {
-		case '=':
-			segs = append(segs, textSeg{ta[op.a0].start, ta[op.a1-1].end, tb[op.b0].start, tb[op.b1-1].end, segEqual})
-		case '-':
-			oS, oE := ta[op.a0].start, ta[op.a1-1].end
-			if i+1 < len(ops) && ops[i+1].op == '+' {
-				nxt := ops[i+1]
-				nS, nE := tb[nxt.b0].start, tb[nxt.b1-1].end
-				i++
-				segs = append(segs, trimReplace(old, new, oS, oE, nS, nE)...)
-			} else {
-				segs = append(segs, textSeg{oldStart: oS, oldEnd: oE, kind: segDelete})
+		if op.op == '=' {
+			segs = append(segs, textSeg{oa[op.a0], oa[op.a1], ob[op.b0], ob[op.b1], true})
+		} else if op.op == '-' && i+1 < len(ops) && ops[i+1].op == '+' {
+			nxt := ops[i+1]
+			i++
+			a0, a1, b0, b1 := oa[op.a0], oa[op.a1], ob[nxt.b0], ob[nxt.b1]
+			pre, suf := 0, 0
+			for a0+pre < a1 && b0+pre < b1 {
+				r1, w1 := utf8.DecodeRuneInString(old[a0+pre : a1])
+				r2, w2 := utf8.DecodeRuneInString(new[b0+pre : b1])
+				if r1 != r2 || w1 != w2 {
+					break
+				}
+				pre += w1
+			}
+			if pre > 0 {
+				segs = append(segs, textSeg{a0, a0 + pre, b0, b0 + pre, true})
+				a0, b0 = a0+pre, b0+pre
+			}
+			for a0 < a1-suf && b0 < b1-suf {
+				r1, w1 := utf8.DecodeLastRuneInString(old[a0 : a1-suf])
+				r2, w2 := utf8.DecodeLastRuneInString(new[b0 : b1-suf])
+				if r1 != r2 || w1 != w2 {
+					break
+				}
+				suf += w1
+			}
+			if a0 < a1-suf && b0 < b1-suf {
+				segs = append(segs, textSeg{a0, a1 - suf, b0, b1 - suf, false})
+			}
+			if suf > 0 {
+				segs = append(segs, textSeg{a1 - suf, a1, b1 - suf, b1, true})
 			}
 		}
 	}
 	return segs
 }
 
-// trimReplace peels off shared rune prefixes/suffixes inside a small replacement (e.g. "plough" -> "ploughs").
-func trimReplace(old, new string, oS, oE, nS, nE int) []textSeg {
-	var out []textSeg
-	pre := 0
-	for oS+pre < oE && nS+pre < nE {
-		r1, w1 := utf8.DecodeRuneInString(old[oS+pre : oE])
-		r2, w2 := utf8.DecodeRuneInString(new[nS+pre : nE])
-		if r1 != r2 || w1 != w2 {
-			break
-		}
-		pre += w1
-	}
-	if pre > 0 {
-		out = append(out, textSeg{oS, oS + pre, nS, nS + pre, segEqual})
-		oS += pre
-		nS += pre
-	}
-	suf := 0
-	for oS < oE-suf && nS < nE-suf {
-		r1, w1 := utf8.DecodeLastRuneInString(old[oS : oE-suf])
-		r2, w2 := utf8.DecodeLastRuneInString(new[nS : nE-suf])
-		if r1 != r2 || w1 != w2 {
-			break
-		}
-		suf += w1
-	}
-	if oS < oE-suf {
-		if nS < nE-suf {
-			out = append(out, textSeg{oS, oE - suf, nS, nE - suf, segReplace})
-		} else {
-			out = append(out, textSeg{oldStart: oS, oldEnd: oE - suf, kind: segDelete})
-		}
-	}
-	if suf > 0 {
-		out = append(out, textSeg{oE - suf, oE, nE - suf, nE, segEqual})
-	}
-	return out
-}
-
-// mapSpan maps Markdown byte range [from, to) through tm.
-// Returns status "ok", "edited", or "removed".
-func (tm textMap) mapSpan(from, to int) (newFrom, newTo int, status string) {
+func (tm textMap) mapSpan(from, to int) (int, int, string) {
 	if from < 0 || to <= from || len(tm.segs) == 0 {
 		return 0, 0, "removed"
 	}
-	idx := sort.Search(len(tm.segs), func(i int) bool { return tm.segs[i].oldEnd > from })
-	if idx >= len(tm.segs) || tm.segs[idx].oldStart >= to {
+	idx := sort.Search(len(tm.segs), func(i int) bool { return tm.segs[i].o1 > from })
+	if idx >= len(tm.segs) || tm.segs[idx].o0 >= to {
 		return 0, 0, "removed"
 	}
-	// Fast path: entirely inside a single equal (or verbatim-moved) segment.
-	if s := tm.segs[idx]; s.kind == segEqual && s.oldStart <= from && s.oldEnd >= to {
-		d := s.newStart - s.oldStart
+	if s := tm.segs[idx]; s.eq && s.o0 <= from && s.o1 >= to {
+		d := s.n0 - s.o0
 		return from + d, to + d, "ok"
 	}
-
-	origLen := to - from
-	maxSpread := max(2*origLen+80, 200)
+	origLen, maxSpread := to-from, max(2*(to-from)+80, 200)
 	type piece struct {
-		n0, n1 int
-		eq     bool
-		bytes  int
+		n0, n1, eqBytes int
+		rep             bool
 	}
-	var pieces []piece
-	for i := idx; i < len(tm.segs) && tm.segs[i].oldStart < to; i++ {
+	var ps []piece
+	for i := idx; i < len(tm.segs) && tm.segs[i].o0 < to; i++ {
 		s := tm.segs[i]
-		ov0, ov1 := max(from, s.oldStart), min(to, s.oldEnd)
+		ov0, ov1 := max(from, s.o0), min(to, s.o1)
 		if ov1 <= ov0 {
 			continue
 		}
-		switch s.kind {
-		case segEqual:
-			d := s.newStart - s.oldStart
-			pieces = append(pieces, piece{ov0 + d, ov1 + d, true, ov1 - ov0})
-		case segReplace:
-			if s.newEnd > s.newStart {
-				pieces = append(pieces, piece{s.newStart, s.newEnd, false, 0})
-			}
+		if s.eq {
+			d := s.n0 - s.o0
+			ps = append(ps, piece{ov0 + d, ov1 + d, ov1 - ov0, false})
+		} else if s.n1 > s.n0 {
+			ps = append(ps, piece{s.n0, s.n1, 0, true})
 		}
 	}
-	if len(pieces) == 0 {
+	if len(ps) == 0 {
 		return 0, 0, "removed"
 	}
-	// Group mapped pieces into contiguous new-text clusters so a highlight split across distant moves never spans the whole page.
-	sort.Slice(pieces, func(i, j int) bool { return pieces[i].n0 < pieces[j].n0 })
-	bestN0, bestN1, bestEq, bestHasRep := 0, 0, 0, false
-	cN0, cN1, cEq, cRep := pieces[0].n0, pieces[0].n1, pieces[0].bytes, !pieces[0].eq
-	flush := func() {
-		if cEq > bestEq || (cEq == bestEq && bestN1 == 0) {
-			bestN0, bestN1, bestEq, bestHasRep = cN0, cN1, cEq, cRep
-		}
-	}
-	for _, p := range pieces[1:] {
-		if p.n1-cN0 <= maxSpread {
-			cN1 = max(cN1, p.n1)
-			cEq += p.bytes
-			if !p.eq {
-				cRep = true
-			}
+	sort.Slice(ps, func(i, j int) bool { return ps[i].n0 < ps[j].n0 })
+	best := piece{}
+	cur := ps[0]
+	for _, p := range ps[1:] {
+		if p.n1-cur.n0 <= maxSpread {
+			cur.n1, cur.eqBytes, cur.rep = max(cur.n1, p.n1), cur.eqBytes+p.eqBytes, cur.rep || p.rep
 		} else {
-			flush()
-			cN0, cN1, cEq, cRep = p.n0, p.n1, p.bytes, !p.eq
+			if cur.eqBytes > best.eqBytes || (cur.eqBytes == best.eqBytes && best.n1 == 0) {
+				best = cur
+			}
+			cur = p
 		}
 	}
-	flush()
-
-	if bestN1 <= bestN0 {
+	if cur.eqBytes > best.eqBytes || (cur.eqBytes == best.eqBytes && best.n1 == 0) {
+		best = cur
+	}
+	if best.n1 <= best.n0 || best.eqBytes == 0 || float64(best.eqBytes)/float64(origLen) < 0.40 {
 		return 0, 0, "removed"
 	}
-	if bestEq == origLen && !bestHasRep && bestN1-bestN0 == origLen {
-		return bestN0, bestN1, "ok"
+	if best.eqBytes == origLen && !best.rep && best.n1-best.n0 == origLen {
+		return best.n0, best.n1, "ok"
 	}
-	// Require enough original text to have survived rather than guessing on a rewrite.
-	if bestEq == 0 || float64(bestEq)/float64(origLen) < 0.40 {
-		return 0, 0, "removed"
-	}
-	return bestN0, bestN1, "edited"
+	return best.n0, best.n1, "edited"
 }
 
 func wordOverlap(orig, now string) float64 {
@@ -1463,171 +1052,111 @@ func wordOverlap(orig, now string) float64 {
 	return float64(inter) / float64(len(a))
 }
 
-func advanceAnchor(a noteAnchor, tm textMap, newShown string, newAt []int, newRev int64, cache map[string][]int) noteAnchor {
-	if a.Status == "removed" {
-		// Only revive a removed highlight when this edit re-inserts its words with exact surrounding context (e.g. undo/revert).
-		if len(tm.inserted) > 0 && (a.Prefix != "" || a.Suffix != "") {
-			if f, t, ok := findByContext(newShown, newAt, a.OrigQuote, a.Prefix, a.Suffix); ok && tm.inInserted(f, t) {
-				sPos := sort.SearchInts(newAt, f)
-				sEnd := sPos + len(a.OrigQuote)
-				if sPos < len(newShown) && sEnd <= len(newShown) &&
-					lastRunes(newShown[:sPos], anchorContext) == a.Prefix &&
-					firstRunes(newShown[sEnd:], anchorContext) == a.Suffix {
-					if ex, pre, suf, nth, ok2 := spanToShown(newShown, newAt, f, t, cache); ok2 {
-						return noteAnchor{
-							Note: a.Note, Page: a.Page, Rev: newRev, FromPos: int64(f), ToPos: int64(t),
-							Nth: nth, Prefix: pre, Suffix: suf, Exact: ex, OrigQuote: a.OrigQuote, Status: "ok", WasRev: newRev,
-						}
-					}
-				}
-			}
-		}
-		a.Rev = newRev
-		return a
+func makeAnchor(a noteAnchor, rev, wasRev int64, f, t int, st, sh string, at []int, cache map[string][]int) (noteAnchor, bool) {
+	ex, pre, suf, nth, ok := spanToShown(sh, at, f, t, cache)
+	if !ok {
+		return noteAnchor{}, false
 	}
+	return noteAnchor{a.Note, a.Page, rev, int64(f), int64(t), wasRev, nth, pre, suf, ex, a.OrigQuote, st}, true
+}
 
-	nf, nt, st := tm.mapSpan(int(a.FromPos), int(a.ToPos))
-	if st != "removed" {
-		if ex, pre, suf, nth, ok := spanToShown(newShown, newAt, nf, nt, cache); ok {
-			if ex == a.OrigQuote {
-				return noteAnchor{
-					Note: a.Note, Page: a.Page, Rev: newRev, FromPos: int64(nf), ToPos: int64(nt),
-					Nth: nth, Prefix: pre, Suffix: suf, Exact: ex, OrigQuote: a.OrigQuote, Status: "ok", WasRev: newRev,
-				}
-			}
-			if ex == a.Exact && a.Status == "ok" {
-				return noteAnchor{
-					Note: a.Note, Page: a.Page, Rev: newRev, FromPos: int64(nf), ToPos: int64(nt),
-					Nth: nth, Prefix: pre, Suffix: suf, Exact: ex, OrigQuote: a.OrigQuote, Status: "ok", WasRev: newRev,
-				}
-			}
-			if wordOverlap(a.OrigQuote, ex) >= 0.40 {
-				wasRev := a.WasRev
-				if wasRev == 0 {
-					wasRev = a.Rev
-				}
-				return noteAnchor{
-					Note: a.Note, Page: a.Page, Rev: newRev, FromPos: int64(nf), ToPos: int64(nt),
-					Nth: nth, Prefix: pre, Suffix: suf, Exact: ex, OrigQuote: a.OrigQuote, Status: "edited", WasRev: wasRev,
-				}
-			}
-		}
-	}
-
-	// Fallback: search by 32-rune prefix/suffix context without ever guessing silently.
-	// When we have a diff (len(tm.segs) > 0), a deleted highlight can only have moved into newly inserted text,
-	// never onto an untouched paragraph that already existed before the edit.
-	if len(tm.segs) == 0 || len(tm.inserted) > 0 {
-		for _, q := range []string{a.Exact, a.OrigQuote} {
-			if q == "" {
-				continue
-			}
-			if f, t, ok := findByContext(newShown, newAt, q, a.Prefix, a.Suffix); ok && (len(tm.segs) == 0 || tm.inInserted(f, t)) {
-				if ex, pre, suf, nth, ok2 := spanToShown(newShown, newAt, f, t, cache); ok2 {
-					st2 := "ok"
-					wasRev := newRev
-					if ex != a.OrigQuote {
-						st2 = "edited"
-						wasRev = a.WasRev
-						if wasRev == 0 {
-							wasRev = a.Rev
-						}
-					}
-					return noteAnchor{
-						Note: a.Note, Page: a.Page, Rev: newRev, FromPos: int64(f), ToPos: int64(t),
-						Nth: nth, Prefix: pre, Suffix: suf, Exact: ex, OrigQuote: a.OrigQuote, Status: st2, WasRev: wasRev,
-					}
-				}
-			}
-		}
-	}
-
+func advanceAnchor(a noteAnchor, tm textMap, sh string, at []int, rev int64, cache map[string][]int) noteAnchor {
 	wasRev := a.WasRev
 	if wasRev == 0 {
 		wasRev = a.Rev
 	}
-	return noteAnchor{
-		Note: a.Note, Page: a.Page, Rev: newRev, FromPos: 0, ToPos: 0,
-		Nth: a.Nth, Prefix: a.Prefix, Suffix: a.Suffix, Exact: a.Exact, OrigQuote: a.OrigQuote, Status: "removed", WasRev: wasRev,
+	if a.Status == "removed" {
+		// Revive only when re-inserted with verbatim surrounding context (e.g. undo/revert).
+		if len(tm.ins) > 0 && (a.Prefix != "" || a.Suffix != "") {
+			if f, t, ok := findByContext(sh, at, a.OrigQuote, a.Prefix, a.Suffix, cache); ok && tm.inInserted(f, t) {
+				sPos := sort.SearchInts(at, f)
+				sEnd := sPos + len(a.OrigQuote)
+				if sPos < len(sh) && sEnd <= len(sh) && clipRunes(sh[:sPos], anchorContext, true) == a.Prefix && clipRunes(sh[sEnd:], anchorContext, false) == a.Suffix {
+					if out, ok := makeAnchor(a, rev, rev, f, t, "ok", sh, at, cache); ok {
+						return out
+					}
+				}
+			}
+		}
+		a.Rev = rev
+		return a
 	}
-}
 
-func anchorFromText(noteID, pageID, rev int64, src, quote string, nth int, prefix, suffix string) noteAnchor {
-	t, at := shown(src)
-	return anchorFromShown(noteID, pageID, rev, t, at, quote, nth, prefix, suffix, nil)
-}
-
-func anchorFromShown(noteID, pageID, rev int64, t string, at []int, quote string, nth int, prefix, suffix string, cache map[string][]int) noteAnchor {
-	if f, to, ok := locateShown(t, at, quote, nth, prefix, suffix); ok {
-		if ex, pre, suf, rn, ok2 := spanToShown(t, at, f, to, cache); ok2 {
-			return noteAnchor{
-				Note: noteID, Page: pageID, Rev: rev, FromPos: int64(f), ToPos: int64(to),
-				Nth: rn, Prefix: pre, Suffix: suf, Exact: ex, OrigQuote: quote, Status: "ok", WasRev: rev,
+	if nf, nt, st := tm.mapSpan(int(a.FromPos), int(a.ToPos)); st != "removed" {
+		if out, ok := makeAnchor(a, rev, rev, nf, nt, "ok", sh, at, cache); ok {
+			if out.Exact == a.OrigQuote || (out.Exact == a.Exact && a.Status == "ok") {
+				return out
+			}
+			if wordOverlap(a.OrigQuote, out.Exact) >= 0.40 {
+				out.Status, out.WasRev = "edited", wasRev
+				return out
 			}
 		}
 	}
-	return noteAnchor{
-		Note: noteID, Page: pageID, Rev: rev, Nth: nth, Prefix: prefix, Suffix: suffix,
-		Exact: quote, OrigQuote: quote, Status: "removed", WasRev: rev,
-	}
-}
 
-func (s *Store) initialAnchor(noteID int64, p *Page, baseRev int64, quote string, nth int, prefix, suffix string) noteAnchor {
-	if baseRev != 0 && baseRev != p.Rev {
-		if oldText, _, err := s.text(baseRev); err == nil {
-			a := anchorFromText(noteID, p.ID, baseRev, oldText, quote, nth, prefix, suffix)
-			tm := buildTextMap(oldText, p.Text)
-			ns, na := shown(p.Text)
-			return advanceAnchor(a, tm, ns, na, p.Rev, nil)
+	// Context fallback: when we have a diff, never jump deleted highlights onto untouched text.
+	if len(tm.segs) == 0 || len(tm.ins) > 0 {
+		for _, q := range []string{a.Exact, a.OrigQuote} {
+			if f, t, ok := findByContext(sh, at, q, a.Prefix, a.Suffix, cache); ok && (len(tm.segs) == 0 || tm.inInserted(f, t)) {
+				if out, ok := makeAnchor(a, rev, rev, f, t, "ok", sh, at, cache); ok {
+					if out.Exact != a.OrigQuote {
+						out.Status, out.WasRev = "edited", wasRev
+					}
+					return out
+				}
+			}
 		}
 	}
-	return anchorFromText(noteID, p.ID, p.Rev, p.Text, quote, nth, prefix, suffix)
+	return noteAnchor{a.Note, a.Page, rev, 0, 0, wasRev, a.Nth, a.Prefix, a.Suffix, a.Exact, a.OrigQuote, "removed"}
 }
 
-func loadRevTextTx(tx *sql.Tx, rev int64) (string, bool) {
-	if rev == 0 {
-		return "", false
+func anchorFromShown(noteID, pageID, rev int64, sh string, at []int, quote string, nth int, pre, suf string, cache map[string][]int) noteAnchor {
+	base := noteAnchor{Note: noteID, Page: pageID, OrigQuote: quote}
+	if f, to, ok := locateShown(sh, at, quote, nth, pre, suf, cache); ok {
+		if out, ok := makeAnchor(base, rev, rev, f, to, "ok", sh, at, cache); ok {
+			return out
+		}
 	}
-	var b []byte
-	if err := tx.QueryRow(`select text from revisions where id=?`, rev).Scan(&b); err != nil {
-		return "", false
-	}
-	t, err := unpack(b)
-	return t, err == nil
+	return noteAnchor{noteID, pageID, rev, 0, 0, rev, nth, pre, suf, quote, quote, "removed"}
 }
 
-// movePageAnchors updates every quoted note's anchor on p.ID when p.Rev is saved on top of was.
+func (s *Store) initialAnchor(noteID int64, p *Page, baseRev int64, quote string, nth int, pre, suf string) noteAnchor {
+	ns, na := shown(p.Text)
+	if baseRev != 0 && baseRev != p.Rev {
+		if oldText, _, err := s.text(baseRev); err == nil {
+			os, oa := shown(oldText)
+			a := anchorFromShown(noteID, p.ID, baseRev, os, oa, quote, nth, pre, suf, nil)
+			return advanceAnchor(a, buildTextMap(oldText, p.Text), ns, na, p.Rev, nil)
+		}
+	}
+	return anchorFromShown(noteID, p.ID, p.Rev, ns, na, quote, nth, pre, suf, nil)
+}
+
 func movePageAnchors(tx *sql.Tx, p *Page, was int64) error {
-	rows, err := tx.Query(`select n.id, n.quote, n.rev,
-		coalesce(a.rev,0), coalesce(a.from_pos,0), coalesce(a.to_pos,0), coalesce(a.nth,n.nth),
-		coalesce(a.prefix,''), coalesce(a.suffix,''), coalesce(a.exact,''), coalesce(a.status,''), coalesce(a.was_rev,0)
-		from notes n left join note_anchors a on a.note=n.id
-		where n.page=? and n.parent=0 and n.quote<>''`, p.ID)
+	rows, err := tx.Query(`select n.id, n.quote, n.rev, coalesce(a.rev,0), coalesce(a.from_pos,0), coalesce(a.to_pos,0),
+		coalesce(a.nth,n.nth), coalesce(a.prefix,''), coalesce(a.suffix,''), coalesce(a.exact,''), coalesce(a.status,''), coalesce(a.was_rev,0)
+		from notes n left join note_anchors a on a.note=n.id where n.page=? and n.parent=0 and n.quote<>''`, p.ID)
 	if err != nil {
 		return err
 	}
-	type item struct {
+	type row struct {
 		a       noteAnchor
 		hasRow  bool
 		noteRev int64
 	}
-	var list []item
+	var list []row
 	for rows.Next() {
-		var it item
-		var aRev int64
-		if err := rows.Scan(&it.a.Note, &it.a.OrigQuote, &it.noteRev,
-			&aRev, &it.a.FromPos, &it.a.ToPos, &it.a.Nth,
-			&it.a.Prefix, &it.a.Suffix, &it.a.Exact, &it.a.Status, &it.a.WasRev); err != nil {
+		var r row
+		if err := rows.Scan(&r.a.Note, &r.a.OrigQuote, &r.noteRev, &r.a.Rev, &r.a.FromPos, &r.a.ToPos,
+			&r.a.Nth, &r.a.Prefix, &r.a.Suffix, &r.a.Exact, &r.a.Status, &r.a.WasRev); err != nil {
 			rows.Close()
 			return err
 		}
-		it.a.Page = p.ID
-		it.a.Rev = aRev
-		it.hasRow = it.a.Status != ""
-		if it.a.Exact == "" {
-			it.a.Exact = it.a.OrigQuote
+		r.a.Page, r.hasRow = p.ID, r.a.Status != ""
+		if r.a.Exact == "" {
+			r.a.Exact = r.a.OrigQuote
 		}
-		list = append(list, it)
+		list = append(list, r)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil || len(list) == 0 {
@@ -1636,54 +1165,26 @@ func movePageAnchors(tx *sql.Tx, p *Page, was int64) error {
 
 	revText := map[int64]string{p.Rev: p.Text}
 	getText := func(rev int64) (string, bool) {
+		if rev == 0 {
+			return "", false
+		}
 		if t, ok := revText[rev]; ok {
 			return t, true
 		}
-		t, ok := loadRevTextTx(tx, rev)
-		if ok {
-			revText[rev] = t
+		var b []byte
+		if tx.QueryRow(`select text from revisions where id=?`, rev).Scan(&b) != nil {
+			return "", false
 		}
-		return t, ok
+		t, err := unpack(b)
+		if err != nil {
+			return "", false
+		}
+		revText[rev] = t
+		return t, true
 	}
 	maps := map[int64]textMap{}
-	getMap := func(fromRev int64) (textMap, bool) {
-		if m, ok := maps[fromRev]; ok {
-			return m, true
-		}
-		ot, ok := getText(fromRev)
-		if !ok {
-			return textMap{}, false
-		}
-		m := buildTextMap(ot, p.Text)
-		maps[fromRev] = m
-		return m, true
-	}
-	shownCache := map[int64]struct {
-		t  string
-		at []int
-	}{}
-	getShown := func(rev int64) (string, []int, bool) {
-		if c, ok := shownCache[rev]; ok {
-			return c.t, c.at, true
-		}
-		txt, ok := getText(rev)
-		if !ok {
-			return "", nil, false
-		}
-		t, at := shown(txt)
-		shownCache[rev] = struct {
-			t  string
-			at []int
-		}{t, at}
-		return t, at, true
-	}
-
 	newShown, newAt := shown(p.Text)
-	shownCache[p.Rev] = struct {
-		t  string
-		at []int
-	}{newShown, newAt}
-	occCache := map[string][]int{}
+	occ := map[string][]int{}
 
 	var insStmt, updStmt *sql.Stmt
 	defer func() {
@@ -1702,13 +1203,11 @@ func movePageAnchors(tx *sql.Tx, p *Page, was int64) error {
 			if srcRev == 0 {
 				srcRev = was
 			}
-			if srcRev == 0 {
-				srcRev = p.Rev
-			}
-			if st, sat, ok := getShown(srcRev); ok {
-				a = anchorFromShown(a.Note, p.ID, srcRev, st, sat, a.OrigQuote, a.Nth, "", "", nil)
+			if txt, ok := getText(srcRev); ok && srcRev != p.Rev {
+				os, oa := shown(txt)
+				a = anchorFromShown(a.Note, p.ID, srcRev, os, oa, a.OrigQuote, a.Nth, "", "", nil)
 			} else {
-				a = anchorFromShown(a.Note, p.ID, p.Rev, newShown, newAt, a.OrigQuote, a.Nth, "", "", occCache)
+				a = anchorFromShown(a.Note, p.ID, p.Rev, newShown, newAt, a.OrigQuote, a.Nth, "", "", occ)
 			}
 		}
 		if a.Rev != p.Rev {
@@ -1716,12 +1215,14 @@ func movePageAnchors(tx *sql.Tx, p *Page, was int64) error {
 			if fromRev == 0 {
 				fromRev = was
 			}
-			if tm, ok := getMap(fromRev); ok {
-				a = advanceAnchor(a, tm, newShown, newAt, p.Rev, occCache)
-			} else {
-				// No previous revision text available; use strict context fallback only.
-				a = advanceAnchor(a, textMap{}, newShown, newAt, p.Rev, occCache)
+			tm, ok := maps[fromRev]
+			if !ok {
+				if ot, has := getText(fromRev); has {
+					tm = buildTextMap(ot, p.Text)
+					maps[fromRev] = tm
+				}
 			}
+			a = advanceAnchor(a, tm, newShown, newAt, p.Rev, occ)
 		}
 		if it.hasRow {
 			if updStmt == nil {
@@ -1729,18 +1230,17 @@ func movePageAnchors(tx *sql.Tx, p *Page, was int64) error {
 					return err
 				}
 			}
-			if _, err := updStmt.Exec(a.Rev, a.FromPos, a.ToPos, a.Nth, a.Prefix, a.Suffix, a.Exact, a.Status, a.WasRev, a.Note); err != nil {
-				return err
-			}
+			_, err = updStmt.Exec(a.Rev, a.FromPos, a.ToPos, a.Nth, a.Prefix, a.Suffix, a.Exact, a.Status, a.WasRev, a.Note)
 		} else {
 			if insStmt == nil {
 				if insStmt, err = tx.Prepare(`insert or replace into note_anchors(note,page,rev,from_pos,to_pos,nth,prefix,suffix,exact,status,was_rev) values(?,?,?,?,?,?,?,?,?,?,?)`); err != nil {
 					return err
 				}
 			}
-			if _, err := insStmt.Exec(a.Note, a.Page, a.Rev, a.FromPos, a.ToPos, a.Nth, a.Prefix, a.Suffix, a.Exact, a.Status, a.WasRev); err != nil {
-				return err
-			}
+			_, err = insStmt.Exec(a.Note, a.Page, a.Rev, a.FromPos, a.ToPos, a.Nth, a.Prefix, a.Suffix, a.Exact, a.Status, a.WasRev)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1749,7 +1249,7 @@ func movePageAnchors(tx *sql.Tx, p *Page, was int64) error {
 func syncPageAnchorsTx(tx *sql.Tx, page int64) error {
 	var rev int64
 	var b []byte
-	if err := tx.QueryRow(`select p.rev, r.text from pages p join revisions r on r.id=p.rev where p.id=?`, page).Scan(&rev, &b); err != nil {
+	if tx.QueryRow(`select p.rev, r.text from pages p join revisions r on r.id=p.rev where p.id=?`, page).Scan(&rev, &b) != nil {
 		return nil
 	}
 	text, err := unpack(b)
@@ -1759,10 +1259,8 @@ func syncPageAnchorsTx(tx *sql.Tx, page int64) error {
 	return movePageAnchors(tx, &Page{ID: page, Rev: rev, Text: text}, 0)
 }
 
-// startNotes backfills anchors for existing quoted comments in older wiki files.
 func (s *Store) startNotes() error {
-	rows, err := s.r.Query(`select distinct n.page from notes n left join note_anchors a on a.note=n.id
-		join pages p on p.id=n.page
+	rows, err := s.r.Query(`select distinct n.page from notes n join pages p on p.id=n.page left join note_anchors a on a.note=n.id
 		where n.parent=0 and n.quote<>'' and (a.note is null or a.rev<>p.rev)`)
 	if err != nil {
 		return err
@@ -1790,8 +1288,6 @@ func (s *Store) startNotes() error {
 	return tx.Commit()
 }
 
-// catchUpPageAnchors brings a page's anchors up to date if another program saved the page without this module.
-// Pages without stale notes do one indexed lookup and no write.
 func (s *Store) catchUpPageAnchors(p *Page) error {
 	if p == nil || p.ID == 0 || p.Rev == 0 {
 		return nil

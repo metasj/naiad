@@ -1,11 +1,13 @@
-// Comments: select words in the page to comment on them; commented words are marked.
-const page=document.querySelector("article"), say=document.getElementById("say")
-if(page&&document.getElementById("notes")){
+// Comments: select words to comment, show anchored threads in the margin on wide screens or a sheet on phones.
+const page=document.querySelector("article"), notes=document.getElementById("notes"), openBox=document.getElementById("open"), say=document.getElementById("say"), main=document.querySelector("main")
+if(page&&notes){
   const squeeze=t=>t.replace(/\s+/g," ").trim()
-  // The page's words as one line, and where each letter is.
+  const HL=typeof CSS!="undefined"&&CSS.highlights
+  const wide=matchMedia("(min-width:1120px)")
+  const block=n=>n.parentElement?.closest("p,li,td,th,h1,h2,h3,h4,h5,h6,blockquote,pre,div,article")
+  // The page's words as one line, and where each letter is (skipping footnote refs and accessible note markers).
   function words(){let t="",at=[],last=null;const w=document.createTreeWalker(page,NodeFilter.SHOW_TEXT)
-    const block=n=>n.parentElement.closest("p,li,td,th,h1,h2,h3,h4,h5,h6,blockquote,pre,div,article")
-    for(let n;n=w.nextNode();){if(n.parentElement.closest(".footnote-ref,.footnote-backref"))continue;const b=block(n);if(last&&b!=last&&t&&!t.endsWith(" ")){t+=" ";at.push([n,0])}last=b
+    for(let n;n=w.nextNode();){if(n.parentElement.closest(".footnote-ref,.footnote-backref,.note-mark"))continue;const b=block(n);if(last&&b!=last&&t&&!t.endsWith(" ")){t+=" ";at.push([n,0])}last=b
       for(let i=0;i<n.length;i++){const c=n.data[i];if(/\s/.test(c)){if(!t||t.endsWith(" "))continue;t+=" "}else t+=c;at.push([n,i])}}
     return {t,at}}
   function matchScore(t,p,len,pre,suf){let s=0
@@ -19,12 +21,140 @@ if(page&&document.getElementById("notes")){
       for(let idx=0;idx<hits.length;idx++){const sc=matchScore(ws.t,hits[idx],quote.length,pre,suf),d=Math.abs(idx-nth)
         if(sc>best||(sc==best&&d<bestDist)){best=sc;bestDist=d;p=hits[idx]}}}
     const r=document.createRange(),a=ws.at[p],z=ws.at[p+quote.length-1];r.setStart(...a);r.setEnd(z[0],z[1]+1);return r}
+
+  const allOpen=openBox?[...openBox.children].filter(e=>e.classList.contains("note")):[]
+  allOpen.forEach((e,i)=>{e.dataset.ord=i;e._txt=e.textContent.toLowerCase()})
+  const items=[] // anchored notes: {el, id, range, open, kind, status, author, quote, text, mark}
+  let quiet=false, filter="all", query="", activeId="", raf=0
+  try{quiet=sessionStorage.getItem("notes-quiet")=="1"}catch{}
+
+  const margin=document.createElement("aside");margin.id="margin";margin.setAttribute("aria-label","Comments in the margin")
+  const chooser=document.createElement("div");chooser.id="note-pick";chooser.hidden=true;chooser.setAttribute("role","menu")
+  const sheet=document.createElement("div");sheet.id="note-sheet";sheet.hidden=true;sheet.setAttribute("role","dialog");sheet.setAttribute("aria-modal","true");sheet.setAttribute("aria-label","Comment")
+  sheet.innerHTML='<div class="panel"><div class="head"><b id="sheet-title">Comment</b><button type="button" class="close">Close</button></div><div class="body"></div></div>'
+  const sheetBody=sheet.querySelector(".body"), sheetTitle=sheet.querySelector("#sheet-title")
+  document.body.append(chooser,sheet)
+  if(main) main.append(margin)
+
+  const visible=it=>!quiet&&it.open&&(filter=="all"||it.kind==filter)&&(!query||it.text.includes(query))
+  const restoreOrder=el=>{if(!openBox)return;const ord=+el.dataset.ord
+    for(const c of openBox.children) if(+c.dataset.ord>ord){openBox.insertBefore(el,c);return}
+    openBox.append(el)}
+  function returnSay(clear){if(!say)return
+    if(say.parentElement!=notes){const d=notes.querySelector("details");if(d)notes.insertBefore(say,d);else notes.append(say)}
+    if(clear&&!say.elements.text.value.trim()){say.elements.parent.value="";const ab=document.getElementById("about");if(ab)ab.textContent="Select words in the page to comment on them."}}
+  function closeSheet(){if(sheet.hidden)return
+    if(say&&sheet.contains(say)) returnSay(true)
+    for(const el of [...sheetBody.querySelectorAll(":scope>.note")]){el.classList.remove("active");restoreOrder(el)}
+    sheet.hidden=true}
+  function paintHighlights(){if(!HL)return
+    const h=new Highlight(),he=new Highlight()
+    for(const it of items) if(visible(it)) (it.status=="edited"?he:h).add(it.range)
+    HL.set("notes",h)
+    if(he.size) HL.set("notes-edited",he); else HL.delete("notes-edited")
+    if(quiet) HL.delete("chosen")}
+
+  function layoutMargin(){raf=0;if(!main)return
+    const active=items.filter(visible)
+    const useMargin=wide.matches&&active.length>0
+    main.classList.toggle("with-margin",useMargin)
+    if(!useMargin){
+      if(say&&margin.contains(say)) returnSay(false)
+      for(const el of [...margin.querySelectorAll(":scope>.note")]){el.style.top="";restoreOrder(el)}
+      margin.style.minHeight="";main.style.minHeight="";return}
+    closeSheet()
+    const keep=new Set(active.map(it=>it.el))
+    for(const el of [...margin.querySelectorAll(":scope>.note")]) if(!keep.has(el)){
+      if(say&&el.contains(say)) returnSay(true)
+      el.style.top="";el.classList.remove("active");restoreOrder(el)}
+    const base=main.getBoundingClientRect().top
+    const placed=active.map(it=>({it,y:Math.max(0,Math.round(it.range.getBoundingClientRect().top-base))}))
+    placed.sort((a,b)=>a.y-b.y||(+a.it.el.dataset.ord)-(+b.it.el.dataset.ord))
+    for(const p of placed) if(p.it.el.parentElement!=margin) margin.append(p.it.el)
+    // Position cards without overlap; if one is active, keep it aligned with its highlight.
+    const gap=10, fi=placed.findIndex(p=>p.it.id==activeId), tops=new Array(placed.length)
+    if(fi>=0){
+      tops[fi]=placed[fi].y
+      for(let i=fi-1;i>=0;i--) tops[i]=Math.min(placed[i].y,tops[i+1]-placed[i].it.el.offsetHeight-gap)
+      if(tops[0]<0){const shift=-tops[0];for(let i=0;i<=fi;i++)tops[i]+=shift}
+      for(let i=fi+1;i<placed.length;i++) tops[i]=Math.max(placed[i].y,tops[i-1]+placed[i-1].it.el.offsetHeight+gap)
+    }else{
+      let cur=0
+      for(let i=0;i<placed.length;i++){tops[i]=Math.max(placed[i].y,cur);cur=tops[i]+placed[i].it.el.offsetHeight+gap}
+    }
+    let bottom=0
+    for(let i=0;i<placed.length;i++){const el=placed[i].it.el;el.style.top=tops[i]+"px";bottom=Math.max(bottom,tops[i]+el.offsetHeight+gap)}
+    margin.style.minHeight=bottom+"px"
+    main.style.minHeight=bottom+"px"}
+  const schedule=()=>{if(!raf)raf=requestAnimationFrame(layoutMargin)}
+
+  function applyFilter(){
+    for(const el of allOpen){const k=el.dataset.kind||"comment"
+      el.hidden=(filter!="all"&&k!=filter)||(query&&!el._txt.includes(query))}
+    for(const it of items) if(it.mark) it.mark.hidden=!visible(it)
+    paintHighlights();schedule()}
+
+  function focusItem(it,scroll){chooser.hidden=true
+    for(const x of items) x.el.classList.toggle("active",x==it)
+    activeId=it.id
+    if(HL&&!quiet) HL.set("chosen",new Highlight(it.range))
+    if(scroll) it.range.startContainer.parentElement.scrollIntoView({block:"center"})
+    if(wide.matches&&!quiet&&it.open){layoutMargin();it.el.focus({preventScroll:true})}
+    else if(it.open&&!wide.matches){closeSheet();sheetTitle.textContent="Comment by "+it.author;sheetBody.append(it.el);it.el.classList.add("active");sheet.hidden=false;sheet.querySelector(".close").focus()}
+    else{it.el.scrollIntoView({block:"center"})}}
+
+  // Filter and quiet-view controls (only shown when open notes exist).
+  if(allOpen.length){
+    const bar=document.createElement("div");bar.id="note-bar"
+    const addBtn=(label,pressed,fn)=>{const b=document.createElement("button");b.type="button";b.textContent=label;b.setAttribute("aria-pressed",pressed?"true":"false")
+      b.onclick=()=>fn(b);bar.append(b);return b}
+    const kinds=new Set(allOpen.map(e=>e.dataset.kind||"comment"))
+    if(kinds.size>1){const btns=[]
+      for(const [k,lbl] of [["all","All ("+allOpen.length+")"],["comment","Comments"],["suggestion","Suggestions"]]){
+        btns.push(addBtn(lbl,k=="all",b=>{filter=k;for(const x of btns)x.setAttribute("aria-pressed",x==b?"true":"false");applyFilter()}))}}
+    if(allOpen.length>10){const inp=document.createElement("input");inp.type="search";inp.placeholder="Filter comments";inp.setAttribute("aria-label","Filter comments")
+      inp.oninput=()=>{query=inp.value.trim().toLowerCase();applyFilter()};bar.append(inp)}
+    addBtn(quiet?"Show highlights":"Quiet view",quiet,b=>{quiet=!quiet;try{sessionStorage.setItem("notes-quiet",quiet?"1":"0")}catch{}
+      b.textContent=quiet?"Show highlights":"Quiet view";b.setAttribute("aria-pressed",quiet?"true":"false");applyFilter()})
+    notes.querySelector("h2").after(bar)
+  }
+
   const noted=[...document.querySelectorAll(".note[data-quote]")]
-  if(noted.length&&CSS.highlights) requestIdleCallback(()=>{const ws=words(),h=new Highlight(),he=new Highlight()
-    for(const n of noted){const r=range(ws,n.dataset.quote,+n.dataset.nth,n.dataset.prefix||"",n.dataset.suffix||"");if(!r) continue
-      if(!n.closest("details")) (n.dataset.status=="edited"?he:h).add(r)
-      const q=n.querySelector("blockquote");q.style.cursor="pointer";q.title="Show in the page";q.onclick=()=>{r.startContainer.parentElement.scrollIntoView({block:"center"});CSS.highlights.set("chosen",new Highlight(r))}}
-    CSS.highlights.set("notes",h);if(he.size)CSS.highlights.set("notes-edited",he)})
+  if(noted.length) (window.requestIdleCallback||setTimeout)(()=>{const ws=words()
+    for(const el of noted){const r=range(ws,el.dataset.quote,+el.dataset.nth,el.dataset.prefix||"",el.dataset.suffix||"");if(!r) continue
+      const isOpen=!el.closest("details")
+      if(isOpen) el.tabIndex=-1
+      const it={el,id:el.id,range:r,open:isOpen,kind:el.dataset.kind||"comment",status:el.dataset.status||"ok",author:el.dataset.author||"",quote:el.dataset.quote,text:el._txt||el.textContent.toLowerCase(),mark:null}
+      items.push(it)
+      const q=el.querySelector("blockquote");if(q){q.style.cursor="pointer";q.title="Show in the page";q.onclick=()=>focusItem(it,true)}
+      el.addEventListener("click",e=>{if(e.target.closest("a,button,textarea,input,label"))return;if(it.open&&wide.matches&&!quiet)focusItem(it,false)})
+      // Screen-reader and keyboard marker appended at the end of the containing block (leaves text nodes untouched).
+      if(isOpen){const blk=block(r.endContainer);if(blk){const m=document.createElement("button");m.type="button";m.className="note-mark"
+        m.textContent="Comment by "+it.author+": “"+(it.quote.length>60?it.quote.slice(0,59)+"…":it.quote)+"”"
+        m.onclick=()=>focusItem(it,true);blk.append(m);it.mark=m}}}
+    applyFilter()
+    if(location.hash.startsWith("#note-")){const hit=items.find(x=>"#"+x.id==location.hash);if(hit)focusItem(hit,true)}
+    if(typeof ResizeObserver!="undefined") new ResizeObserver(schedule).observe(page)
+    page.addEventListener("load",schedule,true)
+    wide.addEventListener("change",schedule)
+    addEventListener("resize",schedule)})
+
+  // Hit-test clicks on highlighted words; offer a chooser when highlights overlap.
+  page.addEventListener("click",e=>{if(quiet||e.target.closest("a,button,input,summary"))return
+    const sel=getSelection();if(sel&&!sel.isCollapsed)return
+    const x=e.clientX,y=e.clientY,hits=[]
+    for(const it of items){if(!visible(it))continue
+      for(const rc of it.range.getClientRects()){if(x>=rc.left-2&&x<=rc.right+2&&y>=rc.top-2&&y<=rc.bottom+2){hits.push(it);break}}}
+    if(!hits.length){chooser.hidden=true;return}
+    if(hits.length==1){focusItem(hits[0],false);return}
+    chooser.replaceChildren(...hits.map(it=>{const b=document.createElement("button");b.type="button"
+      b.textContent=it.author+": “"+(it.quote.length>50?it.quote.slice(0,49)+"…":it.quote)+"”"
+      b.onclick=()=>focusItem(it,false);return b}))
+    chooser.hidden=false;chooser.style.left=Math.max(4,Math.min(innerWidth-260,e.pageX))+"px";chooser.style.top=(e.pageY+8)+"px";chooser.firstChild?.focus()})
+  document.addEventListener("click",e=>{if(!chooser.hidden&&!chooser.contains(e.target)&&!page.contains(e.target))chooser.hidden=true})
+  sheet.addEventListener("click",e=>{if(e.target==sheet||e.target.closest(".close"))closeSheet()})
+  document.addEventListener("keydown",e=>{if(e.key=="Escape"){chooser.hidden=true;closeSheet()}})
+
   if(say){
     const f=say.elements, about=document.getElementById("about"), reword=document.getElementById("reword"), pick=document.createElement("button");pick.id="pick";pick.type="button";pick.textContent="Comment";pick.hidden=true;document.body.append(pick)
     const kind=()=>{const s=f.kind.value=="suggestion";reword.hidden=!s||!f.quote.value;f.text.placeholder=s?"What should change, and why?":"Leave a comment"}
@@ -37,10 +167,12 @@ if(page&&document.getElementById("notes")){
     pick.onclick=()=>{const ws=words();let a=ws.at.findIndex(([n,i])=>got.comparePoint(n,i)>=0),z=a;while(z<ws.at.length&&got.comparePoint(ws.at[z][0],ws.at[z][1]+1)<=0)z++
       while(ws.t[a]==" ")a++;while(ws.t[z-1]==" ")z--
       const q=ws.t.slice(a,z);if(!q)return;let n=0;for(let i=ws.t.indexOf(q);i>=0&&i<a;i=ws.t.indexOf(q,i+1))n++
-      f.quote.value=q;f.nth.value=n;f.prefix.value=ws.t.slice(Math.max(0,a-32),a);f.suffix.value=ws.t.slice(z,z+32);f.parent.value="";f.words.value="";about.textContent="About: “"+(q.length>160?q.slice(0,159)+"…":q)+"”"
-      if(CSS.highlights) CSS.highlights.set("chosen",new Highlight(got));pick.hidden=true;getSelection().removeAllRanges();kind();if(!reword.hidden)f.words.value=q;f.text.focus()}
+      returnSay(false);f.quote.value=q;f.nth.value=n;f.prefix.value=ws.t.slice(Math.max(0,a-32),a);f.suffix.value=ws.t.slice(z,z+32);f.parent.value="";f.words.value="";about.textContent="About: “"+(q.length>160?q.slice(0,159)+"…":q)+"”"
+      if(HL) HL.set("chosen",new Highlight(got));pick.hidden=true;getSelection().removeAllRanges();kind();if(!reword.hidden)f.words.value=q;f.text.focus()}
     document.addEventListener("click",e=>{const b=e.target.closest(".reply");if(!b)return
-      const n=document.getElementById("note-"+b.dataset.id);f.parent.value=b.dataset.id;f.quote.value="";f.prefix.value="";f.suffix.value="";f.kind.value="comment";kind();about.textContent="Reply to "+n.querySelector("b").textContent;n.after(say);f.text.focus()})
+      const n=document.getElementById("note-"+b.dataset.id);f.parent.value=b.dataset.id;f.quote.value="";f.prefix.value="";f.suffix.value="";f.kind.value="comment";kind();about.textContent="Reply to "+n.querySelector("b").textContent
+      if(n.parentElement==margin||n.parentElement==sheetBody){n.append(say);activeId=n.id;schedule()}else n.after(say)
+      f.text.focus()})
     kind()
   }
 }
