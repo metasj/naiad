@@ -20,6 +20,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/epiclabs-io/diff3"
 )
 
 func init() {
@@ -46,6 +49,17 @@ func init() {
 				}
 			case "edit":
 				d["Version"] = s.version(p.Rev)
+			case "recent": // which text each edit changed, and in what
+				edits := map[int64]Version{}
+				l, _ := d["Rows"].([]Change)
+				for _, x := range l {
+					if x.Rev != 0 {
+						v := s.version(x.Rev)
+						v.Prev = s.before(v)
+						edits[x.Rev] = v
+					}
+				}
+				d["Edits"] = edits
 			}
 			return nil
 		},
@@ -382,6 +396,39 @@ func (s *Server) correct(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
+// again makes the change from old to new in another text, word by word. It fails where that text
+// differs from old in the same words, unless it has the same change already.
+func again(old, new, other string) (string, bool) {
+	if old == other {
+		return new, true
+	}
+	join := func(l []string) string { return strings.Join(l, "") }
+	lines := func(s string) []string { return strings.SplitAfter(s, "\n") }
+	var o strings.Builder
+	for _, x := range diff3.Diff3Merge(lines(new), lines(old), lines(other), true) {
+		if x.Conflict == nil {
+			o.WriteString(join(x.Ok))
+			continue
+		}
+		var w [3][]string
+		for i, l := range [][]string{x.Conflict.A, x.Conflict.O, x.Conflict.B} {
+			w[i] = wordRe.FindAllString(join(l), -1)
+		}
+		if len(w[1]) == 0 || len(w[1])*max(len(w[0]), len(w[2])) > 25_000_000 {
+			return "", false
+		}
+		for _, y := range diff3.Diff3Merge(w[0], w[1], w[2], true) {
+			if y.Conflict != nil {
+				return "", false
+			}
+			o.WriteString(join(y.Ok))
+		}
+	}
+	return o.String(), true
+}
+
+var wordRe = regexp.MustCompile(`\S+\s*|\s+`)
+
 // rank puts modern edits after every historical text, however old the import,
 // and a combined text after the source texts of its day, corrected or not.
 const rank = `(r.asof is null) desc, substr(r.asof,1,10) desc, (r.combines is not null) desc, r.asof desc, r.id desc`
@@ -432,21 +479,34 @@ type Dated struct {
 	Comment  string   `json:"comment,omitempty"`
 	Author   string   `json:"author,omitempty"` // of an edit; whoever made a bulk correction, if "added" is missing
 	Added    int64    `json:"added,omitempty"`
+	After    string   `json:"after,omitempty"` // id of the version a correction was made from; edits up to it are known to its maker
 	Text     string   `json:"text"`
 }
 
 var dayRe = regexp.MustCompile(`^\d{4}-\d\d-\d\d$`)
 var timeRe = regexp.MustCompile(`^\d{4}-\d\d-\d\d(T([01]\d|2[0-3]):[0-5]\d:[0-5]\d)?$`)
 
-// clashes are texts that were corrected on the wiki at the same second as in the file being loaded.
-// The rest of the file's corrections of such a text would cover the wiki's, so they stay out.
+// clashes are texts for which a file has corrections that don't go together with those already here:
+// both changed the same words, or another file has the same second. What is here stays, and the
+// rest of the file's corrections of such a text stay out too.
 var clashes = map[string]bool{}
 
+const keeps = "Keeps the corrections made here by"
+
+// kept are texts whose corrections on the wiki were carried over into a newer text from a file.
+var kept = map[string]bool{}
+
 func reportClashes() {
+	if len(kept) > 0 {
+		fmt.Printf("%d texts were corrected on the wiki too. Those corrections were kept in the new versions:\n", len(kept))
+		for _, t := range slices.Sorted(maps.Keys(kept)) {
+			fmt.Println("  " + t)
+		}
+	}
 	if len(clashes) == 0 {
 		return
 	}
-	fmt.Printf("%d texts have other corrections on the wiki, so those in the file were left out. Export these texts and correct them again:\n", len(clashes))
+	fmt.Printf("%d texts have other corrections on the wiki, so those in the file were left out. Export these texts, correct them again, and give in \"after\" the id of the version you worked from:\n", len(clashes))
 	for _, t := range slices.Sorted(maps.Keys(clashes)) {
 		fmt.Println("  " + t)
 	}
@@ -563,42 +623,101 @@ func addDated(tx *sql.Tx, d Dated) (added, top bool, err error) {
 	}
 	combines := strings.Join(d.Combines, " ")
 	var fixes any
-	rows, err := tx.Query(`select r.id, r.text, r.asof from revisions r where `+sameText+` order by r.asof, r.id`, id, dayOf(d.To), d.Source, combines != "")
+	rows, err := tx.Query(`select r.id, r.text, r.asof, r.author, r.hidden, coalesce(r.fixes,0), r.key from revisions r where `+sameText+` order by r.asof, r.id`, id, dayOf(d.To), d.Source, combines != "")
 	if d.To == "" {
-		rows, err = tx.Query(`select r.id, r.text, '' from revisions r where page=? and asof is null and source is ? and combines is ? order by r.id`, id, null(d.Source), null(combines))
+		rows, err = tx.Query(`select r.id, r.text, '', r.author, r.hidden, 0, r.key from revisions r where page=? and asof is null and source is ? and combines is ? order by r.id`, id, null(d.Source), null(combines))
 	}
 	if err != nil {
 		return
 	}
-	last, taken := "", false
-	timed := len(d.To) > 10
+	type old struct {
+		id, fixes          int64
+		text, asof, author string
+		hidden             bool
+	}
+	var l []old
+	last, known := "", 0 // the first of l that the file's maker may not know
 	for rows.Next() {
-		var old int64
+		var x old
 		var b []byte
-		var asof string
-		if err = rows.Scan(&old, &b, &asof); err != nil {
+		var key string
+		if err = rows.Scan(&x.id, &b, &x.asof, &x.author, &x.hidden, &x.fixes, &key); err == nil {
+			x.text, err = unpack(b)
+		}
+		if err != nil {
 			rows.Close()
 			return
 		}
-		// A correction may go back to an older text, so with a time only that or a later one is the same.
-		if t, _ := unpack(b); t == d.Text && (!timed || asof >= d.To) {
-			rows.Close()
-			return false, false, nil
+		l, last = append(l, x), x.asof
+		if key == d.After {
+			known = len(l)
 		}
-		if d.To != "" && (!timed || asof < d.To) {
-			fixes = old
-		}
-		last, taken = asof, taken || asof == d.To
 	}
 	rows.Close()
-	if timed && fresh {
-		if text := d.Title + ", " + d.To[:4] + ", " + d.Source; clashes[text] || taken {
-			clashes[text] = true
-			return false, false, nil
+	if d.After != "" && known == 0 {
+		return false, false, fmt.Errorf("this text has no version %s to come after", d.After)
+	}
+	timed := len(d.To) > 10
+	// A correction may go back to an older text, so with a time only that or a later one is the same.
+	there := func(text string) bool {
+		return slices.ContainsFunc(l, func(x old) bool { return x.text == text && (!timed || x.asof >= d.To) })
+	}
+	if there(d.Text) {
+		return false, false, nil
+	}
+	name := ""
+	if fresh && d.To != "" {
+		name = d.Title + ", " + d.To[:4] + ", " + d.Source
+	}
+	if clashes[name] {
+		return false, false, nil
+	}
+	// A text from a file doesn't know of the corrections made on the wiki, so each of them is made
+	// again in the file's text.
+	var by []string
+	if name != "" {
+		text := d.Text
+		for _, x := range l[known:] {
+			if x.author == "import" || x.hidden || x.fixes == 0 {
+				continue
+			}
+			i := slices.IndexFunc(l, func(y old) bool { return y.id == x.fixes })
+			if i < 0 {
+				continue
+			}
+			var ok bool
+			if text, ok = again(l[i].text, x.text, text); !ok {
+				clashes[name] = true
+				return false, false, nil
+			}
+			if !slices.Contains(by, x.author) {
+				by = append(by, x.author)
+			}
 		}
-	} else if last != "" && !timed {
+		if text != d.Text {
+			if d.Text = text; there(text) {
+				return false, false, nil
+			}
+			d.Comment = strings.TrimSpace(d.Comment + " " + keeps + " " + strings.Join(by, ", ") + ".")
+		}
+	}
+	taken := slices.IndexFunc(l, func(x old) bool { return x.asof == d.To })
+	switch {
+	case d.To == "" || last == "":
+	case !timed, len(by) > 0 && last >= d.To && (taken < 0 || l[taken].author != "import" || kept[name]):
 		if d.To, err = nextSecond(last); err != nil {
 			return
+		}
+	case fresh && taken >= 0:
+		clashes[name] = true
+		return false, false, nil
+	}
+	if strings.Contains(d.Comment, keeps) && len(by) > 0 {
+		kept[name] = true
+	}
+	for _, x := range l {
+		if d.To != "" && x.asof < d.To {
+			fixes = x.id
 		}
 	}
 	r, err := tx.Exec(`insert into revisions(page,time,author,comment,size,text,asof_from,asof,source,fixes,combines,key) values(?,?,?,?,?,?,?,?,?,?,?,coalesce(?,'r'||lower(hex(randomblob(5)))))`,
@@ -713,8 +832,18 @@ func (s *Store) versions(p *Page) (l []Version, err error) {
 
 func (s *Store) version(rev int64) (v Version) {
 	var combines string
-	s.r.QueryRow(`select id, time, coalesce(asof,''), coalesce(source,''), key, coalesce(combines,'') from revisions where id=?`, rev).Scan(&v.ID, &v.Time, &v.Asof, &v.Source, &v.Key, &combines)
+	s.r.QueryRow(`select id, time, author, comment, coalesce(asof,''), coalesce(source,''), coalesce(fixes,0), key, coalesce(combines,'') from revisions where id=?`, rev).
+		Scan(&v.ID, &v.Time, &v.Author, &v.Comment, &v.Asof, &v.Source, &v.Fixes, &v.Key, &combines)
 	v.Combines = strings.Fields(combines)
+	return
+}
+
+// before finds the version that v is compared with: the text it corrects, or else the next one down in the history.
+func (s *Store) before(v Version) (id int64) {
+	if v.Fixes != 0 {
+		return v.Fixes
+	}
+	s.r.QueryRow(`select prev from (select r.id, lead(r.id) over (order by `+rank+`) prev from revisions r where page=(select page from revisions where id=?1)) where id=?1 and prev is not null`, v.ID).Scan(&id)
 	return
 }
 
@@ -734,7 +863,7 @@ func (s *Store) at(page int64, when string) (int64, error) {
 }
 
 func (s *Server) diff(w http.ResponseWriter, r *http.Request, p *Page, u *User) {
-	var t [2]string
+	var head, t [2]string
 	var v [2]Version
 	for i, k := range []string{"diff", "with"} {
 		rev, err := s.revID(p.ID, r.URL.Query().Get(k))
@@ -751,52 +880,162 @@ func (s *Server) diff(w http.ResponseWriter, r *http.Request, p *Page, u *User) 
 			http.Error(w, "An admin has hidden this version.", http.StatusForbidden)
 			return
 		}
-		_, t[i] = split(text)
+		head[i], t[i] = split(text)
 		v[i] = s.version(rev)
 	}
-	s.html(w, r, "diff", "Changes to "+p.Title, map[string]any{"P": p, "Old": v[0], "New": v[1], "Body": diffHTML(t[0], t[1])})
+	whole := r.URL.Query().Has("whole")
+	d := map[string]any{"P": p, "Old": v[0], "New": v[1], "Whole": whole, "Body": diffHTML(t[0], t[1], whole),
+		"Same": dayOf(v[0].Asof) == dayOf(v[1].Asof) && v[0].Source == v[1].Source && len(v[0].Combines) > 0 == (len(v[1].Combines) > 0),
+		"Next": s.before(v[1]) == v[0].ID}
+	if head[0] != head[1] {
+		d["Head"] = diffHTML(head[0], head[1], false)
+	}
+	s.html(w, r, "diff", "Changes to "+p.Title, d)
 }
 
 var tokenRe = regexp.MustCompile(`\s+|[^\s]+`)
 
-func diffHTML(a, b string) template.HTML {
-	para := func(s string) []string { return strings.Split(strings.TrimSpace(s), "\n") }
-	var o strings.Builder
-	var del []string
-	flush := func(add []string) {
-		if len(del)+len(add) == 0 {
-			return
+// A piece of a comparison: '=' for text in both versions, '-' for the older one only, '+' for the newer.
+type piece struct {
+	op   byte
+	text string
+}
+
+// compare finds the paragraphs that differ, and in them the words.
+func compare(a, b string) (l []piece) {
+	put := func(op byte, t string) {
+		if n := len(l); t == "" {
+		} else if n > 0 && l[n-1].op == op {
+			l[n-1].text += t
+		} else {
+			l = append(l, piece{op, t})
 		}
-		o.WriteString("<p>")
-		edits(tokenRe.FindAllString(strings.Join(del, "\n"), -1), tokenRe.FindAllString(strings.Join(add, "\n"), -1), func(op byte, s []string) {
-			t := strings.ReplaceAll(html.EscapeString(strings.Join(s, "")), "\n", "<br>")
-			switch op {
-			case '-':
-				t = "<del>" + t + "</del>"
-			case '+':
-				t = "<ins>" + t + "</ins>"
-			}
-			o.WriteString(t)
-		})
-		o.WriteString("</p>")
-		del = nil
 	}
-	edits(para(a), para(b), func(op byte, s []string) {
-		switch op {
+	var del string
+	flush := func(add string) {
+		edits(tokenRe.FindAllString(del, -1), tokenRe.FindAllString(add, -1), func(op byte, s []string) { put(op, strings.Join(s, "")) })
+		del = ""
+	}
+	lines := func(s string) []string { return strings.SplitAfter(strings.TrimSpace(s)+"\n", "\n") }
+	edits(lines(a), lines(b), func(op byte, s []string) {
+		switch t := strings.Join(s, ""); op {
 		case '-':
-			flush(nil)
-			del = s
+			flush("")
+			del = t
 		case '+':
-			flush(s)
+			flush(t)
 		default:
-			flush(nil)
-			for _, l := range s {
-				if strings.TrimSpace(l) != "" {
-					o.WriteString("<p class=dim>" + html.EscapeString(l) + "</p>")
-				}
-			}
+			flush("")
+			put('=', t)
 		}
 	})
-	flush(nil)
+	flush("")
+	return
+}
+
+const around = 300 // bytes of unchanged text shown on each side of a change
+
+var underRe = regexp.MustCompile(`(?m)^#{2,6} +(.+)$`)
+
+// diffHTML shows what changed from a to b: each change with the text around it and the heading it is
+// under, or with whole everything.
+func diffHTML(a, b string, whole bool) template.HTML {
+	l := compare(a, b)
+	if len(l) == 0 || len(l) == 1 && l[0].op == '=' {
+		return ""
+	}
+	var o strings.Builder
+	heading := ""
+	under := func(t string) {
+		if m := underRe.FindAllStringSubmatch(t, -1); m != nil {
+			heading = m[len(m)-1][1]
+		}
+	}
+	start := func(cut bool) {
+		if heading != "" && cut {
+			o.WriteString("<p class=dim>Under “" + html.EscapeString(heading) + "”</p>")
+		}
+		o.WriteString("<div>")
+		if cut {
+			o.WriteString("<span class=dim>… </span>")
+		}
+	}
+	for i, x := range l {
+		t := html.EscapeString(x.text)
+		switch {
+		case x.op == '-':
+			t = "<del>" + t + "</del>"
+		case x.op == '+':
+			t = "<ins>" + t + "</ins>"
+			under(x.text)
+		case !whole:
+			from, to := 0, len(x.text) // what is left out
+			if i > 0 {
+				from = cutAfter(x.text)
+			}
+			if i < len(l)-1 {
+				to = cutBefore(x.text)
+			}
+			if from >= to {
+				under(x.text)
+				break
+			}
+			if i > 0 {
+				o.WriteString(html.EscapeString(x.text[:from]) + "<span class=dim> …</span></div>")
+			}
+			under(x.text[:to])
+			if i < len(l)-1 {
+				start(true)
+				o.WriteString(html.EscapeString(strings.TrimLeft(x.text[to:], "\n")))
+				under(x.text[to:])
+			}
+			continue
+		}
+		if i == 0 {
+			start(false)
+		}
+		o.WriteString(t)
+	}
+	if whole || l[len(l)-1].op != '=' || cutAfter(l[len(l)-1].text) >= len(l[len(l)-1].text) {
+		o.WriteString("</div>")
+	}
 	return template.HTML(o.String())
+}
+
+// cutAfter says how much of t to show after a change, up to the end of a sentence if there is one.
+func cutAfter(t string) int {
+	if len(t) <= around {
+		return len(t)
+	}
+	if i := strings.LastIndexAny(t[:around], "\n"); i > around/3 {
+		return i
+	}
+	if i := strings.LastIndex(t[:around], ". "); i > around/3 {
+		return i + 1
+	}
+	if i := strings.LastIndexByte(t[:around], ' '); i > around/3 {
+		return i
+	}
+	n := around
+	for !utf8.RuneStart(t[n]) {
+		n--
+	}
+	return n
+}
+
+// cutBefore says where to begin showing t before a change.
+func cutBefore(t string) int {
+	n := len(t) - around
+	if n <= 0 {
+		return 0
+	}
+	for _, x := range []string{"\n", ". ", " "} {
+		if i := strings.Index(t[n:], x); i >= 0 && i < around*2/3 {
+			return n + i + len(x)
+		}
+	}
+	for !utf8.RuneStart(t[n]) {
+		n++
+	}
+	return n
 }
