@@ -30,7 +30,7 @@ Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as ca
 - **Read, but no longer written:** `tag:NAME` is `t/NAME`, `subwiki:NAME` is `NAME`.
 - **Fixed titles** (cannot be renamed): image files (`*.jpg`, `*.png`, `*.gif`, `*.webp`), tags and landing pages.
 
-**Frontmatter and blocks.** Common frontmatter keys include `tags`, `source`, `license`, `author`, `kind`, `title`, `language`, `label`, `hide` (**in use**), and `qid`, `derived_from` (**planned**). Fenced blocks start with `:::kind` and end with `:::`: `:::infobox` and `:::navbox` (**in use**), and `:::gallery`, `:::table`, `:::template` (**planned**).
+**Frontmatter and blocks.** Common frontmatter keys include `tags`, `source`, `license`, `author`, `kind`, `title`, `language`, `label`, `hide` (**in use**), and `qid`, `derived_from` (**planned**). Boxes are written like Obsidian's callouts: `> [!infobox] Title` with a `> Label: value` on each line below, and `> [!navbox] Title` (**in use**), and `> [!gallery]` (**planned**). **Read, but no longer written:** `:::infobox` and `:::navbox`, up to a line `:::`.
 
 **Notes and sources.** `[^name]` is a Markdown footnote. `[@eb3, 4:308]` cites a source that is described once, on the page `d/source/eb3`, and adds only the volume and page; `;` stands between sources and `,` between places. It is the notation of Pandoc. As the first line of an article it says where the article comes from. The top of a source's page can name the page about the work, `work: "Britannica/Encyclopædia Britannica, third edition"`, and a table there says where the page images are (**in use**, see the module cites). Without the module the citation shows as it is written.
 
@@ -41,7 +41,7 @@ Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as ca
 - Comments use motivation `commenting`, replies use `replying` targeting the parent annotation ID, and suggested edits use motivation `editing`.
 - Words of our own begin with `naiad:`, short for `https://github.com/metasj/naiad/blob/main/FORMAT.md#`: `naiad:state` (`open`, or how the thread was closed), `naiad:status` (`ok`, `edited` or `removed`: what later edits did to the quoted text), `naiad:wasRev` (the last version that still had it) and `naiad:edits` (the exact changes a suggestion makes, as old and new words).
 
-**Leave alone what you don't know.** A program shows unknown syntax as readable text: a `:::kind` block as its lines, an unknown embed `![[target|...]]` as a link named after its target (not its options), and unknown options after an image's width not at all. A save changes only what the editor changed, leaving unknown frontmatter keys, blocks and options intact. Two things are always tidied: line ends become `\n`, and a page ends with one.
+**Leave alone what you don't know.** A program shows unknown syntax as readable text: a `> [!kind]` block as a quotation or as its lines, an unknown embed `![[target|...]]` as a link named after its target (not its options), and unknown options after an image's width not at all. A save changes only what the editor changed, leaving unknown frontmatter keys, blocks and options intact. Two things are always tidied: line ends become `\n`, and a page ends with one.
 
 **The wiki file** is SQLite. A program adds its own tables or columns, never changes the meaning of the ones in `store.go`, and ignores the rest. Data it derives from the text (links, tags, who wrote what) it can work out again, because another program may have saved in between.
 

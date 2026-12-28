@@ -382,6 +382,7 @@ func TestBrief(t *testing.T) {
 		{"---\nid: 1\n---\n# Wheat\n*A note by script.*\n\n[[EB2|Britannica]], vol. 10. Published 1784.\n\n**WHEAT**, in botany.\n\nMore.", "WHEAT, in botany.", "Britannica, vol. 10. Published 1784."},
 		{":::yes, I agree\n\nThe middle.\n\n:::\n\nThe end.", ":::yes, I agree", ""}, // a reply copied from a MediaWiki talk page
 		{"---\nsource: EB1\n---\n# Plough\n\n:::infobox\nMade of: ash\n\nOrigin: Rotherham\n:::\n\n![[up.jpg]]\n\n| a | b |\n| - | - |\n\n[[Ash]] is used.", "Ash is used.", "EB1"},
+		{"# Plough\n\n> [!infobox] Plough\n> Made of: ash\n>\n> Origin: Rotherham\nThe text.", "The text.", ""},
 		{"[[Start]] here.", "Start here.", ""},
 		{"# Empty", "", ""},
 	} {
@@ -551,6 +552,18 @@ func TestEmbedFallbackAndMediaFragments(t *testing.T) {
 			if strings.Contains(got, n) {
 				t.Errorf("render(%q) = %q, should not contain %q", c.md, got, n)
 			}
+		}
+	}
+}
+
+// Without a form for boxes, they show as lines.
+func TestPlainBoxes(t *testing.T) {
+	for in, want := range map[string]string{
+		"A.\n\n> [!infobox] Plough\n> Made of: ash\n>\n> ![[x.jpg]]\nB.":  "A.\n\nPlough  \nMade of: ash  \n  \n![[x.jpg]]  \n\nB.",
+		"> [!navbox]\n> Field: [[Plough]]\n\n> A quotation.\n> [!note] C": "Field: [[Plough]]  \n\n\n> A quotation.\n> [!note] C",
+	} {
+		if got := basicBoxes(in); got != want {
+			t.Errorf("%q", got)
 		}
 	}
 }

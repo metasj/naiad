@@ -47,3 +47,28 @@ func TestBoxes(t *testing.T) {
 		t.Error(h)
 	}
 }
+
+// The two ways to write a box give the same page.
+func TestQuotedBoxes(t *testing.T) {
+	s, _ := setup(t)
+	for _, c := range [][2]string{
+		{"# Plough\n\n:::infobox\ntitle: The *plough*\nimage: ![[no.jpg]]\n## Use\nMade of: [[Ash]][^a]\nEmpty:\nhttps://example.org/x\n:::\nText after.\n\n[^a]: A note.\n",
+			"# Plough\n\n> [!infobox] The *plough*\n> image: ![[no.jpg]]\n> ## Use\n>\n>Made of: [[Ash]][^a]\n> Empty:\n> https://example.org/x\nText after.\n\n[^a]: A note.\n"},
+		{":::infobox\nA: b\n:::\n\nEnd.\n", "> [!infobox]\n> A: b\n\nEnd.\n"},
+		{":::navbox\ntitle: Tools\n:::\n\n> A quotation.\n", ">[!navbox] Tools\r\n\r\n> A quotation.\r\n"},
+	} {
+		old, err := s.render(c[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h, err := s.render(c[1]); err != nil || h != old || !strings.Contains(string(h), "<table>") {
+			t.Errorf("%v\n%s\nis not\n%s", err, h, old)
+		}
+	}
+	if h, _ := s.render("> [!note] Read this\n> soon\n"); !strings.Contains(string(h), "<blockquote>") {
+		t.Error("another callout is not a quotation", h)
+	}
+	if b := boxOf("# Tools\n\n> [!infobox] No\n\n> [!navbox] Tools\n> Field: [[Plough]]\nWords.\n"); b != "> [!navbox] Tools\n> Field: [[Plough]]\n" {
+		t.Errorf("%q", b)
+	}
+}

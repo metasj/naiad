@@ -216,8 +216,18 @@ func tables(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-// basicBoxes shows a block that another version of Naiad gives a form, :::infobox to :::, as its plain lines.
+// basicBoxes shows a block that another version of Naiad gives a form as its plain lines: "> [!infobox]" with the
+// lines below it that begin with ">", or, as it was written before, :::infobox to :::.
 func basicBoxes(s string) string {
+	if strings.Contains(s, "[!") {
+		s = quotedBox.ReplaceAllStringFunc(s, func(b string) string {
+			lines := strings.Split(b, "\n")
+			for i, l := range lines {
+				lines[i] = strings.TrimSpace(quoteMark.ReplaceAllString(l, "")) + "  "
+			}
+			return strings.TrimLeft(strings.Join(lines, "\n"), " \n") + "\n" // the blank line keeps the text after it apart
+		})
+	}
 	if !strings.Contains(s, ":::") {
 		return s
 	}
@@ -239,7 +249,11 @@ func basicBoxes(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-var boxMark = regexp.MustCompile(`^:::[ \t]*[a-z][\w-]*$`) // one word: ":::yes, I agree" is a reply in a MediaWiki talk page
+var (
+	boxMark   = regexp.MustCompile(`^:::[ \t]*[a-z][\w-]*$`) // one word: ":::yes, I agree" is a reply in a MediaWiki talk page
+	quotedBox = regexp.MustCompile(`(?m)^ {0,3}> ?\[!(?:infobox|navbox)\].*(?:\n {0,3}>.*)*$`)
+	quoteMark = regexp.MustCompile(`^ {0,3}> ?(?:\[!\w+\])?`)
+)
 
 // render turns Markdown into HTML. More options can be given, made from the text and what goldmark gets to read.
 func (s *Server) render(text string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
@@ -490,7 +504,7 @@ func brief(text string) (first, source string) {
 	if m := sourceLine.FindStringSubmatch(head); m != nil {
 		source = m[1]
 	}
-	for _, p := range strings.Split(unseen.ReplaceAllString(boxBlock.ReplaceAllString(body, ""), ""), "\n\n") {
+	for _, p := range strings.Split(unseen.ReplaceAllString(boxBlock.ReplaceAllString(quotedBox.ReplaceAllString(body, ""), ""), ""), "\n\n") {
 		p = strings.TrimSpace(p)
 		for strings.HasPrefix(p, "#") {
 			_, p, _ = strings.Cut(p, "\n")
