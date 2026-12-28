@@ -72,7 +72,7 @@ function controls() {
 // Each kind of article has three: where it starts, the rest of it, and one that is a single cell. The kinds are
 // a definition, a short article, and then lengths from 1,000 to 200,000 words in equal steps of their logarithm.
 // Colors come from the style sheet, so that they follow the reader's light or dark setting.
-const steps = 32, longest = 200
+const steps = 64, longest = 200, red = Math.log(120) / Math.log(longest) // red stands at 120,000 words
 function colors() {
   const probe = el("i"), c = document.createElement("canvas").getContext("2d", {willReadFrequently: true})
   fig.append(probe)
@@ -85,7 +85,7 @@ function colors() {
   } else {
     for (const v of ["--kf", "--ka"]) { const c = rgb(`var(${v})`); out.push([c, c, c]) }
     for (let i = 0; i <= steps; i++) {
-      const t = i / steps * 2, base = t < 1 ? `color-mix(in oklab,var(--r1) ${t * 100}%,var(--r0))` : `color-mix(in oklab,var(--r2) ${(t - 1) * 100}%,var(--r1))`
+      const t = i / steps, base = t < red ? `color-mix(in oklab,var(--r1) ${t / red * 100}%,var(--r0))` : `color-mix(in oklab,var(--r2) ${(t - red) / (1 - red) * 100}%,var(--r1))`
       const c = rgb(base)
       out.push([rgb(`oklch(from ${base} calc(l + .14) c h)`), c, c]) // the start is brighter by the same amount at every length
     }

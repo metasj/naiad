@@ -8,7 +8,7 @@ Every article is a run of cells, read down narrow columns, in a color for its le
 |---|---|---|
 | Definition, under 200 words | one | light gray |
 | Short article, under 1,000 words | one | gray |
-| Article, 1,000 to 200,000 words and more | as long as its text, at least two | from beige over red to reddish purple |
+| Article, 1,000 to 200,000 words and more | as long as its text, at least two | from beige to red at 120,000 words, then to reddish purple |
 
 The color follows the logarithm of the length, so each tenfold step moves it by the same amount. The first cell of an article is brighter, by the same amount at every length. A cell is about 2,000 words. It is as large as the page has room for, and the picture grows taller where the cells would get too small. The words of a definition are counted as in the module `short`; the other lengths are measured in bytes, six to a word.
 
