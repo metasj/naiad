@@ -274,6 +274,15 @@ func index(tx *sql.Tx, id int64, title, text string) error {
 	return nil
 }
 
+// tidy gives a text the form that every stored text has: valid UTF-8, lines that end with \n, and one at the end.
+func tidy(text string) string {
+	text = strings.ReplaceAll(strings.ToValidUTF8(text, "\uFFFD"), "\r\n", "\n")
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	return text
+}
+
 // save stores a new revision. base is the revision the author started from
 // (0 for a new page). If the page moved on since then, the changes are merged.
 // form is what else came with the text, for modules.
@@ -282,10 +291,7 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 	if !validTitle(title) {
 		return nil, false, ErrTitle
 	}
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	if text != "" && !strings.HasSuffix(text, "\n") {
-		text += "\n"
-	}
+	text = tidy(text)
 	if err := tooLarge(text); err != nil {
 		return nil, false, err
 	}
