@@ -2,9 +2,9 @@ Naiad's versions at /sandbox/, with pages to read
 
 As root on the wiki's server, in this folder:
 
-  sh add.sh v1 naiad-basic-5 "Naiad Light: reads and edits Markdown pages"
+  sh add.sh v1 naiad-light "Naiad Light: reads and edits Markdown pages"
 
-The first run loads 161,000 pages (Britannica, first and second editions, the Encyclopédie, and a few samples).
+The first run loads 161,000 pages from pages.txz; a file without it goes over a sandbox that is there and has kept them (Britannica, first and second editions, the Encyclopédie, and a few samples).
 Then /sandbox/ lists the versions and /sandbox/v1/ is Naiad Light, called basic before. The live wiki is not changed.
 
 Everyone can sign in, as guest (password guest) or admin (password admin), and every page says so. Nobody can change

@@ -3,7 +3,7 @@ tags: [naiad]
 ---
 # Naiad v1
 
-Naiad Light, called basic until 26 December 2026: the smallest program that reads and writes a Naiad wiki. It is kept up to date, and fuller versions build on it. This page describes release basic-5 of 26 December 2026.
+Naiad Light, called basic until 26 December 2026: the smallest program that reads and writes a Naiad wiki. It is kept up to date, and fuller versions build on it. This page describes the release of 28 December 2026. The tables were measured with basic-5, two days older; the server has 1,866 lines of code now, and in a small test it was as fast as before.
 
 ## What it does
 
@@ -109,6 +109,20 @@ A page like [[Agriculture]] is about 5 KB to download, compressed, with its styl
 [[Naiad benchmark]] compares Naiad with SilverBullet, An Otter Wiki, Gollum, MediaWiki and a plain folder of files, also on a very small server. [[Benchmark]] lets you score any device or program yourself. There, basic-3 and later releases show all 26 things a reader should see. Basic-2 missed two of them.
 
 ## Changes
+
+**28 December 2026**
+
+- Saving finds a page whatever the capitals in its address, so no second page is made beside it
+- Links work for titles with `?`, `%` or `#`, such as [[What is a wiki?]]
+- A hidden version is never used to join two edits
+- Large texts that arrive slowly no longer keep others waiting
+- Imported files follow the same rules as saved pages; what is left out is named
+- After signing in you only go to pages of this wiki, and wrong passwords are counted by the address that the web server saw
+
+**26 December 2026, evening**
+
+- The name is Naiad Light
+- Very long or costly pages are laid out one at a time beside the others, with a limit on time and memory
 
 **basic-5, 26 December 2026**
 
