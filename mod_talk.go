@@ -26,11 +26,11 @@ func init() {
 	funcs["json"] = func(v any) (string, error) { b, err := json.Marshal(v); return string(b), err }
 	register(Module{Name: "talk", Schema: talkSchema, Data: talkData,
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /talk", s.talkNow)
-			m.HandleFunc("POST /talk/lang", s.talkLang)
-			m.HandleFunc("GET /talk/wanted", s.talkWanted)
-			m.HandleFunc("GET /talk/{id}", s.talkOne)
-			m.HandleFunc("POST /talk/{id}", s.talkSay)
+			m.HandleFunc("GET /s/talk", s.talkNow)
+			m.HandleFunc("POST /s/talk/lang", s.talkLang)
+			m.HandleFunc("GET /s/talk/wanted", s.talkWanted)
+			m.HandleFunc("GET /s/talk/{id}", s.talkOne)
+			m.HandleFunc("POST /s/talk/{id}", s.talkSay)
 		},
 		Usage: "  translator NAME         let this account's helper program translate comments\n",
 		Commands: map[string]func(*Server, []string) error{"translator": func(s *Server, args []string) error {
@@ -115,7 +115,7 @@ func talkData(s *Server, r *http.Request, u *User, page string, d map[string]any
 	return nil
 }
 
-var saidPage = template.Must(template.New("").Parse(`<div class="said">{{if .Text}}<div lang="{{.T.Code}}" dir="auto">{{.Text}}</div><details class="dim"><summary>{{.Label}}</summary><div dir="auto"{{with .From}} lang="{{.}}"{{end}}>{{.Was}}</div></details>{{else}}<div dir="auto">{{.Was}}</div><span class="dim wait">{{.Label}}</span>{{end}} <a class="dim" href="/talk/{{.ID}}?lang={{.T.Code}}">✎ {{.T.Improve}}</a></div>`))
+var saidPage = template.Must(template.New("").Parse(`<div class="said">{{if .Text}}<div lang="{{.T.Code}}" dir="auto">{{.Text}}</div><details class="dim"><summary>{{.Label}}</summary><div dir="auto"{{with .From}} lang="{{.}}"{{end}}>{{.Was}}</div></details>{{else}}<div dir="auto">{{.Was}}</div><span class="dim wait">{{.Label}}</span>{{end}} <a class="dim" href="/s/talk/{{.ID}}?lang={{.T.Code}}">✎ {{.T.Improve}}</a></div>`))
 
 // inTongue puts the stored translations into the notes and their replies, and gives the notes that have none yet.
 func (s *Server) inTongue(l []*Note, t *Tongue) (none []int64, err error) {
@@ -373,7 +373,7 @@ func (s *Server) talkSay(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	http.Redirect(w, r, fmt.Sprintf("/talk/%d?lang=%s", id, t.Code), http.StatusSeeOther)
+	http.Redirect(w, r, fmt.Sprintf("/s/talk/%d?lang=%s", id, t.Code), http.StatusSeeOther)
 }
 
 // talkOne shows a comment, its translation to correct, and the earlier versions of it.

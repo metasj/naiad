@@ -33,7 +33,7 @@ func TestTags(t *testing.T) {
 		!strings.Contains(b, `href="/t/nothing" class="new"`) || strings.Contains(b, `href="/t/grain" class="new"`) {
 		t.Error("tags at the foot of a page")
 	}
-	do("POST", "/admin", ad, "title=Rye&do=delete", "Content-Type", "application/x-www-form-urlencoded")
+	do("POST", "/s/admin", ad, "title=Rye&do=delete", "Content-Type", "application/x-www-form-urlencoded")
 	put("Pea", "")
 	for tag, n := range map[string]int{"grain": 1, "pulse": 0, "old crops": 1} {
 		if x, err := s.tag(tag); err != nil || x.N != n {
@@ -67,13 +67,13 @@ func TestStructuralTags(t *testing.T) {
 	if _, b := do("GET", "/w/Lyon", ed, ""); !strings.Contains(b, `>eb-1801</a>`) {
 		t.Error("an editor cannot find the structural tag")
 	}
-	if _, b := do("GET", "/tags", "", ""); strings.Contains(b, "eb-1801") || !strings.Contains(b, ">towns<") || !strings.Contains(b, "2 tags.") {
+	if _, b := do("GET", "/t/", "", ""); strings.Contains(b, "eb-1801") || !strings.Contains(b, ">towns<") || !strings.Contains(b, "2 tags.") {
 		t.Error("list of tags")
 	}
 	if _, b := do("GET", "/t/eb-1801", "", ""); !strings.Contains(b, ">Lyon<") {
 		t.Error("the page of a structural tag lists nothing")
 	}
-	_, b := do("GET", "/tags/orphans", "", "")
+	_, b := do("GET", "/s/orphans", "", "")
 	for title, want := range map[string]bool{"Lost": true, "Bare": true, "Lyon": false, "Lions": false, "Book.pdf/3": false, "t/eb-1801": false} {
 		if strings.Contains(b, ">"+title+"<") != want {
 			t.Errorf("orphans: %s should be there: %v", title, want)

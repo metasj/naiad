@@ -146,7 +146,7 @@ func TestDatedHistory(t *testing.T) {
 	}
 	in(`{"title":"Kinross","text":"a page without a date"}`)
 	cur("modern")
-	if _, b := get("/recent"); strings.Contains(b, "Usury") || !strings.Contains(b, "Kinross") {
+	if _, b := get("/s/recent"); strings.Contains(b, "Usury") || !strings.Contains(b, "Kinross") {
 		t.Error("recent changes should list edits, not imports")
 	}
 	if c, _ := get("/w/Kinross?rev=raaaaaaaaaa"); c != 404 {
@@ -210,7 +210,7 @@ func TestCorrections(t *testing.T) {
 	shows("", "both") // a corrected part does not cover the text joined from it
 	load(1, line("r0000000004", "1784-09-18T00:00:01", "", `"combines":["r0000000002","r0000000003"],`, "both, mended"))
 	shows("", "both, mended")
-	if _, b := do("GET", "/recent", "", ""); strings.Contains(b, "War") {
+	if _, b := do("GET", "/s/recent", "", ""); strings.Contains(b, "War") {
 		t.Error("loaded corrections are among the recent edits")
 	}
 	if _, b := do("GET", "/w/War?history", "", ""); !strings.Contains(b, "Claude (cleanup): Spelling") || !strings.Contains(b, "1771 + 2 s") {
@@ -218,18 +218,18 @@ func TestCorrections(t *testing.T) {
 	}
 
 	// an older text is corrected on the wiki
-	if _, b := do("GET", "/w/War?rev=r0000000002", bob, ""); !strings.Contains(b, `href="/correct/r0000000002"`) {
+	if _, b := do("GET", "/w/War?rev=r0000000002", bob, ""); !strings.Contains(b, `href="/s/correct/r0000000002"`) {
 		t.Error("no link to correct", b)
 	}
-	if w, _ := do("GET", "/correct/raaaaaaaaaa", bob, ""); w.Header.Get("Location") != "/correct/r0000000002" {
+	if w, _ := do("GET", "/s/correct/raaaaaaaaaa", bob, ""); w.Header.Get("Location") != "/s/correct/r0000000002" {
 		t.Error("the newest correction is where to go on")
 	}
-	_, b := do("GET", "/correct/r0000000002", bob, "")
-	if !strings.Contains(b, `action="/correct/r0000000002"`) || !strings.Contains(b, "war, whole") || strings.Contains(b, "data-title") {
+	_, b := do("GET", "/s/correct/r0000000002", bob, "")
+	if !strings.Contains(b, `action="/s/correct/r0000000002"`) || !strings.Contains(b, "war, whole") || strings.Contains(b, "data-title") {
 		t.Error(b)
 	}
 	post := func(key, text string) (int, string) {
-		w, _ := do("POST", "/correct/"+key, bob, url.Values{"text": {text}, "comment": {"By hand"}}.Encode(), "Content-Type", "application/x-www-form-urlencoded")
+		w, _ := do("POST", "/s/correct/"+key, bob, url.Values{"text": {text}, "comment": {"By hand"}}.Encode(), "Content-Type", "application/x-www-form-urlencoded")
 		return w.StatusCode, w.Header.Get("X-Page")
 	}
 	if c, to := post("r0000000002", "war, by hand"); c != 303 || !strings.HasPrefix(to, "/w/War?rev=r") {
@@ -355,7 +355,7 @@ func TestDiffPage(t *testing.T) {
 			}
 		}
 	}
-	_, r := do("GET", "/recent", "", "")
+	_, r := do("GET", "/s/recent", "", "")
 	has(r, true, "Ninth edition, 1886</a>", ">changes</a>", "new page")
 	m := regexp.MustCompile(`href="(/w/Mind\?diff=[^"]+)"`).FindStringSubmatch(r)
 	if m == nil {
@@ -373,7 +373,7 @@ func TestDiffPage(t *testing.T) {
 
 	p, _ := s.load("Mind")
 	do("PUT", "/w/Mind", bob, strings.Replace(p.Text, "[x]", "[x, y]", 1), "If-Match", revOf(s, "Mind"))
-	_, r = do("GET", "/recent", "", "")
+	_, r = do("GET", "/s/recent", "", "")
 	at = html.UnescapeString(regexp.MustCompile(`href="(/w/Mind\?diff=[^"]+)"`).FindStringSubmatch(r)[1])
 	_, d = do("GET", at, "", "")
 	has(d, true, "Tags and details", "y]", "Older text: Ninth edition, 1886")

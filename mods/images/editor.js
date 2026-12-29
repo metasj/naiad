@@ -7,7 +7,7 @@ import "./editor.css"
 const src=(f,w)=>"/f/"+encodeURIComponent(f)+(w?"?w="+w:"")
 async function send(file,more={}){
   const d=new FormData();for(const [k,v] of Object.entries(more))d.append(k,v);d.append("file",file)
-  const r=await fetch("/upload",{method:"POST",body:d}).catch(()=>null)
+  const r=await fetch("/s/upload",{method:"POST",body:d}).catch(()=>null)
   if(!r) throw Error("Not uploaded: no connection.")
   const t=await r.text();if(!r.ok) throw Error(t);return t}
 
@@ -32,7 +32,7 @@ function add(view,rect,file){
   let have="",chosen=null,n=0,busy=false
   const take=f=>{chosen=f;have="";show.src=URL.createObjectURL(f);show.hidden=false;from.hidden=false;say.textContent=f.name}
   pick.onchange=()=>{if(pick.files[0])take(pick.files[0])}
-  find.oninput=async()=>{const k=++n,q=find.value.trim();const l=q.length<2?[]:await fetch("/images?q="+encodeURIComponent(q)).then(r=>r.json()).catch(()=>[]);if(k!=n)return
+  find.oninput=async()=>{const k=++n,q=find.value.trim();const l=q.length<2?[]:await fetch("/s/images?q="+encodeURIComponent(q)).then(r=>r.json()).catch(()=>[]);if(k!=n)return
     hits.replaceChildren(...l.map(t=>{const x=button("",()=>{have=t;chosen=null;show.src=src(t,480);show.hidden=false;from.hidden=true;hits.replaceChildren();say.textContent=t}),i=el("img");i.src=src(t,240);i.alt=t;x.title=t;x.append(i);return x}))}
   place.s.onchange=()=>{if(place.s.value&&!size.s.value)size.s.value="|260"}
   async function go(){

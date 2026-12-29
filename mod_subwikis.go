@@ -55,6 +55,11 @@ create trigger if not exists charters_edit after update of rev, deleted, title, 
 	begin update charters_mark set n=random(); end;`
 
 func init() {
+	isTopic = func(s *Server, title string) bool {
+		t, err := s.topics([]string{fold(title)})
+		p, e := s.find(title)
+		return err == nil && t[fold(title)] != nil || e == nil && !p.Deleted
+	}
 	mayCorrect = func(s *Server, u *User, title string) error {
 		all, err := s.subwikis()
 		if w, _ := within(all, title); w != nil && err == nil {
@@ -149,7 +154,7 @@ func init() {
 				http.Redirect(w, r, pageURL("Contents"), http.StatusFound)
 			})
 			m.HandleFunc("/{title...}", s.everywhere)
-			m.HandleFunc("POST /elsewhere", func(w http.ResponseWriter, r *http.Request) {
+			m.HandleFunc("POST /s/elsewhere", func(w http.ResponseWriter, r *http.Request) {
 				c := &http.Cookie{Name: "elsewhere", Value: "1", Path: "/", MaxAge: 365 * 24 * 3600, SameSite: http.SameSiteLaxMode, HttpOnly: true}
 				if r.FormValue("on") != "1" {
 					c.MaxAge = -1

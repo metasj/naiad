@@ -20,7 +20,7 @@ func TestJoin(t *testing.T) {
 		if len(v) == 2 {
 			f.Set(v[0], v[1])
 		}
-		w, b := do("POST", "/join", "", f.Encode(), form...)
+		w, b := do("POST", "/s/join", "", f.Encode(), form...)
 		if c := w.Cookies(); len(c) == 1 {
 			return w.StatusCode, c[0].Value
 		}
@@ -66,30 +66,30 @@ func TestJoin(t *testing.T) {
 	if n != 403 {
 		t.Error("no limit an hour")
 	}
-	if w, _ := do("POST", "/preview", ann, "text=x", form...); w.StatusCode != 200 {
+	if w, _ := do("POST", "/s/preview", ann, "text=x", form...); w.StatusCode != 200 {
 		t.Error("the limit stops previews", w.StatusCode)
 	}
-	do("POST", "/accounts", boss, "name=Ann&do=trust", form...)
+	do("POST", "/s/accounts", boss, "name=Ann&do=trust", form...)
 	if c := save("Plough", ann, "https://b.example/1 https://b.example/2 https://b.example/3 https://b.example/4"); c != 204 {
 		t.Error("trusted, but limited", c)
 	}
-	if w, _ := do("POST", "/accounts", ann, "name=Boss&do=block", form...); w.StatusCode != 403 {
+	if w, _ := do("POST", "/s/accounts", ann, "name=Boss&do=block", form...); w.StatusCode != 403 {
 		t.Error("anyone can block")
 	}
-	do("POST", "/accounts", boss, "name=Ann&do=block", form...)
+	do("POST", "/s/accounts", boss, "name=Ann&do=block", form...)
 	if c := save("Plough", ann, "blocked"); c != 403 {
 		t.Error("blocked, but writes", c)
 	}
-	if w, _ := do("POST", "/accounts", boss, "name=Boss&do=block", form...); w.StatusCode != 400 {
+	if w, _ := do("POST", "/s/accounts", boss, "name=Boss&do=block", form...); w.StatusCode != 400 {
 		t.Error("an admin was blocked")
 	}
 	if c := save("Plough", boss, strings.Repeat("https://c.example/x ", 1)+"https://c.example/1 https://c.example/2 https://c.example/3 https://c.example/4"); c != 204 {
 		t.Error(c)
 	}
-	if _, b := do("GET", "/edits/Ann", "", ""); !strings.Contains(b, "Plough") || strings.Contains(b, "Block this") {
+	if _, b := do("GET", "/s/edits/Ann", "", ""); !strings.Contains(b, "Plough") || strings.Contains(b, "Block this") {
 		t.Error(b)
 	}
-	if _, b := do("GET", "/accounts", boss, ""); !strings.Contains(b, "blocked") {
+	if _, b := do("GET", "/s/accounts", boss, ""); !strings.Contains(b, "blocked") {
 		t.Error(b)
 	}
 	join("Cy", "long enough")
@@ -110,7 +110,7 @@ func TestJoin(t *testing.T) {
 	if _, fresh := accountState(s.r, "Cy"); fresh {
 		t.Error("still new")
 	}
-	if _, b := do("GET", "/login?next=/w/Plough", "", ""); !strings.Contains(b, "/join?next=") {
+	if _, b := do("GET", "/s/login?next=/w/Plough", "", ""); !strings.Contains(b, "/s/join?next=") {
 		t.Error("the sign-in page does not lead to a new account")
 	}
 }

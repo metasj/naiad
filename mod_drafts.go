@@ -41,10 +41,10 @@ func init() {
 			return err
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /draft/{title...}", s.showDraft)
-			m.HandleFunc("PUT /draft/{title...}", s.draft)
-			m.HandleFunc("DELETE /draft/{title...}", s.draft)
-			m.HandleFunc("GET /mine", s.myDrafts)
+			m.HandleFunc("GET /s/draft/{title...}", s.showDraft)
+			m.HandleFunc("PUT /s/draft/{title...}", s.draft)
+			m.HandleFunc("DELETE /s/draft/{title...}", s.draft)
+			m.HandleFunc("GET /s/mine", s.myDrafts)
 		}})
 }
 
@@ -206,7 +206,7 @@ func (s *Server) draft(w http.ResponseWriter, r *http.Request) {
 func (s *Server) myDrafts(w http.ResponseWriter, r *http.Request) {
 	u := s.user(r)
 	if u == nil {
-		http.Redirect(w, r, "/login?next=/mine", http.StatusSeeOther)
+		http.Redirect(w, r, "/s/login?next=/s/mine", http.StatusSeeOther)
 		return
 	}
 	l, err := s.allMine(u.Name)

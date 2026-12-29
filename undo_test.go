@@ -27,7 +27,7 @@ func TestUndo(t *testing.T) {
 	bad := put(bob, "# Plough\n\nSPAM\n\ntwo\n\nthree\n")
 	put(ann, "# Plough\n\nSPAM\n\ntwo\n\nthree and more\n")
 	undo := func(who string, rev int64) (int, string) {
-		w, b := do("POST", "/undo", who, url.Values{"title": {"Plough"}, "rev": {fmt.Sprint(rev)}}.Encode(), "Content-Type", "application/x-www-form-urlencoded")
+		w, b := do("POST", "/s/undo", who, url.Values{"title": {"Plough"}, "rev": {fmt.Sprint(rev)}}.Encode(), "Content-Type", "application/x-www-form-urlencoded")
 		return w.StatusCode, b
 	}
 	if _, b := do("GET", fmt.Sprintf("/w/Plough?undo&rev=%d", bad), ann, ""); !strings.Contains(b, "<del>SPAM\n</del><ins>one\n</ins>") {

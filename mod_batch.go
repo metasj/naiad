@@ -22,8 +22,8 @@ func init() {
 		// One token that may only fetch and return drafts.
 		Schema: `create table if not exists drafter(token text not null)`,
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /drafts", s.getDrafts)
-			m.HandleFunc("POST /drafts", s.postDrafts)
+			m.HandleFunc("GET /s/drafts", s.getDrafts)
+			m.HandleFunc("POST /s/drafts", s.postDrafts)
 		},
 		Usage: "  drafter             print a new token that can only fetch and return drafted edits\n",
 		Commands: map[string]func(*Server, []string) error{"drafter": func(s *Server, _ []string) error {
@@ -45,9 +45,9 @@ func init() {
 
 // ---- Drafting edits in batches
 //
-// GET /drafts gives the open suggestions as a text for a language model: each request with
+// GET /s/drafts gives the open suggestions as a text for a language model: each request with
 // its page and the pages linked near the words it is about. The model's answer goes
-// back to POST /drafts. Each draft is checked and then waits beside its suggestion for
+// back to POST /s/drafts. Each draft is checked and then waits beside its suggestion for
 // an editor; nothing here changes a page. Both need the drafting token, which can do nothing else.
 
 const (

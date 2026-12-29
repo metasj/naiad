@@ -2,6 +2,8 @@
 
 Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as categories, infoboxes, drafts, comments, rich media, spreadsheets and more. These rules let any of them open what another wrote. Any module that introduces a new first part of an address, embed option or block kind enters it here first.
 
+Three marks say how far a rule is: **in use**; **next**, which is agreed and built on the branch `feat/one-prefix`, but not in a released program yet; and **planned**, which nobody has built. Write new code for the rules marked **next**. Until they are released, programs still write the older forms, which stay readable.
+
 **Pages** are Markdown. Lines between `---` at the top hold tags and other details. Links are `[[Page|words]]`, references `[^name]`, and embeds `![[target|...]]` (or `![words](name.jpg)` for plain Markdown images) with an italic caption on the line below.
 
 **Embeds and options.** In an embed `![[target|...]]`, everything after `|` is an option, separated by `|`:
@@ -18,21 +20,52 @@ Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as ca
 - `#t=95` or `#t=95,120` — seconds (start, or start and end), as in `[[talk.webm#t=95|at 1:35]]` or `![[talk.webm#t=95|440]]`.
 - `#xywh=pixel:x,y,w,h` (or `#xywh=percent:x,y,w,h`) — points at a place on an image without cropping what is displayed (`crop=` changes what is shown; `#xywh=` points at a region), using the same oriented pixel coordinates.
 
-**Titles have no prefixes.** The first part of an address says what kind of page it is, and a title begins with its subject:
+**Addresses.** One letter says what kind of thing an address leads to. A title has no prefix and begins with its subject.
 
-- `/w/Title` (**in use**) — an article, in a link `[[Title]]`.
-- `/w/X` and `/w/X/Title` (**in use**): any page can have pages under it, and the article X is where they start. The lines `kind: published` or `kind: view` at its top hold for all of them. Inside, pages call each other by their bare names: `[[Title]]` means the page beside it. `X/Contents` lists them, and is a page like others.
-- `/t/NAME` (**in use**) — a tag, shared by all subwikis: its description, its parent tags and its pages. In a link `[[t/NAME]]`.
-- `/d/COLLECTION/ITEM` (**in use**) — an item of a collection, such as `/d/wikidata/Q42`; in a link `[[d/wikidata/Q42]]`. A single table can be `/d/prices` (typed columns and formulas **planned**).
-- `/Title` (**in use**) — that title wherever it stands.
-- A navigation box stands on any page and is shown elsewhere with `![[Title]]` (**in use**). The page of a work has `label:` and `hide:` at its top (**in use**, see the module sources).
-- Captions are files beside the film: `talk.webm.fr.vtt` (**planned**).
-- **Read, but no longer written:** `tag:NAME` is `t/NAME`, `subwiki:NAME` is `NAME`.
-- **Fixed titles** (cannot be renamed): image files (`*.jpg`, `*.png`, `*.gif`, `*.webp`), tags and landing pages.
+- `/w/Title` (**in use**) — a page, in a link `[[Title]]`.
+- `/t/NAME` (**next**) — a tag, shared by the whole wiki: its description, its parent tags and its pages. In a link `[[t/NAME]]`. `/t/` lists the tags.
+- `/d/COLLECTION/ITEM` (**next**) — an item of a collection, such as `/d/wikidata/Q42`; in a link `[[d/wikidata/Q42]]`. A single table is `/d/prices` (**planned**).
+- `/f/NAME` — a file as it was uploaded: a picture (**in use**) or a source text, `.txt` in UTF-8 (**next**). The page `NAME` describes it.
+- `/r/` (**next**) — reserved for discussion forums.
+- `/s/NAME` (**next**) — special pages, such as `/s/recent`, and everything else a program answers itself. Keep these few. `/s/` lists the ones for people.
+- `/v/KEY` (**in use**) — one version of a page, whatever the page is called now.
+- `/Title` (**next**) — not a page, but an overview of that title wherever it stands.
 
-**Frontmatter and blocks.** Common frontmatter keys include `tags`, `source`, `license`, `author`, `kind`, `title`, `language`, `label`, `hide` (**in use**), and `qid`, `derived_from` (**planned**). Boxes are written like Obsidian's callouts: `> [!infobox] Title` with a `> Label: value` on each line below, and `> [!navbox] Title` (**in use**), and `> [!gallery]` (**planned**). `> [!contents]` and `> [!map]` (**in use**) are made from the pages under a page; a program that can't make them shows a link to `X/Contents` or the quotation. **Read, but no longer written:** `:::infobox` and `:::navbox`, up to a line `:::`.
+A title can't begin with `f/`, `r/`, `s/`, `v/` or `w/` (**next**). Image files (`*.jpg`, `*.png`, `*.gif`, `*.webp`) and tags can't be renamed (**in use**), nor can `.txt` files and pages that have others under them (**next**).
 
-**Notes and sources.** `[^name]` is a Markdown footnote. `[@eb3, 4:308]` cites a source that is described once, on the page `d/source/eb3`, and adds only the volume and page; `;` stands between sources and `,` between places. It is the notation of Pandoc. As the first line of an article it says where the article comes from. The top of a source's page can name the page about the work, `work: "Britannica/Encyclopædia Britannica, third edition"`, and a table there says where the page images are (**in use**, see the module cites). Without the module the citation shows as it is written.
+**Pages under pages** (**next**). Any page can have pages under it, `X/Title`, and the article X is where they start. The lines `kind: published` or `kind: view` at its top hold for all of them, and `language: fr` gives their language, which is not part of a title. Inside, pages call each other by their bare names: `[[Title]]` means the page beside it. `X/Contents` lists them, and is a page like others.
+
+**Older names** are read, but no longer written (**next**):
+
+| Older | Now |
+| --- | --- |
+| `tag:NAME` | `t/NAME` |
+| `subwiki:NAME` | `NAME` |
+| `source:NAME` | the page about the work, with `label:` and `hide:` at its top |
+| `nav:NAME` | any page, shown elsewhere with `![[Title]]` |
+
+These were planned, and are dropped: `data:Q42` is `d/wikidata/Q42`, `sheet:prices` is `d/prices`, and `captions:talk.webm/fr` is the file `talk.webm.fr.vtt` beside the film (**planned**).
+
+**Frontmatter.** Common keys are `tags`, `source`, `license`, `author` (**in use**), `kind`, `title`, `language`, `label`, `hide` (**next**), and `qid`, `derived_from` (**planned**).
+
+**Boxes** are written like Obsidian's callouts (**next**):
+
+```
+> [!infobox] Barley
+> Family: Grasses
+> Used for: bread, beer
+```
+
+- `> [!navbox] Title` is a box of related links, and `> [!gallery]` is **planned**.
+- `> [!contents]` and `> [!map]` are made from the pages under a page. A program that can't make them shows a link to `X/Contents`, or the quotation.
+- `:::infobox` and `:::navbox`, up to a line `:::`, are the older form (**in use**). They stay readable, but are no longer written.
+- Leave Obsidian's own kinds, such as `note`, `tip` and `quote`, their meaning, and don't use `div`, `include`, `code` or `video`.
+
+**Tables and templates** are open. How a table in `/d/` writes its columns, types and formulas, and how templates work, is being worked out, and will be entered here. Don't build on `sheet:`, `:::table` or `:::template`. Short tables in a page are Markdown tables (**in use**).
+
+**Notes and sources.** `[^name]` is a Markdown footnote (**in use**). `[@eb3, 4:308]` (**next**) cites a source that is described once, on the page `d/source/eb3`, and adds only the volume and page; `;` stands between sources and `,` between places. It is the notation of Pandoc. As the first line of an article it says where the article comes from. The top of a source's page can name the page about the work, `work: "Britannica/Encyclopædia Britannica, third edition"`, and a table there says where the page images are. A program that doesn't know citations shows them as they are written.
+
+**Texts in other archives** (**next**). The top of a source's page can say where its articles are, with `{}` for the end of the address: `article:` for readers, `text:` for programs, and `search:` for articles whose address isn't known. `copy: no` says that the texts can't be hosted here, so that pages hold only notes on them.
 
 **Annotations** (**in use** in `notes` for prose; media fragments **planned**). Highlights and discussion threads interchange in the W3C Web Annotation JSON-LD format:
 
@@ -40,8 +73,6 @@ Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as ca
 - Image regions and video moments export `FragmentSelector` using `#xywh=` or `#t=`.
 - Comments use motivation `commenting`, replies use `replying` targeting the parent annotation ID, and suggested edits use motivation `editing`.
 - Words of our own begin with `naiad:`, short for `https://github.com/metasj/naiad/blob/main/FORMAT.md#`: `naiad:state` (`open`, or how the thread was closed), `naiad:status` (`ok`, `edited` or `removed`: what later edits did to the quoted text), `naiad:wasRev` (the last version that still had it) and `naiad:edits` (the exact changes a suggestion makes, as old and new words).
-
-**Texts in other archives** (**in use**, see the module listed). The top of a source's page can say where its articles are, with `{}` for the end of the address: `article:` for readers and `text:` for programs. `copy: no` says that the texts can't be hosted here, so that pages hold only notes on them.
 
 **Leave alone what you don't know.** A program shows unknown syntax as readable text: a `> [!kind]` block as a quotation or as its lines, an unknown embed `![[target|...]]` as a link named after its target (not its options), and unknown options after an image's width not at all. A save changes only what the editor changed, leaving unknown frontmatter keys, blocks and options intact. Two things are always tidied: line ends become `\n`, and a page ends with one.
 

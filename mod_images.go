@@ -60,8 +60,9 @@ func init() {
 			return true
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /images", s.images)
-			m.HandleFunc("POST /upload", s.upload)
+			m.HandleFunc("GET /f/{$}", s.filesPage)
+			m.HandleFunc("GET /s/images", s.images)
+			m.HandleFunc("POST /s/upload", s.upload)
 		}})
 }
 
@@ -332,6 +333,10 @@ func writeNew(path string, b []byte) error {
 
 // file sends an image: the original, or with ?w= a smaller copy.
 func (s *Server) file(w http.ResponseWriter, r *http.Request) {
+	if name := r.PathValue("file"); textRe.MatchString(name) {
+		s.textFile(w, r, name)
+		return
+	}
 	path, d, ok := s.original(r.PathValue("file"))
 	if !ok {
 		http.NotFound(w, r)
@@ -374,7 +379,7 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", i.ModTime(), f)
 }
 
-var errImage = errors.New("This is not a JPEG, PNG, GIF or WebP image.")
+var errImage = errors.New("This is not a JPEG, PNG, GIF or WebP image, nor a .txt file.")
 
 var kinds = map[string]string{"jpeg": ".jpg", "png": ".png", "gif": ".gif", "webp": ".webp"}
 
@@ -395,9 +400,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var big *http.MaxBytesError
 		if errors.As(err, &big) {
-			http.Error(w, "The image is larger than 30 MB.", http.StatusRequestEntityTooLarge)
+			http.Error(w, "The file is larger than 30 MB.", http.StatusRequestEntityTooLarge)
 		} else {
-			http.Error(w, "Choose an image first.", http.StatusBadRequest)
+			http.Error(w, "Choose a file first.", http.StatusBadRequest)
 		}
 		return
 	}
@@ -411,8 +416,17 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	c, kind, err := image.DecodeConfig(bytes.NewReader(b))
+	var c image.Config
+	kind, isTxt := "", textRe.MatchString(h.Filename)
+	if !isTxt {
+		c, kind, err = image.DecodeConfig(bytes.NewReader(b))
+	}
 	switch {
+	case isTxt:
+		if !isText(b) {
+			http.Error(w, errText.Error(), http.StatusUnsupportedMediaType)
+			return
+		}
 	case err != nil || kinds[kind] == "":
 		http.Error(w, errImage.Error(), http.StatusUnsupportedMediaType)
 		return
@@ -429,7 +443,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 			return ' '
 		}
 		return c
-	}, imageRe.ReplaceAllString(name, "")))
+	}, textRe.ReplaceAllString(imageRe.ReplaceAllString(name, ""), "")))
 	name = strings.TrimLeft(name, ". ")
 	for len(name) > 120 {
 		name = strings.TrimSpace(string([]rune(name)[:len([]rune(name))-1]))
@@ -437,7 +451,11 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = "image"
 	}
-	title := name + kinds[kind]
+	ending := kinds[kind]
+	if isTxt {
+		ending = ".txt"
+	}
+	title := name + ending
 	for i := 2; ; i++ {
 		old, err := os.ReadFile(filepath.Join(s.files, title))
 		if err == nil && bytes.Equal(old, b) {
@@ -446,7 +464,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		if _, e := s.find(title); err != nil && e != nil {
 			break
 		}
-		title = fmt.Sprintf("%s %d%s", name, i, kinds[kind])
+		title = fmt.Sprintf("%s %d%s", name, i, ending)
 	}
 	if err := writeNew(filepath.Join(s.files, title), b); err != nil {
 		fail(w, err)
@@ -461,6 +479,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		}
 		t := "---\ntype: file\nfile: \"" + strings.ReplaceAll(title, `"`, "'") + "\"\ntags: [image]\n---\n\n# " + title + "\n\n![[" + title + "]]\n\n" +
 			field("Caption", "caption") + field("Source", "source") + fmt.Sprintf("- **Size:** %d × %d pixels, %s\n", c.Width, c.Height, bytesOf(len(b)))
+		if isTxt {
+			t = textPage(title, b, field("Source", "source"))
+		}
 		if _, _, err := s.save(title, t, u.Name, "Uploaded", 0); err != nil {
 			fail(w, err)
 			return
@@ -471,6 +492,10 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Location", pageURL(title))
+	if strings.Contains(r.Header.Get("Accept"), "text/html") { // the form at /f/
+		w.WriteHeader(http.StatusSeeOther)
+		return
+	}
 	w.WriteHeader(http.StatusCreated)
 	io.WriteString(w, title)
 }

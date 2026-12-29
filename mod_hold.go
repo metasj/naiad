@@ -70,10 +70,10 @@ func init() {
 			return err
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /review", s.review)
-			m.HandleFunc("POST /review", s.judge)
-			m.HandleFunc("GET /waiting", s.waiting)
-			m.HandleFunc("POST /waiting", s.appeal)
+			m.HandleFunc("GET /s/review", s.review)
+			m.HandleFunc("POST /s/review", s.judge)
+			m.HandleFunc("GET /s/waiting", s.waiting)
+			m.HandleFunc("POST /s/waiting", s.appeal)
 		}})
 }
 
@@ -339,8 +339,8 @@ func holdGuard(s *Server, r *http.Request, u *User) error {
 	if u == nil || u.Moderator {
 		return nil
 	}
-	for _, x := range []string{"/note", "/report/", "/upload", "/correct/", "/undo", "/rename", "/talk/"} {
-		if strings.HasPrefix(r.URL.Path, x) && r.URL.Path != "/talk/lang" {
+	for _, x := range []string{"/s/note", "/s/report/", "/s/upload", "/s/correct/", "/s/undo", "/s/rename", "/s/talk/"} {
+		if strings.HasPrefix(r.URL.Path, x) && r.URL.Path != "/s/talk/lang" {
 			if class, _ := s.class(u.Name); class != "" {
 				return Refused("Your first edits are being looked at. You can go on editing pages meanwhile. Comments, pictures and undoing open once one of your edits has been added.")
 			}
@@ -499,7 +499,7 @@ func (s *Server) judge(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	http.Redirect(w, r, "/review", http.StatusSeeOther)
+	http.Redirect(w, r, "/s/review", http.StatusSeeOther)
 }
 
 func (s *Server) vote(u *User, level int, id int64, yes bool, why string) error {
@@ -602,7 +602,7 @@ func (s *Server) addAll(name string) error {
 func (s *Server) waiting(w http.ResponseWriter, r *http.Request) {
 	u := s.user(r)
 	if u == nil {
-		http.Redirect(w, r, "/login?next=/waiting", http.StatusSeeOther)
+		http.Redirect(w, r, "/s/login?next=/s/waiting", http.StatusSeeOther)
 		return
 	}
 	l, err := s.heldEdits(`h.name=? order by h.time desc limit 200`, u.Name)
@@ -630,5 +630,5 @@ func (s *Server) appeal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "This edit can't be looked at again, or another one of yours is being looked at already.", http.StatusConflict)
 		return
 	}
-	http.Redirect(w, r, "/waiting", http.StatusSeeOther)
+	http.Redirect(w, r, "/s/waiting", http.StatusSeeOther)
 }

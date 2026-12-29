@@ -79,8 +79,8 @@ func init() {
 				}
 				http.Redirect(w, r, pageURL(title)+"?rev="+url.QueryEscape(r.PathValue("key")), http.StatusFound)
 			})
-			m.HandleFunc("GET /correct/{key}", s.correct)
-			m.HandleFunc("POST /correct/{key}", s.correct)
+			m.HandleFunc("GET /s/correct/{key}", s.correct)
+			m.HandleFunc("POST /s/correct/{key}", s.correct)
 		},
 		Usage: `  import-history FILE  add dated versions from a .jsonl file; modern edits stay on top
   export-history FILE  write every version of every page to a .jsonl file
@@ -288,7 +288,7 @@ func (s *Server) correct(w http.ResponseWriter, r *http.Request) {
 	}
 	u := s.user(r)
 	if u == nil && r.Method == "GET" {
-		http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.Path), http.StatusSeeOther)
+		http.Redirect(w, r, "/s/login?next="+url.QueryEscape(r.URL.Path), http.StatusSeeOther)
 		return
 	} else if u == nil {
 		http.Error(w, "Not saved: sign in first, in another tab. Your text is still here.", http.StatusUnauthorized)
@@ -309,7 +309,7 @@ func (s *Server) correct(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, pageURL(p.Title)+"?edit", http.StatusFound)
 			return
 		} else if newest != rev { // go on from what others corrected
-			http.Redirect(w, r, "/correct/"+s.version(newest).Key, http.StatusFound)
+			http.Redirect(w, r, "/s/correct/"+s.version(newest).Key, http.StatusFound)
 			return
 		}
 		if p.Text, _, err = s.text(rev); err != nil {

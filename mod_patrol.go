@@ -18,7 +18,7 @@ import (
 // ---- For moderators
 //
 // Moderators can take out all edits of an account and slow new ones down. Only admins also block the account.
-// GET /patrol shows the accounts to check, once each however much they write. POST /patrol cleans up
+// GET /s/patrol shows the accounts to check, once each however much they write. POST /s/patrol cleans up
 // after an account in one step, slows all new accounts down together, or pauses sign-ups.
 
 func init() {
@@ -28,8 +28,8 @@ func init() {
 			return nil
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /patrol", s.patrol)
-			m.HandleFunc("POST /patrol", s.patrolDo)
+			m.HandleFunc("GET /s/patrol", s.patrol)
+			m.HandleFunc("POST /s/patrol", s.patrolDo)
 		},
 	})
 }
@@ -48,12 +48,12 @@ func patrolGuard(s *Server, r *http.Request, u *User) error {
 	if u == nil {
 		brake.Lock()
 		defer brake.Unlock()
-		if r.URL.Path == "/join" && now.Before(brake.closed) {
+		if r.URL.Path == "/s/join" && now.Before(brake.closed) {
 			return Refused("New accounts are paused for a short while, because of vandalism. Please try again in " + strconv.Itoa(int(time.Until(brake.closed).Minutes())+1) + " minutes.")
 		}
 		return nil
 	}
-	if u.Moderator || r.URL.Path == "/logout" || r.URL.Path == "/login" || r.URL.Path == "/exists" || r.URL.Path == "/welcome" {
+	if u.Moderator || r.URL.Path == "/s/logout" || r.URL.Path == "/s/login" || r.URL.Path == "/s/exists" || r.URL.Path == "/s/welcome" {
 		return nil
 	}
 	brake.Lock()

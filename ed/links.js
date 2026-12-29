@@ -4,7 +4,7 @@ import {StateEffect, RangeSetBuilder} from "@codemirror/state"
 import {wikiLinks} from "@atomic-editor/editor"
 
 const inside=()=>document.getElementById("edit")?.dataset.in||""
-export const suggest=async q=>(await (await fetch("/suggest?q="+encodeURIComponent(q)+"&in="+encodeURIComponent(inside()))).json())
+export const suggest=async q=>(await (await fetch("/s/suggest?q="+encodeURIComponent(q)+"&in="+encodeURIComponent(inside()))).json())
 const known=new Map() // title -> exists
 let batch=null
 export const pageOf=t=>t.replace(/\\$/,"").split("#")[0].trim()
@@ -14,7 +14,7 @@ export function exists(title){
     if(!batch){
       const names=new Set(), done=new Promise(r=>setTimeout(r,30)).then(async()=>{
         batch=null
-        const r=await fetch("/exists",{method:"POST",body:new URLSearchParams([["in",inside()],...[...names].map(n=>["t",n])])})
+        const r=await fetch("/s/exists",{method:"POST",body:new URLSearchParams([["in",inside()],...[...names].map(n=>["t",n])])})
         return new Set(r.ok?await r.json():[]) // the missing ones
       }).catch(()=>new Set())
       batch={names,done}
@@ -23,7 +23,7 @@ export function exists(title){
   }
   return known.get(title)
 }
-export const openPage=t=>window.open("/to?"+new URLSearchParams({in:inside(),t:pageOf(t)}),"_blank","noopener")
+export const openPage=t=>window.open("/s/to?"+new URLSearchParams({in:inside(),t:pageOf(t)}),"_blank","noopener")
 
 // The component colours [[Page]] by whether the page exists. This does the same for [[Page|words]].
 const answer=StateEffect.define(), missing=new Set(), asked=new Set()

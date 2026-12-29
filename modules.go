@@ -49,6 +49,10 @@ var modules []Module
 
 func register(m Module) { modules = append(modules, m) }
 
+func hasModule(name string) bool {
+	return slices.ContainsFunc(modules, func(m Module) bool { return m.Name == name })
+}
+
 // baseCSP is the default Content-Security-Policy. Modules widen permitted directives via Module.CSP.
 var baseCSP = [][2]string{
 	{"default-src", "'none'"},

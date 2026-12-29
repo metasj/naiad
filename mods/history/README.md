@@ -6,7 +6,7 @@ Every version has the date it was added and, for an old text, the dates between 
 
 **Corrections made on the wiki stay.** A file is often made without knowing what editors corrected in the meantime. So when a file brings a newer version of a text that was corrected on the wiki, each of those corrections is made again in the file's text, word by word, and the result gets the next free second; its comment names the editors. Its id is the file's. The command lists these texts. Where both changed the same words, the wiki's text stays, the file's is left out, and the command names it. To replace an editor's correction on purpose, or once you worked from the wiki's own text, give the id of the version you worked from as `after`. Lines with `added`, as `export-history` writes them, are loaded as they are.
 
-On the wiki, any version but the current one has a link "Correct this text", which opens the editor with that text (`/correct/ID`). When the current text is an old one, the editor asks whether a save corrects it, which keeps its date, or is a new version of today. Tools add `?fix=1` to `PUT` to correct.
+On the wiki, any version but the current one has a link "Correct this text", which opens the editor with that text (`/s/correct/ID`). When the current text is an old one, the editor asks whether a save corrects it, which keeps its date, or is a new version of today. Tools add `?fix=1` to `PUT` to correct.
 
 **Pictures of an older text.** Where the current text of a page is an old one without pictures, the page shows those of the newest earlier text that has them, with its date: the first beside the text, all of them below. Nothing is written into the text, and they go when it gets pictures of its own.
 

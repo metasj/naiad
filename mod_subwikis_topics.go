@@ -235,6 +235,9 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 		if o.Subwiki != "" {
 			return nil, pageURL(o.Subwiki), nil
 		}
+		if err = s.otherNames(all, o); err != nil {
+			return nil, "", err
+		}
 		return o, "", s.relatedTo(all, o)
 	}
 	slices.SortStableFunc(o.L, func(a, b *instance) int {

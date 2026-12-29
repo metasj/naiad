@@ -36,11 +36,11 @@ func TestMyDrafts(t *testing.T) {
 	text := "# Plough\n\nOne.\n\nMiddle.\n\nEnd.\n"
 	p, _, _ := s.save("Plough", text, "zoe", "", 0)
 	base := fmt.Sprint(p.Rev)
-	if r, _ := do("PUT", "/draft/Plough", "", text, "If-Match", base); r.StatusCode != 401 {
+	if r, _ := do("PUT", "/s/draft/Plough", "", text, "If-Match", base); r.StatusCode != 401 {
 		t.Error("no account", r.StatusCode)
 	}
 	mine := strings.Replace(text, "Middle", "My middle", 1)
-	if r, b := do("PUT", "/draft/Plough", ann, mine, "If-Match", base); r.StatusCode != 204 {
+	if r, b := do("PUT", "/s/draft/Plough", ann, mine, "If-Match", base); r.StatusCode != 204 {
 		t.Fatal(b)
 	}
 	// Fifty versions later the draft still knows where it began.
@@ -56,18 +56,18 @@ func TestMyDrafts(t *testing.T) {
 		t.Error("bob edits ann's draft")
 	}
 	// Anyone can read it, but only where it is marked as a draft.
-	if r, b := do("GET", "/draft/Plough?by=ann", "", ""); r.StatusCode != 200 || !strings.Contains(b, "My middle") || !strings.Contains(b, "Unfinished draft") || r.Header.Get("X-Robots-Tag") != "noindex" {
+	if r, b := do("GET", "/s/draft/Plough?by=ann", "", ""); r.StatusCode != 200 || !strings.Contains(b, "My middle") || !strings.Contains(b, "Unfinished draft") || r.Header.Get("X-Robots-Tag") != "noindex" {
 		t.Error(b)
 	}
-	if _, b := do("GET", "/w/Plough?history", "", ""); !strings.Contains(b, `/draft/Plough?by=ann`) {
+	if _, b := do("GET", "/w/Plough?history", "", ""); !strings.Contains(b, `/s/draft/Plough?by=ann`) {
 		t.Error(b)
 	}
-	for _, x := range []string{"/recent", "/search?q=middle", "/w/Plough"} {
-		if _, b := do("GET", x, "", ""); strings.Contains(b, "My middle") || strings.Contains(b, "/draft/") {
+	for _, x := range []string{"/s/recent", "/s/search?q=middle", "/w/Plough"} {
+		if _, b := do("GET", x, "", ""); strings.Contains(b, "My middle") || strings.Contains(b, "/s/draft/") {
 			t.Error("draft shown in", x)
 		}
 	}
-	if _, b := do("GET", "/mine", ann, ""); !strings.Contains(b, "50 changes to the page") {
+	if _, b := do("GET", "/s/mine", ann, ""); !strings.Contains(b, "50 changes to the page") {
 		t.Error(b)
 	}
 	if p, merged, err := s.save("Plough", mine, "ann", "", p.Rev); err != nil || !merged || p.Text != "# Plough\n\nOne 49.\n\nMy middle.\n\nEnd.\n" {
@@ -78,13 +78,13 @@ func TestMyDrafts(t *testing.T) {
 	if !errors.Is(err, ErrConflict) || !errors.As(err, &c) || len(c.Parts) != 3 {
 		t.Error(err)
 	}
-	if r, _ := do("DELETE", "/draft/Plough", ann, ""); r.StatusCode != 204 {
+	if r, _ := do("DELETE", "/s/draft/Plough", ann, ""); r.StatusCode != 204 {
 		t.Error(r.StatusCode)
 	}
-	if r, _ := do("GET", "/draft/Plough?by=ann", bob, ""); r.StatusCode != 404 {
+	if r, _ := do("GET", "/s/draft/Plough?by=ann", bob, ""); r.StatusCode != 404 {
 		t.Error("a discarded draft can be read", r.StatusCode)
 	}
-	if r, b := do("GET", "/draft/Plough?by=ann", account(t, s, "adm", true), ""); r.StatusCode != 200 || !strings.Contains(b, "discarded") {
+	if r, b := do("GET", "/s/draft/Plough?by=ann", account(t, s, "adm", true), ""); r.StatusCode != 200 || !strings.Contains(b, "discarded") {
 		t.Error(b)
 	}
 	if l, _ := s.allMine("ann"); len(l) != 0 {
@@ -96,7 +96,7 @@ func TestDraftMovesWithPage(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", false)
 	p, _, _ := s.save("Plough", "One.\n", "zoe", "", 0)
-	do("PUT", "/draft/Plough", ann, "Two.\n", "If-Match", fmt.Sprint(p.Rev))
+	do("PUT", "/s/draft/Plough", ann, "Two.\n", "If-Match", fmt.Sprint(p.Rev))
 	tx, err := s.w.Begin()
 	if err != nil {
 		t.Fatal(err)

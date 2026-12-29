@@ -55,11 +55,11 @@ var (
 func init() {
 	register(Module{Name: "join", Schema: joinSchema, Guard: joinGuard, Saved: joinSaved,
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /join", s.join)
-			m.HandleFunc("POST /join", s.join)
-			m.HandleFunc("GET /accounts", s.accounts)
-			m.HandleFunc("POST /accounts", s.changeAccount)
-			m.HandleFunc("GET /edits/{name}", s.editsOf)
+			m.HandleFunc("GET /s/join", s.join)
+			m.HandleFunc("POST /s/join", s.join)
+			m.HandleFunc("GET /s/accounts", s.accounts)
+			m.HandleFunc("POST /s/accounts", s.changeAccount)
+			m.HandleFunc("GET /s/edits/{name}", s.editsOf)
 		}})
 }
 
@@ -113,23 +113,23 @@ func accountState(q interface {
 }
 
 func joinGuard(s *Server, r *http.Request, u *User) error {
-	if u == nil || u.Moderator || r.URL.Path == "/logout" || r.URL.Path == "/login" {
+	if u == nil || u.Moderator || r.URL.Path == "/s/logout" || r.URL.Path == "/s/login" {
 		return nil
 	}
 	blocked, fresh := accountState(s.r, u.Name)
 	if blocked {
 		return Refused("An admin has blocked this account, so it can only read.")
 	}
-	if fresh && r.URL.Path != "/upload" && (r.ContentLength < 0 || r.ContentLength > newBytes) {
+	if fresh && r.URL.Path != "/s/upload" && (r.ContentLength < 0 || r.ContentLength > newBytes) {
 		return Refused("A new account can send pages of up to " + strconv.Itoa(newBytes>>10) + " KB. Your text is still here: make it shorter, or ask an admin to lift the limits.")
 	}
-	if !fresh || r.URL.Path == "/preview" || r.URL.Path == "/exists" || r.URL.Path == "/welcome" || strings.HasPrefix(r.URL.Path, "/draft/") {
+	if !fresh || r.URL.Path == "/s/preview" || r.URL.Path == "/s/exists" || r.URL.Path == "/s/welcome" || strings.HasPrefix(r.URL.Path, "/s/draft/") {
 		return nil
 	}
 	if sends.add(u.Name) > newSends {
 		return Refused("Not saved: a new account can save and comment " + strconv.Itoa(newSends) + " times an hour. Your text is still here, so try again later.")
 	}
-	if r.URL.Path == "/upload" && sends.add(u.Name+" files") > newFiles {
+	if r.URL.Path == "/s/upload" && sends.add(u.Name+" files") > newFiles {
 		return Refused("A new account can upload " + strconv.Itoa(newFiles) + " pictures an hour. Please try again later.")
 	}
 	return nil
@@ -395,7 +395,7 @@ func (s *Server) changeAccount(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	http.Redirect(w, r, "/edits/"+urlPath(name), http.StatusSeeOther)
+	http.Redirect(w, r, "/s/edits/"+urlPath(name), http.StatusSeeOther)
 }
 
 func urlPath(name string) string { return strings.TrimPrefix(pageURL(name), "/w/") }

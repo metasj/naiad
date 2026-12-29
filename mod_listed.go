@@ -46,7 +46,7 @@ create table if not exists listed_files(id integer primary key autoincrement, pa
 func init() {
 	listedIn, isListed, startListed = listedUnder, onList, startOnList
 	register(Module{Name: "listed", Schema: listedSchema, Exist: listedExist, Suggest: suggestListed, Missing: openListed, Data: listedData,
-		Routes: func(s *Server, m *http.ServeMux) { m.HandleFunc("POST /listed/take", s.takeUp) },
+		Routes: func(s *Server, m *http.ServeMux) { m.HandleFunc("POST /s/listed/take", s.takeUp) },
 		Usage: `  listed load PAGE KEY FILE   list what is under PAGE in the source d/source/KEY, from lines
                               "title TAB place TAB end of the address"; replaces the list before
   listed drop PAGE            take that list out; pages stay
@@ -161,7 +161,7 @@ func suggestListed(s *Store, start string) (out []string, err error) {
 
 type archive struct {
 	Name, Article, Search, Text string // addresses with {}, but the name
-	NoCopy              bool
+	NoCopy                      bool
 }
 
 var archiveLine = regexp.MustCompile(`(?m)^(article|search|text|copy):[ \t]*"?(.+?)"?[ \t]*$`)

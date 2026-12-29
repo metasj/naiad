@@ -5,7 +5,7 @@ import "./editor.css"
 const $=id=>document.getElementById(id)
 let timer, keeping=Promise.resolve()
 function keep(ed){clearTimeout(timer);if(!ed.dirty||ed.sending||!ed.form.dataset.title)return;const t=ed.text()
-  keeping=keeping.then(()=>fetch("/draft/"+encodeURIComponent(ed.form.dataset.title),{method:"PUT",headers:{"If-Match":ed.form.elements.base.value},body:t}))
+  keeping=keeping.then(()=>fetch("/s/draft/"+encodeURIComponent(ed.form.dataset.title),{method:"PUT",headers:{"If-Match":ed.form.elements.base.value},body:t}))
     .then(r=>{if(r.ok&&!ed.sending&&ed.text()==t){ed.clean();ed.status.textContent="Draft saved. Others can read it, marked as unfinished."}}).catch(()=>{})}
 hooks.words={save:"Publish",saving:"Publishing"}
 hooks.changed.push(ed=>{clearTimeout(timer);timer=setTimeout(()=>keep(ed),2000)}) // after a pause

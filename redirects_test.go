@@ -87,11 +87,11 @@ func TestRedirects(t *testing.T) {
 	goes("/w/blue_Bell", "/w/Bluebell?redirect")
 	goes("/w/blue_Bell?raw", "/w/Bluebell?redirect&raw")
 	goes("/w/Blue_flower_garden", "/w/Bluebell?redirect#In_Gardens")
-	goes("/search?q=blue+bell", "/w/blue_bell")
-	if _, b = do("GET", "/suggest?q=bl", "", ""); b != `["Bluebell","Blue bell","Blue flower garden"]`+"\n" {
+	goes("/s/search?q=blue+bell", "/w/blue_bell")
+	if _, b = do("GET", "/s/suggest?q=bl", "", ""); b != `["Bluebell","Blue bell","Blue flower garden"]`+"\n" {
 		t.Error("suggest: ", b)
 	}
-	if _, b = do("POST", "/exists", "", "t=Blue+bell&t=Ghost", "Content-Type", "application/x-www-form-urlencoded"); b != `["Ghost"]`+"\n" {
+	if _, b = do("POST", "/s/exists", "", "t=Blue+bell&t=Ghost", "Content-Type", "application/x-www-form-urlencoded"); b != `["Ghost"]`+"\n" {
 		t.Error("exists: ", b)
 	}
 

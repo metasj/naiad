@@ -30,10 +30,10 @@ func init() {
 		Under: noteUnder,
 		View:  noteView,
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /suggestions", s.suggestions)
-			m.HandleFunc("GET /inbox", s.inbox)
-			m.HandleFunc("POST /note", s.addNote)
-			m.HandleFunc("POST /note/{id}", s.changeNote)
+			m.HandleFunc("GET /s/suggestions", s.suggestions)
+			m.HandleFunc("GET /s/inbox", s.inbox)
+			m.HandleFunc("POST /s/note", s.addNote)
+			m.HandleFunc("POST /s/note/{id}", s.changeNote)
 		}})
 }
 
@@ -765,8 +765,8 @@ func noteLinks(title string, id, thread int64, suggestion bool) map[string]strin
 		"raw":         u + "?raw",
 		"edit":        edit,
 		"annotations": u + "?format=w3c",
-		"reply":       "/note",
-		"action":      "/note/" + tid,
+		"reply":       "/s/note",
+		"action":      "/s/note/" + tid,
 	}
 }
 
@@ -822,7 +822,7 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Sign in or pass ?user=NAME.", http.StatusBadRequest)
 			return
 		}
-		http.Redirect(w, r, "/login?next=/inbox", http.StatusSeeOther)
+		http.Redirect(w, r, "/s/login?next=/s/inbox", http.StatusSeeOther)
 		return
 	}
 	before, _ := strconv.ParseInt(r.FormValue("before"), 10, 64)

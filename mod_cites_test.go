@@ -47,7 +47,7 @@ func TestCitations(t *testing.T) {
 	if strings.Count(b, `class="footnotes"`) != 1 {
 		t.Error("two lists")
 	}
-	if _, b = do("GET", "/list/links/d/source/eb3", "", ""); !strings.Contains(b, "Barley") {
+	if _, b = do("GET", "/s/list/links/d/source/eb3", "", ""); !strings.Contains(b, "Barley") {
 		t.Error("the source does not know who cites it", b)
 	}
 }

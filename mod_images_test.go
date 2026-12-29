@@ -9,6 +9,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"mime/multipart"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,7 +45,7 @@ func TestUpload(t *testing.T) {
 			m.WriteField(fields[i], fields[i+1])
 		}
 		m.Close()
-		w, out := do("POST", "/upload", who, body.String(), "Content-Type", m.FormDataContentType())
+		w, out := do("POST", "/s/upload", who, body.String(), "Content-Type", m.FormDataContentType())
 		return w.StatusCode, out
 	}
 	big := picture(1200, 600, "jpeg")
@@ -80,7 +81,7 @@ func TestUpload(t *testing.T) {
 	if _, b := do("GET", "/f/My_plough.jpg?w=333", "", ""); len(b) != len(big) {
 		t.Error("only fixed widths are made", len(b))
 	}
-	if _, b := do("GET", "/images?q=plough", "", ""); b != "[\"My plough.jpg\",\"My plough 2.jpg\"]\n" && b != "[\"My plough 2.jpg\",\"My plough.jpg\"]\n" {
+	if _, b := do("GET", "/s/images?q=plough", "", ""); b != "[\"My plough.jpg\",\"My plough 2.jpg\"]\n" && b != "[\"My plough 2.jpg\",\"My plough.jpg\"]\n" {
 		t.Error(b)
 	}
 	for _, f := range []string{"/f/wiki.db", "/f/..%2fwiki.jpg", "/f/thumb%2f480%2fMy%20plough.jpg"} {
@@ -89,7 +90,7 @@ func TestUpload(t *testing.T) {
 		}
 	}
 	form := "title=My+plough.jpg&do=delete"
-	do("POST", "/admin", ad, form, "Content-Type", "application/x-www-form-urlencoded")
+	do("POST", "/s/admin", ad, form, "Content-Type", "application/x-www-form-urlencoded")
 	if w, _ := do("GET", "/f/My%20plough.jpg?w=480", ed, ""); w.StatusCode != 404 {
 		t.Error("a deleted image is shown", w.StatusCode)
 	}
@@ -98,6 +99,51 @@ func TestUpload(t *testing.T) {
 	}
 	if c, _ := send(ed, "My plough.jpg", big); c == 201 {
 		t.Error("a deleted image came back")
+	}
+}
+
+func TestSourceTexts(t *testing.T) {
+	s, do := setup(t)
+	s.files = t.TempDir()
+	ed, ad := account(t, s, "ed", false), account(t, s, "ad", true)
+	send := func(name, text string, more ...string) (*http.Response, string) {
+		var body bytes.Buffer
+		m := multipart.NewWriter(&body)
+		f, _ := m.CreateFormFile("file", name)
+		f.Write([]byte(text))
+		m.WriteField("source", "Zenodo")
+		m.Close()
+		return do("POST", "/s/upload", ed, body.String(), append(more, "Content-Type", m.FormDataContentType())...)
+	}
+	if w, title := send("Vol 1.TXT", "ABACUS, <script>é</script>\n"); w.StatusCode != 201 || title != "Vol 1.txt" {
+		t.Fatal(w.StatusCode, title)
+	}
+	for _, x := range []string{"\xff\xfe", "a\x00b", ""} {
+		if w, _ := send("b.txt", x); w.StatusCode != 415 {
+			t.Errorf("%q: %d", x, w.StatusCode)
+		}
+	}
+	if w, _ := send("Vol 1.txt", "Another", "Accept", "text/html"); w.StatusCode != 303 || w.Header.Get("Location") != "/w/Vol_1_2.txt" {
+		t.Error(w.StatusCode, w.Header)
+	}
+	w, b := do("GET", "/f/Vol_1.txt", "", "")
+	if b != "ABACUS, <script>é</script>\n" || w.Header.Get("Content-Type") != "text/plain; charset=utf-8" || w.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Error(b, w.Header)
+	}
+	if _, b := do("GET", "/w/Vol_1.txt", "", ""); !strings.Contains(b, `<a href="/f/Vol%201.txt"`) || !strings.Contains(b, "Zenodo") || !strings.Contains(b, "2 words") {
+		t.Error(b)
+	}
+	for _, f := range []string{"/f/..%2fa.txt", "/f/.a.txt", "/f/none.txt"} {
+		if w, _ := do("GET", f, "", ""); w.StatusCode != 404 {
+			t.Error(f, w.StatusCode)
+		}
+	}
+	do("POST", "/s/admin", ad, "title=Vol+1.txt&do=delete", "Content-Type", "application/x-www-form-urlencoded")
+	if w, _ := do("GET", "/f/Vol_1.txt", "", ""); w.StatusCode != 404 {
+		t.Error("the file of a deleted page", w.StatusCode)
+	}
+	if _, b := do("GET", "/f/", ed, ""); !strings.Contains(b, "Add a file") {
+		t.Error(b)
 	}
 }
 

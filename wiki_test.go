@@ -93,8 +93,8 @@ func TestEditing(t *testing.T) {
 	if strings.Contains(b, `class="new"`) {
 		t.Error("link still marked after the page was written")
 	}
-	for path, text := range map[string]string{"/w/Wheat": `href="/list/links/Wheat"`, "/list/links/Wheat": ">Plough<", "/list/tag/farm": ">Plough<", "/search?q=THREE": ">Plough<",
-		"/suggest?q=plo": `"Plough"`, "/w/Plough?history": "ad</td>", "/recent": "Wheat"} {
+	for path, text := range map[string]string{"/w/Wheat": `href="/s/list/links/Wheat"`, "/s/list/links/Wheat": ">Plough<", "/s/list/tag/farm": ">Plough<", "/s/search?q=THREE": ">Plough<",
+		"/s/suggest?q=plo": `"Plough"`, "/w/Plough?history": "ad</td>", "/s/recent": "Wheat"} {
 		w, b := do("GET", path, "", "")
 		if w.StatusCode == 301 { // a module may have a better place for it
 			_, b = do("GET", w.Header.Get("Location"), "", "")
@@ -117,24 +117,24 @@ func TestEditing(t *testing.T) {
 		return v.Encode()
 	}
 	ct := []string{"Content-Type", "application/x-www-form-urlencoded"}
-	w, _ = do("POST", "/admin", ed, form("title", "Plough", "do", "delete"), ct...)
+	w, _ = do("POST", "/s/admin", ed, form("title", "Plough", "do", "delete"), ct...)
 	want(w, 403, "delete by an editor")
-	w, _ = do("POST", "/admin", ad, form("title", "Plough", "do", "delete"), append(ct, "Sec-Fetch-Site", "cross-site")...)
+	w, _ = do("POST", "/s/admin", ad, form("title", "Plough", "do", "delete"), append(ct, "Sec-Fetch-Site", "cross-site")...)
 	want(w, 403, "delete asked for by another site")
-	w, _ = do("POST", "/admin", ad, form("title", "Plough", "do", "delete"), ct...)
+	w, _ = do("POST", "/s/admin", ad, form("title", "Plough", "do", "delete"), ct...)
 	want(w, 303, "delete by an admin")
-	for _, path := range []string{"/w/Plough", "/w/Plough?raw", "/w/Plough?history", "/w/Plough?rev=1", "/search?q=three&all", "/suggest?q=plo", "/list/tag/farm", "/list/links/Wheat", "/recent"} {
+	for _, path := range []string{"/w/Plough", "/w/Plough?raw", "/w/Plough?history", "/w/Plough?rev=1", "/s/search?q=three&all", "/s/suggest?q=plo", "/s/list/tag/farm", "/s/list/links/Wheat", "/s/recent"} {
 		if _, b = do("GET", path, ed, ""); strings.Contains(strings.ToLower(b), "three") && !strings.Contains(path, "search") || strings.Contains(b, ">Plough</a>") && !strings.Contains(path, "history") || strings.Contains(b, "ad</td>") && strings.Contains(path, "Plough") {
 			t.Errorf("%s shows a deleted page", path)
 		}
 	}
 	w, _ = do("PUT", "/w/Plough", ed, "again\n")
 	want(w, 400, "writing over a deleted page")
-	do("POST", "/admin", ad, form("title", "Plough", "do", "restore"), ct...)
-	if _, b = do("GET", "/search?q=three&all", "", ""); !strings.Contains(b, "Plough") {
+	do("POST", "/s/admin", ad, form("title", "Plough", "do", "restore"), ct...)
+	if _, b = do("GET", "/s/search?q=three&all", "", ""); !strings.Contains(b, "Plough") {
 		t.Error("restored page not found by search")
 	}
-	w, _ = do("POST", "/admin", ad, form("title", "Plough", "do", "hide", "rev", "1"), ct...)
+	w, _ = do("POST", "/s/admin", ad, form("title", "Plough", "do", "hide", "rev", "1"), ct...)
 	w, _ = do("GET", "/w/Plough?rev=1", ed, "")
 	want(w, 403, "reading a hidden version")
 	w, _ = do("GET", "/w/Plough?rev=1&raw", "", "")
@@ -155,14 +155,14 @@ func TestUnsafeText(t *testing.T) {
 		t.Error("no script policy")
 	}
 	for _, q := range []string{`"`, `a OR`, `*`, `title:x`, `NEAR(a b)`, `a"b`, "-x", "^x", "''"} {
-		if w, _ = do("GET", "/search?all&q="+url.QueryEscape(q), "", ""); w.StatusCode != 200 {
+		if w, _ = do("GET", "/s/search?all&q="+url.QueryEscape(q), "", ""); w.StatusCode != 200 {
 			t.Errorf("search %q gives %d", q, w.StatusCode)
 		}
 	}
-	if w, _ = do("GET", "/login?next=//evil.example", "", ""); w.StatusCode != 200 {
+	if w, _ = do("GET", "/s/login?next=//evil.example", "", ""); w.StatusCode != 200 {
 		t.Error("login page")
 	}
-	if _, b = do("GET", "/login?next=//evil.example", "", ""); strings.Contains(b, "evil") {
+	if _, b = do("GET", "/s/login?next=//evil.example", "", ""); strings.Contains(b, "evil") {
 		t.Error("login sends people to another site")
 	}
 }
@@ -204,7 +204,7 @@ func TestLinksToAwkwardNames(t *testing.T) {
 	}
 	signIn := func(next string) string {
 		f := url.Values{"name": {"ed"}, "password": {"secret"}, "next": {next}}
-		w, _ := do("POST", "/login", "", f.Encode(), "Content-Type", "application/x-www-form-urlencoded")
+		w, _ := do("POST", "/s/login", "", f.Encode(), "Content-Type", "application/x-www-form-urlencoded")
 		if w.StatusCode != 303 {
 			t.Errorf("sign in for %q: %d", next, w.StatusCode)
 		}
@@ -215,12 +215,12 @@ func TestLinksToAwkwardNames(t *testing.T) {
 		from := fmt.Sprint("/w/Linking", i)
 		do("PUT", from, k, "[["+title+"]]\n")
 		_, b := do("GET", pageURL(title), "", "")
-		if l := hrefs(b, "/list/links/"); len(l) != 1 {
+		if l := hrefs(b, "/s/list/links/"); len(l) != 1 {
 			t.Errorf("%q: links to all links: %q", title, l)
 		} else if w, b := do("GET", l[0], "", ""); w.StatusCode != 200 || !strings.Contains(b, `href="`+from+`"`) {
 			t.Errorf("%q: %s gives %d without the page that links here", title, l[0], w.StatusCode)
 		}
-		l := hrefs(b, "/login")
+		l := hrefs(b, "/s/login")
 		if len(l) == 0 {
 			t.Errorf("%q: no link to sign in", title)
 		}
@@ -240,7 +240,8 @@ func TestLinksToAwkwardNames(t *testing.T) {
 		page := fmt.Sprint("/w/Tagged", i)
 		do("PUT", page, k, "---\ntags:\n  - "+tag+"\n---\nbody\n")
 		_, b := do("GET", page, "", "")
-		if l := append(hrefs(b, "/list/tag/"), hrefs(b, "/t/")...); len(l) != 1 { // the module tags has the second address
+		_, b, _ = strings.Cut(b, "</nav>")                                          // which has a link to all tags
+		if l := append(hrefs(b, "/s/list/tag/"), hrefs(b, "/t/")...); len(l) != 1 { // the module tags has the second address
 			t.Errorf("tag %q: links %q", tag, l)
 		} else if w, b := do("GET", l[0], "", ""); w.StatusCode != 200 || !strings.Contains(b, `href="`+page+`"`) {
 			t.Errorf("tag %q: %s gives %d without its page", tag, l[0], w.StatusCode)
@@ -260,7 +261,7 @@ func TestExists(t *testing.T) {
 	s, do := setup(t)
 	ed := account(t, s, "ed", false)
 	do("PUT", "/w/Plough", ed, "x")
-	_, b := do("POST", "/exists", "", "t=plough&t=Plow&t=Scots_plough", "Content-Type", "application/x-www-form-urlencoded")
+	_, b := do("POST", "/s/exists", "", "t=plough&t=Plow&t=Scots_plough", "Content-Type", "application/x-www-form-urlencoded")
 	if strings.TrimSpace(b) != `["Plow","Scots_plough"]` {
 		t.Errorf("missing pages: got %s", b)
 	}
@@ -298,7 +299,7 @@ func TestFullerPages(t *testing.T) {
 	if _, b = do("GET", "/w/Plough?raw", "", ""); b != strings.Replace(fuller, "Words.", "More words.", 1) {
 		t.Errorf("more than the edit changed: %q", b)
 	}
-	if w, b = do("GET", "/list/tag/old_tools", "", ""); w.StatusCode == 200 && !strings.Contains(b, "Plough") { // the module tags sends you to its own page
+	if w, b = do("GET", "/s/list/tag/old_tools", "", ""); w.StatusCode == 200 && !strings.Contains(b, "Plough") { // the module tags sends you to its own page
 		t.Error("tag not found by its folded name")
 	}
 	for _, m := range modules {
@@ -335,7 +336,7 @@ func TestWrongPasswords(t *testing.T) {
 	_, do := setup(t)
 	form := []string{"Content-Type", "application/x-www-form-urlencoded", "X-Forwarded-For"}
 	try := func(from string) int {
-		w, _ := do("POST", "/login", "", "name=ann&password=no", append(form, from)...)
+		w, _ := do("POST", "/s/login", "", "name=ann&password=no", append(form, from)...)
 		return w.StatusCode
 	}
 	for i := 0; i < mayTry; i++ {
@@ -397,7 +398,7 @@ func TestHiddenComments(t *testing.T) {
 	text := "<!-- a secretary\n\nwrote this -->\n\nThe horse <!-- or pony --> is an animal.\n"
 	s.save("Horse", text, "ann", "", 0)
 	for _, q := range []string{"animal", "secretary"} {
-		if _, b := do("GET", "/search?q="+q, "", ""); !strings.Contains(b, "The horse is an animal.") || strings.Contains(b, "wrote this") || strings.Contains(b, "pony") {
+		if _, b := do("GET", "/s/search?q="+q, "", ""); !strings.Contains(b, "The horse is an animal.") || strings.Contains(b, "wrote this") || strings.Contains(b, "pony") {
 			t.Error(q, b)
 		}
 	}
@@ -443,7 +444,7 @@ func TestCapitals(t *testing.T) {
 	}
 	pages(1)
 
-	do("POST", "/admin", ad, "title=Plough&do=delete", "Content-Type", "application/x-www-form-urlencoded")
+	do("POST", "/s/admin", ad, "title=Plough&do=delete", "Content-Type", "application/x-www-form-urlencoded")
 	put("plough", "again\n", 400)
 	pages(1)
 
@@ -477,29 +478,29 @@ func TestDeleteAndRestore(t *testing.T) {
 	if _, b := do("GET", "/w/Plough", ad, ""); strings.Contains(strings.ToLower(b), "delete") {
 		t.Error("the page itself offers to delete it")
 	}
-	if _, b := do("GET", "/w/Plough?history", ed, ""); strings.Contains(b, "/admin?delete") {
+	if _, b := do("GET", "/w/Plough?history", ed, ""); strings.Contains(b, "/s/admin?delete") {
 		t.Error("an editor is offered to delete")
 	}
-	if _, b := do("GET", "/w/Plough?history", ad, ""); !strings.Contains(b, `href="/admin?delete=Plough"`) {
+	if _, b := do("GET", "/w/Plough?history", ad, ""); !strings.Contains(b, `href="/s/admin?delete=Plough"`) {
 		t.Error("the history does not lead to deleting")
 	}
-	if w, _ := do("GET", "/admin?delete=Plough", ed, ""); w.StatusCode != 403 {
+	if w, _ := do("GET", "/s/admin?delete=Plough", ed, ""); w.StatusCode != 403 {
 		t.Error("an editor sees the question", w.StatusCode)
 	}
-	if w, b := do("GET", "/admin?delete=Plough", ad, ""); w.StatusCode != 200 || !strings.Contains(b, `value="delete"`) {
+	if w, b := do("GET", "/s/admin?delete=Plough", ad, ""); w.StatusCode != 200 || !strings.Contains(b, `value="delete"`) {
 		t.Error("no question before deleting", w.StatusCode)
 	}
 	if w, _ := do("GET", "/w/Plough", "", ""); w.StatusCode != 200 {
 		t.Error("asking has deleted the page")
 	}
-	do("POST", "/admin", ad, "title=Plough&do=delete", form...)
+	do("POST", "/s/admin", ad, "title=Plough&do=delete", form...)
 	if _, b := do("GET", "/w/Plough?raw", "", ""); strings.Contains(b, "one") {
 		t.Error("a deleted page can be read")
 	}
 	if _, b := do("GET", "/w/Plough", ad, ""); !strings.Contains(b, `value="restore"`) {
 		t.Error("an admin can't restore it")
 	}
-	do("POST", "/admin", ad, "title=Plough&do=restore", form...)
+	do("POST", "/s/admin", ad, "title=Plough&do=restore", form...)
 	if _, b := do("GET", "/w/Plough?raw", "", ""); b != "one\n" {
 		t.Errorf("restored: %q", b)
 	}

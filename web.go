@@ -66,7 +66,7 @@ func pageURL(title string) string {
 	return at + strings.ReplaceAll(inPath(title), "%20", "_")
 }
 
-// inPath writes a title or a tag so that it can end an address, such as /list/links/ and the title.
+// inPath writes a title or a tag so that it can end an address, such as /s/list/links/ and the title.
 // Templates have it too. Without it, a ? or # in the title would cut the address short.
 func inPath(title string) string {
 	parts := strings.Split(url.PathEscape(title), "%2F")
@@ -380,6 +380,8 @@ func from(r *http.Request) string {
 	return ip.String()
 }
 
+var specialPath = regexp.MustCompile(`^/(s/[a-z]*|[tdf]/)$`)
+
 // nextPage gives the address to go to after signing in: a page of this wiki, or else the front page.
 // The address is written anew, because http.Redirect shortens /w/../\x to /\x, which browsers read as another site.
 func nextPage(next string) string {
@@ -387,11 +389,14 @@ func nextPage(next string) string {
 	if err != nil || !strings.HasPrefix(next, "/") {
 		return "/"
 	}
-	title, ok := titleIn(u.Path)
-	if !ok {
+	to := ""
+	if title, ok := titleIn(u.Path); ok {
+		to = pageURL(title)
+	} else if specialPath.MatchString(u.Path) {
+		to = u.Path
+	} else {
 		return "/"
 	}
-	to := pageURL(title)
 	if u.RawQuery != "" {
 		to += "?" + u.RawQuery
 	}
@@ -608,7 +613,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, p.Text)
 	case q.Has("edit"):
 		if u == nil {
-			http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.EscapedPath()+"?edit"), http.StatusSeeOther)
+			http.Redirect(w, r, "/s/login?next="+url.QueryEscape(r.URL.EscapedPath()+"?edit"), http.StatusSeeOther)
 			return
 		}
 		if missing {
@@ -974,19 +979,23 @@ func (s *Server) handler() http.Handler {
 	m.HandleFunc("POST /w/{title...}", s.write)
 	m.HandleFunc("PUT /w/{title...}", s.write)
 	shortRoutes(m, s.view, s.write)
-	m.HandleFunc("GET /list/{kind}/{key...}", s.list)
-	m.HandleFunc("GET /search", s.find_)
-	m.HandleFunc("GET /recent", s.recent)
-	m.HandleFunc("/admin", s.admin)
-	m.HandleFunc("/login", s.login)
-	m.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
+	m.HandleFunc("GET /s/{$}", s.specialPages)
+	m.HandleFunc("/r/{rest...}", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "This address is kept for discussion forums. There are none yet.", http.StatusNotFound)
+	})
+	m.HandleFunc("GET /s/list/{kind}/{key...}", s.list)
+	m.HandleFunc("GET /s/search", s.find_)
+	m.HandleFunc("GET /s/recent", s.recent)
+	m.HandleFunc("/s/admin", s.admin)
+	m.HandleFunc("/s/login", s.login)
+	m.HandleFunc("POST /s/logout", func(w http.ResponseWriter, r *http.Request) {
 		if c, err := r.Cookie("naiad"); err == nil {
 			s.w.Exec(`delete from sessions where token=?`, hash(c.Value))
 		}
 		http.SetCookie(w, &http.Cookie{Name: "naiad", Path: "/", MaxAge: -1})
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	})
-	m.HandleFunc("GET /suggest", func(w http.ResponseWriter, r *http.Request) {
+	m.HandleFunc("GET /s/suggest", func(w http.ResponseWriter, r *http.Request) {
 		l, err := s.suggest(r.FormValue("q"), s.insideNamed(r.FormValue("in")))
 		if err != nil {
 			fail(w, err)
@@ -996,7 +1005,7 @@ func (s *Server) handler() http.Handler {
 		json.NewEncoder(w).Encode(l)
 	})
 	// Which of the titles t have no page? The editor marks links to them.
-	m.HandleFunc("POST /exists", func(w http.ResponseWriter, r *http.Request) {
+	m.HandleFunc("POST /s/exists", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "Too long.", http.StatusBadRequest)
@@ -1021,7 +1030,7 @@ func (s *Server) handler() http.Handler {
 		json.NewEncoder(w).Encode(missing)
 	})
 	// Where a link to t leads from a page of the subwiki in. The editor opens links with it.
-	m.HandleFunc("GET /to", func(w http.ResponseWriter, r *http.Request) {
+	m.HandleFunc("GET /s/to", func(w http.ResponseWriter, r *http.Request) {
 		at := s.on(cleanTitle(r.FormValue("in")))
 		t := cleanTitle(r.FormValue("t"))
 		have, to, err := leadOn(at, []string{fold(t)})
@@ -1036,7 +1045,7 @@ func (s *Server) handler() http.Handler {
 		}
 		http.Redirect(w, r, pageURL(t), http.StatusFound)
 	})
-	m.HandleFunc("POST /preview", func(w http.ResponseWriter, r *http.Request) {
+	m.HandleFunc("POST /s/preview", func(w http.ResponseWriter, r *http.Request) {
 		if s.user(r) == nil {
 			http.Error(w, "Sign in first.", http.StatusUnauthorized)
 			return
@@ -1051,7 +1060,7 @@ func (s *Server) handler() http.Handler {
 	})
 	m.HandleFunc("GET /f/{file}", func(w http.ResponseWriter, r *http.Request) { sendImage(s, w, r) })
 	m.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	m.HandleFunc("GET /static/{file}", func(w http.ResponseWriter, r *http.Request) {
+	m.HandleFunc("GET /s/static/{file}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("file")
 		b, ok := asset(name)
 		if !ok {
@@ -1089,6 +1098,6 @@ func (s *Server) handler() http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
 		pace(w, r)
-		cross.Handler(guarded).ServeHTTP(w, r)
+		s.older(cross.Handler(guarded)).ServeHTTP(w, r)
 	})
 }

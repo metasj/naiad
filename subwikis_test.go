@@ -71,7 +71,7 @@ func TestSubwikis(t *testing.T) {
 	}
 	for path, want := range map[string][]string{
 		"/Wheat":                              {"Both wheats", "New wheat", "1771, 1784", "2 articles"},
-		"/w/Britannica/Wheat":                 {"New wheat", `also in <a href="/w/Before_1800/Wheat">Before 1800</a>`, "What links here", `href="/list/links/Britannica/Wheat"`},
+		"/w/Britannica/Wheat":                 {"New wheat", `also in <a href="/w/Before_1800/Wheat">Before 1800</a>`, "What links here", `href="/s/list/links/Britannica/Wheat"`},
 		"/w/Britannica/Wheat?rev=raaaaaaaaaa": {`<a href="/w/Britannica/Barley">Barley</a>`, `<a href="/w/Rye" class="out">Rye</a>`},
 		"/w/Before_1800/Wheat":                {`<a href="/w/Barley" class="out">Barley</a>`},
 		"/w/Britannica/Barley":                {`<a href="/w/Britannica/Wheat">wheat</a>`},
@@ -79,7 +79,7 @@ func TestSubwikis(t *testing.T) {
 		"/w/Barley":                           {"Bob was here", `also in <a href="/w/Britannica/Barley">Britannica</a>`},
 		"/w/Contents":                         {"Texts as published", "3 pages", `<a href="/w/Before_1800">Before 1800</a> (<a href="/w/Before_1800/Contents">1</a>)`, `<a href="/w/Rye">Rye</a>`},
 		"/w/Britannica/Contents":              {`<a href="/w/Britannica/Oats">Oats</a>`},
-		"/suggest?q=oat":                      {`["Oats"]`},
+		"/s/suggest?q=oat":                    {`["Oats"]`},
 		"/w/Before_1800/Wheat?history":        {`<a href="/v/raaaaaaaaaa">`},
 	} {
 		if w, b := do("GET", path, "", "", "Cookie", "elsewhere=1"); w.StatusCode != 200 {
@@ -92,7 +92,7 @@ func TestSubwikis(t *testing.T) {
 			}
 		}
 	}
-	for path, want := range map[string]string{"/w/Oats": "/w/Britannica/Oats", "/w/Wheat": "/Wheat", "/w/Wheat?rev=raaaaaaaaaa": "/v/raaaaaaaaaa", "/v/raaaaaaaaaa": "/w/Britannica/Wheat?rev=raaaaaaaaaa", "/search?q=wheat": "/w/wheat"} {
+	for path, want := range map[string]string{"/w/Oats": "/w/Britannica/Oats", "/w/Wheat": "/Wheat", "/w/Wheat?rev=raaaaaaaaaa": "/v/raaaaaaaaaa", "/v/raaaaaaaaaa": "/w/Britannica/Wheat?rev=raaaaaaaaaa", "/s/search?q=wheat": "/w/wheat"} {
 		if w, _ := do("GET", path, "", ""); w.Header.Get("Location") != want {
 			t.Error(path, w.StatusCode, w.Header.Get("Location"))
 		}
@@ -114,7 +114,7 @@ func TestSubwikis(t *testing.T) {
 		t.Errorf("%+v", l)
 	}
 	do("PUT", "/w/Britannica", ann, "---\nkind: published\ncurators: [ann, Cy]\n---\nTexts as published.\n", "If-Match", strings.Trim(etag(do, "Britannica"), `"`))
-	for path, codes := range map[string][2]int{"/w/Britannica/Wheat?edit": {200, 403}, "/correct/raaaaaaaaaa": {200, 403}} {
+	for path, codes := range map[string][2]int{"/w/Britannica/Wheat?edit": {200, 403}, "/s/correct/raaaaaaaaaa": {200, 403}} {
 		for i, who := range []string{ann, bob} {
 			if w, b := do("GET", path, who, ""); w.StatusCode != codes[i] {
 				t.Error(path, i, w.StatusCode, b)

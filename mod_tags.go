@@ -25,10 +25,9 @@ func init() {
 			return nil
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /tags", s.allTags)
-			m.HandleFunc("GET /t/{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/tags", http.StatusFound) })
-			m.HandleFunc("GET /tags/orphans", s.orphans)
-			m.HandleFunc("GET /list/tag/{key...}", func(w http.ResponseWriter, r *http.Request) {
+			m.HandleFunc("GET /t/{$}", s.allTags)
+			m.HandleFunc("GET /s/orphans", s.orphans)
+			m.HandleFunc("GET /s/list/tag/{key...}", func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, pageURL("t/"+r.PathValue("key")), http.StatusMovedPermanently)
 			})
 		}})

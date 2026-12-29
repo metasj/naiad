@@ -49,9 +49,9 @@ func init() {
 	register(Module{Name: "map",
 		Routes: func(s *Server, m *http.ServeMux) {
 			go s.warm()
-			m.HandleFunc("GET /subwikis/{name}/map", s.sendMap)
-			m.HandleFunc("POST /subwikis/{name}/map", s.renewMap)
-			m.HandleFunc("GET /static/map.js", func(w http.ResponseWriter, r *http.Request) {
+			m.HandleFunc("GET /s/map/{name}", s.sendMap)
+			m.HandleFunc("POST /s/map/{name}", s.renewMap)
+			m.HandleFunc("GET /s/static/map.js", func(w http.ResponseWriter, r *http.Request) {
 				b, _ := static.ReadFile("mods/map/map.js")
 				w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 				w.Header().Set("Cache-Control", "no-cache")
@@ -864,8 +864,8 @@ func mapBlock(s *Server, w util.BufWriter, of string, set map[string]string) err
 	if s.asStandard {
 		place = ` data-place="first"`
 	}
-	fmt.Fprintf(w, `<figure id="map" data-name="%s" data-edition="%s"%s></figure><script src="/static/map.js"></script>`, h(x.Name), h(set["edition"]), place)
-	fmt.Fprintf(w, `<form class="again" method="post" action="/subwikis/%s/map"><input type="hidden" name="next" value="%s"><button title="It is made again by itself, at most an hour after an edit">Make the map again</button></form>`+"\n", h(inPath(x.Name)), h(pageURL(s.page)))
+	fmt.Fprintf(w, `<figure id="map" data-name="%s" data-edition="%s"%s></figure><script src="/s/static/map.js"></script>`, h(x.Name), h(set["edition"]), place)
+	fmt.Fprintf(w, `<form class="again" method="post" action="/s/map/%s"><input type="hidden" name="next" value="%s"><button title="It is made again by itself, at most an hour after an edit">Make the map again</button></form>`+"\n", h(inPath(x.Name)), h(pageURL(s.page)))
 	return nil
 }
 
@@ -873,7 +873,7 @@ func mapBlock(s *Server, w util.BufWriter, of string, set map[string]string) err
 func (s *Server) renewMap(w http.ResponseWriter, r *http.Request) {
 	next := nextPage(r.FormValue("next"))
 	if s.user(r) == nil {
-		http.Redirect(w, r, "/login?next="+url.QueryEscape(next), http.StatusSeeOther)
+		http.Redirect(w, r, "/s/login?next="+url.QueryEscape(next), http.StatusSeeOther)
 		return
 	}
 	all, err := s.subwikis()

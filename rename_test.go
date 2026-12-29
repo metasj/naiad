@@ -16,7 +16,7 @@ func TestRename(t *testing.T) {
 	do("PUT", "/w/Spade", ann, "Digs.\n")
 	first, _ := s.load("Plough")
 	rename := func(who, from, to string) (int, string) {
-		w, b := do("POST", "/rename", who, url.Values{"title": {from}, "to": {to}}.Encode(), "Content-Type", "application/x-www-form-urlencoded")
+		w, b := do("POST", "/s/rename", who, url.Values{"title": {from}, "to": {to}}.Encode(), "Content-Type", "application/x-www-form-urlencoded")
 		return w.StatusCode, b
 	}
 	for _, x := range []struct {
@@ -39,7 +39,7 @@ func TestRename(t *testing.T) {
 	if w, _ := do("GET", "/w/Plough", "", ""); w.Header.Get("Location") != "/w/Plow?redirect" {
 		t.Error("the old title leads to ", w.Header.Get("Location"))
 	}
-	if _, b := do("GET", "/search?all&q=plow", "", ""); !strings.Contains(b, "Plow") {
+	if _, b := do("GET", "/s/search?all&q=plow", "", ""); !strings.Contains(b, "Plow") {
 		t.Error("not found under its new title")
 	}
 	// Back again, and only another capital.

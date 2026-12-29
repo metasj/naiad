@@ -7,10 +7,20 @@ import (
 	"strings"
 )
 
-// ---- Short names
+// ---- Addresses
 //
-// Two kinds of page have an address of their own beside /w/: a tag, /t/grain, and an item of a
-// collection, /d/wikidata/Q42. In a link they are written the same way, [[t/grain]]. All else is /w/.
+// One letter says what kind of thing an address leads to:
+//
+//	/w/Crops           a page
+//	/t/grain           a tag, and /t/ lists them
+//	/d/wikidata/Q42    an item of a collection
+//	/f/plough.jpg      a file: a picture or a source text
+//	/r/                reserved for discussion forums
+//	/s/recent          a special page, or what the pages of the wiki ask it for; /s/ lists those for people
+//	/v/KEY             a version of a page, whatever its title is now
+//
+// Everything else, such as /Crops, is a topic. In a link, a tag and an item are written as in their address,
+// [[t/grain]], and all else is a page.
 
 const shortKinds = "td"
 
@@ -36,6 +46,9 @@ func newPrefix(t string) string {
 func hasShort(t string) bool {
 	return len(t) > 2 && t[1] == '/' && strings.Contains(shortKinds, t[:1])
 }
+
+// otherLetter says that a title begins like the address of something that isn't a page.
+func otherLetter(t string) bool { return len(t) > 1 && t[1] == '/' && strings.Contains("frsvw", t[:1]) }
 
 // titleIn gives the title that an address of this wiki names.
 func titleIn(path string) (string, bool) {
@@ -150,4 +163,104 @@ func with(path string, q url.Values, key, value string) string {
 		return path
 	}
 	return path + "?" + n.Encode()
+}
+
+// ---- Special pages
+
+// special lists the special pages that people open. Keep them few: a new one needs a good reason, because
+// what a page like others can show, such as [!contents], editors can shape.
+var special = []struct{ Module, Name, What, For string }{
+	{"", "recent", "Recent changes", ""},
+	{"changes", "changes", "All edits, for reading back and for programs", ""},
+	{"", "search", "Search", ""},
+	{"reports", "reports", "Errors that readers have reported", ""},
+	{"notes", "suggestions", "Corrections that wait for an answer", ""},
+	{"tags", "orphans", "Articles without a topic", ""},
+	{"drafts", "mine", "Your drafts", "you"},
+	{"notes", "inbox", "Replies to your comments", "you"},
+	{"hold", "waiting", "Your edits that wait for a review", "you"},
+	{"welcome", "welcome", "First tasks for newcomers", "you"},
+	{"hold", "review", "Edits to review", "you"},
+	{"patrol", "patrol", "Accounts to look at", "moderators"},
+	{"join", "accounts", "Accounts", "moderators"},
+	{"", "admin", "Deleted pages", "moderators"},
+}
+
+func (s *Server) specialPages(w http.ResponseWriter, r *http.Request) {
+	u := s.user(r)
+	type row struct{ Name, What string }
+	var all, own, mods []row
+	for _, x := range special {
+		if x.Module != "" && !hasModule(x.Module) {
+			continue
+		}
+		switch y := (row{x.Name, x.What}); {
+		case x.For == "":
+			all = append(all, y)
+		case x.For == "you" && u != nil:
+			own = append(own, y)
+		case x.For == "moderators" && u != nil && u.Moderator:
+			mods = append(mods, y)
+		}
+	}
+	s.html(w, r, "special", "Special pages", map[string]any{"All": all, "Own": own, "Mods": mods})
+}
+
+// ---- Older addresses
+
+var oldWords = func() map[string]bool {
+	m := map[string]bool{}
+	for _, x := range strings.Fields(`accounts admin changes correct draft drafts edits elsewhere exists images inbox join
+		list listed login logout mine note patrol preview recent rename report reports review search static suggest
+		suggestions talk to undo upload waiting welcome`) {
+		m[x] = true
+	}
+	return m
+}()
+
+// newAddress says where something is that had an address of its own before /s/, such as /recent.
+func newAddress(path string) string {
+	rest := strings.TrimPrefix(path, "/")
+	first, more, _ := strings.Cut(rest, "/")
+	switch {
+	case oldWords[first]:
+		return "/s/" + rest
+	case rest == "tags":
+		return "/t/"
+	case rest == "tags/orphans":
+		return "/s/orphans"
+	case first == "subwikis" && strings.HasSuffix(more, "/map"):
+		return "/s/map/" + strings.TrimSuffix(more, "/map")
+	}
+	return ""
+}
+
+// isTopic says whether pages have this title. The module subwikis has it.
+var isTopic = func(s *Server, title string) bool { return false }
+
+// older lets old addresses work. Programs get their answer there, because many don't follow a redirect, and
+// readers are led on. A word such as /mine is a topic once an article has that title.
+func (s *Server) older(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		to := newAddress(r.URL.Path)
+		switch {
+		case to == "":
+		case r.Method != "GET" && r.Method != "HEAD" || r.Header.Get("Authorization") != "":
+			u := *r.URL
+			u.Path = to
+			if u.RawPath != "" {
+				u.RawPath = newAddress(u.RawPath)
+			}
+			q := *r
+			q.URL = &u
+			r = &q
+		case r.URL.RawQuery != "" || strings.Count(r.URL.Path, "/") > 1 || !isTopic(s, r.URL.Path[1:]):
+			if to = newAddress(r.URL.EscapedPath()); r.URL.RawQuery != "" {
+				to += "?" + r.URL.RawQuery
+			}
+			http.Redirect(w, r, to, http.StatusFound)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }

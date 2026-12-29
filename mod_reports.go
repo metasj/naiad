@@ -68,10 +68,10 @@ func init() {
 			return err
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /report/{title...}", s.askReport)
-			m.HandleFunc("POST /report/{title...}", s.addReport)
-			m.HandleFunc("GET /reports", s.listReports)
-			m.HandleFunc("POST /reports", s.changeReport)
+			m.HandleFunc("GET /s/report/{title...}", s.askReport)
+			m.HandleFunc("POST /s/report/{title...}", s.addReport)
+			m.HandleFunc("GET /s/reports", s.listReports)
+			m.HandleFunc("POST /s/reports", s.changeReport)
 		},
 		Usage: `  reports [FILE]       write the open error reports to a .jsonl file; without a file, only count them
   close-reports FILE   close the reports that a .jsonl file names: id, state, fixed
@@ -132,7 +132,7 @@ func (s *Store) reports(where string, args ...any) (l []Report, err error) {
 		}
 		x.Edit = pageURL(x.Title) + "?edit&report=" + strconv.FormatInt(x.ID, 10)
 		if rev != cur && x.Version[0] == 'r' { // an older text of a page with dated history
-			x.Edit = "/correct/" + x.Version + "?report=" + strconv.FormatInt(x.ID, 10)
+			x.Edit = "/s/correct/" + x.Version + "?report=" + strconv.FormatInt(x.ID, 10)
 		}
 		l = append(l, x)
 	}
@@ -141,7 +141,7 @@ func (s *Store) reports(where string, args ...any) (l []Report, err error) {
 
 var webLink = regexp.MustCompile(`\]\((https?://[^\s)]+)\)`)
 
-// askReport shows the form: /report/TITLE?rev=VERSION. The page's script adds the selected words and the heading above them.
+// askReport shows the form: /s/report/TITLE?rev=VERSION. The page's script adds the selected words and the heading above them.
 func (s *Server) askReport(w http.ResponseWriter, r *http.Request) {
 	p, err := s.find(r.PathValue("title"))
 	if err != nil || p.Deleted {
@@ -216,7 +216,7 @@ func (s *Server) addReport(w http.ResponseWriter, r *http.Request) {
 	s.html(w, r, "report", "Report an error on "+p.Title, map[string]any{"For": p.Title, "Thanks": true})
 }
 
-// listReports shows the open reports to everyone, or gives them as lines of JSON: /reports?json&after=ID.
+// listReports shows the open reports to everyone, or gives them as lines of JSON: /s/reports?json&after=ID.
 func (s *Server) listReports(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
@@ -294,7 +294,7 @@ func (s *Server) changeReport(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	http.Redirect(w, r, "/reports", http.StatusSeeOther)
+	http.Redirect(w, r, "/s/reports", http.StatusSeeOther)
 }
 
 func (s *Store) openReports(w io.Writer, after int64, limit int) (int, error) {

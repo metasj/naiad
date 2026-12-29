@@ -1,6 +1,6 @@
 const q=document.getElementById("q"), l=document.getElementById("titles"); let t, n=0
 q.addEventListener("input",()=>{clearTimeout(t); if(q.value.length<2) return
-  t=setTimeout(async()=>{const me=++n, r=await fetch("/suggest?q="+encodeURIComponent(q.value)+(q.form.in?"&in="+encodeURIComponent(q.form.in.value):"")), a=await r.json()
+  t=setTimeout(async()=>{const me=++n, r=await fetch("/s/suggest?q="+encodeURIComponent(q.value)+(q.form.in?"&in="+encodeURIComponent(q.form.in.value):"")), a=await r.json()
     if(me==n) l.replaceChildren(...a.map(x=>{const o=document.createElement("option");o.value=x;return o}))},80)})
 
 // Recent changes: once a minute, while someone is looking.

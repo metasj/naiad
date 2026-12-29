@@ -36,7 +36,7 @@ func TestMap(t *testing.T) {
 		t.Fatal(err)
 	}
 	get := func(view string) (v mapView) {
-		w, body := do("GET", "/subwikis/britannica/map?view="+view, "", "")
+		w, body := do("GET", "/s/map/britannica?view="+view, "", "")
 		if w.StatusCode != 200 {
 			t.Fatal(view, w.StatusCode, body)
 		}
@@ -88,7 +88,7 @@ func TestMap(t *testing.T) {
 	if v.Views[1].Name != "First edition" || v.Views[1].Years != "1771" || v.Views[2].At != "1797" {
 		t.Error("names: ", v.Views)
 	}
-	for _, path := range []string{"/subwikis/britannica/map?view=9", "/subwikis/other/map"} {
+	for _, path := range []string{"/s/map/britannica?view=9", "/s/map/other"} {
 		if w, _ := do("GET", path, "", ""); w.StatusCode != 404 {
 			t.Error(path, w.StatusCode)
 		}
@@ -137,7 +137,7 @@ func TestMapWithoutPlace(t *testing.T) {
 	if _, _, _, err := s.importHistory(strings.NewReader(line("fr/Bee (Work, Chemistry)", ", page 7") + "\n" + line("fr/Champagne (Work, Sayings)", "") + "\n" + line("Work, list of volumes", ""))); err != nil {
 		t.Fatal(err)
 	}
-	if _, body := do("GET", "/subwikis/work/map", "", ""); !strings.Contains(body, "Champagne") || !strings.Contains(body, "Bee") || strings.Contains(body, "list of volumes") {
+	if _, body := do("GET", "/s/map/work", "", ""); !strings.Contains(body, "Champagne") || !strings.Contains(body, "Bee") || strings.Contains(body, "list of volumes") {
 		t.Error(body)
 	}
 }
@@ -171,7 +171,7 @@ func TestMapOfOverlay(t *testing.T) {
 	if _, b := do("GET", "/w/Britannica/Bee", "", ""); strings.Contains(b, "Before 1800") {
 		t.Error("the view counts as a subwiki with an article")
 	}
-	_, body := do("GET", "/subwikis/before 1800/map", "", "")
+	_, body := do("GET", "/s/map/before 1800", "", "")
 	var v mapView
 	head, titles, _ := strings.Cut(body, "\n")
 	if err := json.Unmarshal([]byte(head), &v); err != nil {
@@ -187,7 +187,7 @@ func TestMapOfOverlay(t *testing.T) {
 	if titles != "fr/Abeille\nBee\nfr/Abricot\n" || len(v.Groups) != 3 || v.Groups[1].View != 2 {
 		t.Error(titles, v.Groups)
 	}
-	if _, body = do("GET", "/subwikis/before 1800/map?view=1", "", ""); !strings.Contains(body, `"prefix":"Encyclopédie/"`) || !strings.Contains(body, `"after":"encyclopédie/fr/a"`) {
+	if _, body = do("GET", "/s/map/before 1800?view=1", "", ""); !strings.Contains(body, `"prefix":"Encyclopédie/"`) || !strings.Contains(body, `"after":"encyclopédie/fr/a"`) {
 		t.Error(body)
 	}
 }

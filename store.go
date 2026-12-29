@@ -141,7 +141,7 @@ func cleanTitle(t string) string {
 	return newPrefix(strings.Join(strings.Fields(strings.ReplaceAll(t, "_", " ")), " "))
 }
 func validTitle(t string) bool {
-	return t != "" && len(t) <= 250 && !strings.ContainsAny(t, "[]|#<>") && strings.IndexFunc(t, unicode.IsControl) < 0
+	return t != "" && len(t) <= 250 && !otherLetter(t) && !strings.ContainsAny(t, "[]|#<>") && strings.IndexFunc(t, unicode.IsControl) < 0
 }
 
 const pageCols = `p.id, p.name, p.rev, p.title, p.deleted`

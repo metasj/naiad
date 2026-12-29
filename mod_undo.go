@@ -12,7 +12,7 @@ import (
 )
 
 func init() {
-	register(Module{Name: "undo", View: undoView, Routes: func(s *Server, m *http.ServeMux) { m.HandleFunc("POST /undo", s.undo) }})
+	register(Module{Name: "undo", View: undoView, Routes: func(s *Server, m *http.ServeMux) { m.HandleFunc("POST /s/undo", s.undo) }})
 }
 
 var errLater = errors.New("Later edits changed the same words, so this one can't be taken out by itself. Edit the page by hand instead.")

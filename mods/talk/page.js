@@ -10,7 +10,7 @@ if(talk){
     let was="", quiet=0, tag=""
     const look=async()=>{
       if(!document.hidden){
-        const r=await fetch("/talk?page="+talk.dataset.page,{headers:tag?{"If-None-Match":tag}:{}}).catch(()=>0), t=r&&r.status==200?await r.text():was
+        const r=await fetch("/s/talk?page="+talk.dataset.page,{headers:tag?{"If-None-Match":tag}:{}}).catch(()=>0), t=r&&r.status==200?await r.text():was
         if(r&&r.ok) tag=r.headers.get("ETag")
         quiet=t==was?quiet+1:0
         if(t!=was){was=t

@@ -68,9 +68,9 @@ func TestHold(t *testing.T) {
 	if c := save("New page", bad, "MORE RUBBISH\n"); c != 204 {
 		t.Fatal(c)
 	}
-	for _, p := range []string{"/w/Plough", "/w/Plough?history", "/recent", "/search?all&q=rubbish", "/suggest?q=New", "/w/New_page", "/edits/Badname", "/w/Plough?raw"} {
+	for _, p := range []string{"/w/Plough", "/w/Plough?history", "/s/recent", "/s/search?all&q=rubbish", "/s/suggest?q=New", "/w/New_page", "/s/edits/Badname", "/w/Plough?raw"} {
 		for _, who := range []string{"", ann, old} {
-			if _, b := do("GET", p, who, ""); strings.Contains(b, "RUBBISH") || strings.Contains(strings.ReplaceAll(b, "/edits/Badname", ""), "Badname") {
+			if _, b := do("GET", p, who, ""); strings.Contains(b, "RUBBISH") || strings.Contains(strings.ReplaceAll(b, "/s/edits/Badname", ""), "Badname") {
 				t.Error("others see a held edit at", p)
 			}
 		}
@@ -82,10 +82,10 @@ func TestHold(t *testing.T) {
 		t.Error("the author can't go on with it")
 	}
 	// Who may judge: nobody new, nobody held, and no one alone but moderators.
-	if c := send("/review", ann, "do", "yes", "id", id("Badname", "Plough")); c != 403 {
+	if c := send("/s/review", ann, "do", "yes", "id", id("Badname", "Plough")); c != 403 {
 		t.Error("an account whose edit is a minute old judges", c)
 	}
-	if c := send("/review", bad, "do", "yes", "id", id("Badname", "Plough")); c != 403 {
+	if c := send("/s/review", bad, "do", "yes", "id", id("Badname", "Plough")); c != 403 {
 		t.Error("a held account judges", c)
 	}
 	s.w.Exec(`update revisions set time=time-7200`)
@@ -93,7 +93,7 @@ func TestHold(t *testing.T) {
 	save("Rye", bo, "one\n\ntwo\n\nfour\n")
 	s.w.Exec(`update revisions set time=time-7200`)
 	no := func(who, title string) int {
-		return send("/review", who, "do", "no", "id", id("Badname", title), "why", reasons[4])
+		return send("/s/review", who, "do", "no", "id", id("Badname", title), "why", reasons[4])
 	}
 	if c := no(ann, "Plough"); c != 303 || state("Badname", "Plough") != "waiting" {
 		t.Error("one voice decides", c)
@@ -108,7 +108,7 @@ func TestHold(t *testing.T) {
 		t.Error("the author is not told")
 	}
 	// The appeal goes to those who came more than a week ago, once.
-	if c := send("/waiting", bad, "id", id("Badname", "Plough"), "plea", "please"); c != 303 {
+	if c := send("/s/waiting", bad, "id", id("Badname", "Plough"), "plea", "please"); c != 303 {
 		t.Error("appeal", c)
 	}
 	if c := no(bo, "Plough"); c != 409 {
@@ -122,7 +122,7 @@ func TestHold(t *testing.T) {
 	if no(di, "Plough"); state("Badname", "Plough") != "final" {
 		t.Error("appeal", state("Badname", "Plough"))
 	}
-	if c := send("/waiting", bad, "id", id("Badname", "Plough")); c != 409 {
+	if c := send("/s/waiting", bad, "id", id("Badname", "Plough")); c != 409 {
 		t.Error("a second appeal", c)
 	}
 
@@ -136,7 +136,7 @@ func TestHold(t *testing.T) {
 	mod := joined("Mod", 0)
 	s.w.Exec(`insert into moderators values('Mod')`)
 	for _, x := range []string{"Wheat", "Oats"} {
-		if c := send("/review", mod, "do", "yes", "id", id("Eve", x)); c != 303 {
+		if c := send("/s/review", mod, "do", "yes", "id", id("Eve", x)); c != 303 {
 			t.Error(x, c)
 		}
 	}
@@ -163,20 +163,20 @@ func TestHold(t *testing.T) {
 		t.Error("held of a rush:", n)
 	}
 	for _, k := range rush {
-		if c := send("/review", k, "do", "yes", "id", id("Rush 5", "Rush page 5")); c != 403 {
+		if c := send("/s/review", k, "do", "yes", "id", id("Rush 5", "Rush page 5")); c != 403 {
 			t.Error("an account of the rush judges", c)
 		}
 	}
-	if c := send("/review", ann, "do", "clean", "name", "Rush 5"); c != 403 {
+	if c := send("/s/review", ann, "do", "clean", "name", "Rush 5"); c != 403 {
 		t.Error("not a moderator", c)
 	}
-	if c := send("/review", mod, "do", "clean", "name", "Rush 5"); c != 303 || state("Rush 5", "Rush page 5") != "added" {
+	if c := send("/s/review", mod, "do", "clean", "name", "Rush 5"); c != 303 || state("Rush 5", "Rush page 5") != "added" {
 		t.Error("put all in", c)
 	}
 	if save("Rush page 5", rush[5], "y\n"); count(s, `select count(*) from revisions where author='Rush 5'`) != 2 {
 		t.Error("an account found clean is still held")
 	}
-	if c := send("/review", mod, "do", "refuse", "name", "Rush 4"); c != 303 || state("Rush 4", "Rush page 4") != "refused" {
+	if c := send("/s/review", mod, "do", "refuse", "name", "Rush 4"); c != 303 || state("Rush 4", "Rush page 4") != "refused" {
 		t.Error("refuse all", c)
 	}
 	if c := save("Other", rush[4], "z\n"); c != 204 || state("Rush 4", "Other") != "waiting" {
@@ -194,7 +194,7 @@ func TestHold(t *testing.T) {
 		t.Error("ten saves in a minute are", class)
 	}
 	for i := 5; i < 9; i++ {
-		send("/review", mod, "do", "yes", "id", id("Gus", fmt.Sprint("Gus page ", i)))
+		send("/s/review", mod, "do", "yes", "id", id("Gus", fmt.Sprint("Gus page ", i)))
 	}
 	if state("Gus", "Gus page 12") != "waiting" {
 		t.Error("edits nobody looked at were added")
@@ -217,7 +217,7 @@ func TestHold(t *testing.T) {
 		t.Error("others lost theirs")
 	}
 	// All accounts of a day in one step.
-	send("/review", mod, "do", "watch")
+	send("/s/review", mod, "do", "watch")
 	fay := joined("Fay", 3*time.Hour)
 	if save("Rye", fay, "one\n\ntwo\n\nfour\n\nfive\n"); state("Fay", "Rye") != "waiting" {
 		t.Error("not watched")
@@ -245,7 +245,7 @@ func TestHeldBase(t *testing.T) {
 func TestHoldGuard(t *testing.T) {
 	s, _ := setup(t)
 	s.setClass("Eve", uncertain, "test")
-	for path, want := range map[string]bool{"/note": false, "/talk/7": false, "/talk/lang": true, "/w/Plough": true} {
+	for path, want := range map[string]bool{"/s/note": false, "/s/talk/7": false, "/s/talk/lang": true, "/w/Plough": true} {
 		if err := holdGuard(s, httptest.NewRequest("POST", path, nil), &User{Name: "Eve"}); (err == nil) != want {
 			t.Error(path, err)
 		}

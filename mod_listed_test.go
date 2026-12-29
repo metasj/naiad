@@ -107,19 +107,19 @@ func TestListed(t *testing.T) {
 	}
 	// Taken up.
 	take := "title=" + url.QueryEscape("Eleventh/Barley")
-	if c, _ := ask("", "POST", "/listed/take", take); c != 403 {
+	if c, _ := ask("", "POST", "/s/listed/take", take); c != 403 {
 		t.Error(c)
 	}
 	for _, kind = range []string{"file", "away"} {
-		if c, b := ask("ann", "POST", "/listed/take", take); c != 502 {
+		if c, b := ask("ann", "POST", "/s/listed/take", take); c != 502 {
 			t.Error(kind, c, b)
 		}
 	}
 	kind = "json"
-	if c, b := ask("ann", "POST", "/listed/take", "title=Eleventh/Rye"); c != 404 {
+	if c, b := ask("ann", "POST", "/s/listed/take", "title=Eleventh/Rye"); c != 404 {
 		t.Error("not on the list", c, b)
 	}
-	if c, b := ask("ann", "POST", "/listed/take", take); c != 303 || !strings.HasSuffix(b, "/w/Eleventh/Barley") {
+	if c, b := ask("ann", "POST", "/s/listed/take", take); c != 303 || !strings.HasSuffix(b, "/w/Eleventh/Barley") {
 		t.Error(c, b)
 	}
 	see("", "/w/Eleventh/Barley?raw", "# Barley\n\n[@eb11, 3:405]\n\nBARLEY, a grain.\n\n## Use\nBeer.\n")
@@ -133,7 +133,7 @@ func TestListed(t *testing.T) {
 	st.save("d/source/yb", strings.Replace(source, "---\n", "---\ncopy: no\n", 1), "mod", "", 0)
 	load("Yearbook", "yb", "Oats\t12\n")
 	see("ann", "/w/Yearbook/Oats", "Write notes on it here", "!/listed/take")
-	if c, b := ask("ann", "POST", "/listed/take", "title=Yearbook/Oats"); c != 303 || !strings.HasSuffix(b, "?edit") {
+	if c, b := ask("ann", "POST", "/s/listed/take", "title=Yearbook/Oats"); c != 303 || !strings.HasSuffix(b, "?edit") {
 		t.Error("copied against the rule", c, b)
 	}
 	if _, _, err := st.save("Yearbook/Oats", "# Oats\n\n[@yb, 12]\n\nThe author means wild oats.\n", "ann", "", 0); err != nil {
@@ -163,15 +163,6 @@ func TestOnlyPublicAddresses(t *testing.T) {
 			t.Error(l, a)
 		}
 	}
-}
-
-func hasModule(name string) bool {
-	for _, m := range modules {
-		if m.Name == name {
-			return true
-		}
-	}
-	return false
 }
 
 func TestTextOfPage(t *testing.T) {

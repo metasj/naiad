@@ -1,7 +1,7 @@
 // The map of a subwiki: every article is a run of cells, read down one narrow column after another.
 (() => {
 const fig = document.getElementById("map"), name = fig.dataset.name, base = fig.dataset.base || ""
-const source = fig.dataset.src || base + "/subwikis/" + encodeURIComponent(name) + "/map?view="
+const source = fig.dataset.src || base + "/s/map/" + encodeURIComponent(name) + "?view="
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e }
 const intro = document.querySelector("article > p")
 if (intro && fig.dataset.place === "first") intro.after(fig) // above the rules, below the first paragraph

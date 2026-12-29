@@ -143,7 +143,7 @@ def main():
         if used and time.time() - used > QUIET:  # starting afresh is the one sure way to give all the memory back
             os.execv(sys.executable, [sys.executable, *sys.argv])
         try:
-            status, body = call(wiki + "/talk/wanted", token)
+            status, body = call(wiki + "/s/talk/wanted", token)
             last = None
             if status != 200:
                 continue
@@ -151,7 +151,7 @@ def main():
             start = time.time()
             src, ask = language(j["text"], j.get("from")), special.get(j["to"], first)
             text = "" if src == j["to"] else translate(ask, j["text"], src, j["to"], j["page"])
-            call(f"{wiki}/talk/{j['note']}", token, {"lang": j["to"], "from": src, "model": ask.name, "text": text})
+            call(f"{wiki}/s/talk/{j['note']}", token, {"lang": j["to"], "from": src, "model": ask.name, "text": text})
             print(f"{time.strftime('%Y-%m-%d %H:%M')} comment {j['note']}: {src} to {j['to']}, {time.time() - start:.1f} s", flush=True)
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):

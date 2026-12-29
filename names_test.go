@@ -3,7 +3,9 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -60,7 +62,7 @@ func TestOlderNames(t *testing.T) {
 	st, _ = open(f, 8)
 	s, do := serve(t, st)
 	_ = s
-	for path, want := range map[string]string{"/w/subwiki:Britannica": "/w/Britannica", "/w/tag:grain": "/t/grain", "/w/t/grain": "/t/grain", "/list/tag/grain": "/t/grain",
+	for path, want := range map[string]string{"/w/subwiki:Britannica": "/w/Britannica", "/w/tag:grain": "/t/grain", "/w/t/grain": "/t/grain", "/s/list/tag/grain": "/t/grain",
 		"/w/source:Britannica_3rd_Ed": "/w/Britannica/Encyclop%C3%A6dia_Britannica%2C_third_edition?redirect"} {
 		if w, _ := do("GET", path, "", ""); w.Header.Get("Location") != want {
 			t.Errorf("%s leads to %s (%d)", path, w.Header.Get("Location"), w.StatusCode)
@@ -128,7 +130,7 @@ func TestPlainNames(t *testing.T) {
 	if w, _ := do("GET", "/w/fr/Vie", "", ""); w.Header.Get("Location") != "/w/Methodique/Vie" {
 		t.Error("a new page is not found by its language")
 	}
-	if _, b := do("GET", "/list/links/Methodique/Mort", "", ""); !strings.Contains(b, "Methodique/Vie") || !strings.Contains(b, "Methodique/Ombre") {
+	if _, b := do("GET", "/s/list/links/Methodique/Mort", "", ""); !strings.Contains(b, "Methodique/Vie") || !strings.Contains(b, "Methodique/Ombre") {
 		t.Error("what links here", b[max(0, strings.Index(b, "<main")):])
 	}
 	if _, b := do("GET", "/t/medicine?lang=fr", "", ""); !strings.Contains(b, "Methodique/Mort") {
@@ -211,23 +213,23 @@ func TestInside(t *testing.T) {
 		imported(t, s, x, "Words on [[Whey]].\n")
 	}
 	for path, want := range map[string]string{
-		"/suggest?q=wh&in=Britannica/Whey": `["Wheat","Whey","Wheat","White"]`,
-		"/suggest?q=whist&in=Encyclopedie": `["Whist"]`,
-		"/w/Britannica":                    `<a href="/w/Britannica/Wheat">Wheat</a>`,
-		"/w/Britannica/Wheat":              `<h1>Wheat</h1>`,
-		"/w/Britannica/Wheat?history":      `>Wheat</a></h1>`,
-		"/w/Encyclopedie/Wheat":            `<a href="/w/Encyclopedie">Encyclopédie</a>`,
-		"/search?q=words&in=Britannica":    `">Whey</a><br>`,
-		"/list/links/Britannica/Whey":      `<a href="/w/Britannica/Wheat">Wheat</a>`,
+		"/s/suggest?q=wh&in=Britannica/Whey": `["Wheat","Whey","Wheat","White"]`,
+		"/s/suggest?q=whist&in=Encyclopedie": `["Whist"]`,
+		"/w/Britannica":                      `<a href="/w/Britannica/Wheat">Wheat</a>`,
+		"/w/Britannica/Wheat":                `<h1>Wheat</h1>`,
+		"/w/Britannica/Wheat?history":        `>Wheat</a></h1>`,
+		"/w/Encyclopedie/Wheat":              `<a href="/w/Encyclopedie">Encyclopédie</a>`,
+		"/s/search?q=words&in=Britannica":    `">Whey</a><br>`,
+		"/s/list/links/Britannica/Whey":      `<a href="/w/Britannica/Wheat">Wheat</a>`,
 	} {
 		if _, b := do("GET", path, "", ""); !strings.Contains(strings.ReplaceAll(b, ` class="in"`, ""), want) {
 			t.Errorf("%s lacks %s\n%s", path, want, b[max(0, strings.Index(b, "<nav")):])
 		}
 	}
-	if _, b := do("GET", "/search?q=words&in=Britannica", "", ""); strings.Contains(b, "Whist") || !strings.Contains(b, "2 pages") {
+	if _, b := do("GET", "/s/search?q=words&in=Britannica", "", ""); strings.Contains(b, "Whist") || !strings.Contains(b, "2 pages") {
 		t.Error("the search leaves the subwiki")
 	}
-	for path, want := range map[string]string{"/search?q=wheat&in=Britannica": "/w/Britannica/Wheat", "/search?q=wheat": "/w/Wheat", "/to?in=Britannica&t=whey": "/w/Britannica/Whey", "/to?in=Britannica&t=New": "/w/Britannica/New", "/to?in=Britannica&t=White": "/w/White"} {
+	for path, want := range map[string]string{"/s/search?q=wheat&in=Britannica": "/w/Britannica/Wheat", "/s/search?q=wheat": "/w/Wheat", "/s/to?in=Britannica&t=whey": "/w/Britannica/Whey", "/s/to?in=Britannica&t=New": "/w/Britannica/New", "/s/to?in=Britannica&t=White": "/w/White"} {
 		if w, _ := do("GET", path, "", ""); w.Header.Get("Location") != want {
 			t.Errorf("%s leads to %s", path, w.Header.Get("Location"))
 		}
@@ -262,7 +264,7 @@ func TestEverywhere(t *testing.T) {
 	if strings.Contains(off, "also in") || !strings.Contains(off, "Same title elsewhere (2)") || !strings.Contains(on, "Hide same title") || !strings.Contains(on, `<a href="/w/Encyclopedie/Wheat">Encyclopédie</a>`) {
 		t.Error("the switch")
 	}
-	w, _ := do("POST", "/elsewhere", "", "on=1&next=/w/Britannica/Wheat", "Content-Type", "application/x-www-form-urlencoded")
+	w, _ := do("POST", "/s/elsewhere", "", "on=1&next=/w/Britannica/Wheat", "Content-Type", "application/x-www-form-urlencoded")
 	if w.Header.Get("Location") != "/w/Britannica/Wheat" || !strings.HasPrefix(w.Header.Get("Set-Cookie"), "elsewhere=1") {
 		t.Error("switching on", w.Header)
 	}
@@ -290,7 +292,7 @@ func TestOverview(t *testing.T) {
 		code      int
 		has, lack []string
 	}{
-		{"/Crop_rotation", 404, []string{`href="/Crops"`, `action="/search"`, "Start an article", `href="/w/Abook/Crop_rotation?edit"`}, nil},
+		{"/Crop_rotation", 404, []string{`href="/Crops"`, `action="/s/search"`, "Start an article", `href="/w/Abook/Crop_rotation?edit"`}, nil},
 		{"/one", 200, []string{"Alone.", `From <a href="/w/Abook">Abook</a>`}, []string{"articles have this title", "<details"}},
 		{"/Crops", 200, []string{"Grain grows", `For “The stomachs of birds.” see <a href="/w/Bbook/Crops">Bbook</a>`}, []string{"articles have this title"}},
 		{"/Nine", 200, []string{"9 articles", "Uncollapse all", "<details", "Second paragraph"}, []string{"<details class=\"option\" open", "Counting"}},
@@ -323,5 +325,65 @@ func TestOverview(t *testing.T) {
 	imported(t, s, "Bbook/One", "# One\n\nAnother.\n")
 	if _, b := do("GET", "/One", "", ""); !strings.Contains(b, "2 articles") {
 		t.Error("an overview without the new page")
+	}
+}
+
+// One letter for each kind of address. Older addresses lead on, and programs get their answer there.
+func TestLetters(t *testing.T) {
+	s, do := setup(t)
+	bob, ad := account(t, s, "bob", false), account(t, s, "ad", true)
+	imported(t, s, "Britannica", "---\nkind: published\n---\nTexts.\n")
+	imported(t, s, "Britannica/Mine", "# Mine\n\nA hole.\n")
+	form := []string{"Content-Type", "application/x-www-form-urlencoded"}
+	for path, want := range map[string]string{"/recent": "/s/recent", "/search?q=a%26b": "/s/search?q=a%26b", "/list/links/A%2F%2FB": "/s/list/links/A%2F%2FB",
+		"/tags": "/t/", "/tags/orphans": "/s/orphans", "/mine": "", "/mine?after=2": "/s/mine?after=2", "/Mine": "", "/subwikis/Britannica/map": "/s/map/Britannica"} {
+		if w, _ := do("GET", path, "", ""); w.Header.Get("Location") != want {
+			t.Errorf("%s leads to %q (%d)", path, w.Header.Get("Location"), w.StatusCode)
+		}
+	}
+	if w, b := do("GET", "/changes?json&after=0", bob, ""); w.StatusCode != 200 || !strings.HasPrefix(b, "[") {
+		t.Error("a program at an older address", w.StatusCode, b)
+	}
+	if w, _ := do("POST", "/elsewhere", "", "on=1&next=/s/recent", form...); w.Header.Get("Location") != "/s/recent" || w.Header.Get("Set-Cookie") == "" {
+		t.Error("sent to an older address", w.StatusCode, w.Header)
+	}
+	if w, _ := do("GET", "/r/chemistry", "", ""); w.StatusCode != 404 {
+		t.Error("forums", w.StatusCode)
+	}
+	for _, title := range []string{"s/recent", "r/chemistry", "f/a.jpg", "w/Crops"} {
+		if _, _, err := s.save(title, "x", "bob", "", 0); err != ErrTitle {
+			t.Error(title, err)
+		}
+	}
+	if _, _, err := s.save("R/V Polarstern", "x", "bob", "", 0); err != nil {
+		t.Error(err)
+	}
+	for who, want := range map[string][2]string{"": {"/s/recent", "/s/mine"}, bob: {"/s/mine", "/s/admin"}, ad: {"/s/admin", "none"}} {
+		if _, b := do("GET", "/s/", who, ""); !strings.Contains(b, `"`+want[0]+`"`) || strings.Contains(b, `"`+want[1]+`"`) {
+			t.Error("special pages", want)
+		}
+	}
+	for _, x := range special {
+		if w, _ := do("GET", "/s/"+x.Name, ad, ""); w.StatusCode != 200 && w.StatusCode != 303 {
+			t.Error(x.Name, w.StatusCode)
+		}
+	}
+}
+
+// Every address begins with a letter and a slash, but for topics, the front page and what browsers ask for.
+func TestOnlyLetters(t *testing.T) {
+	files, _ := filepath.Glob("*.go")
+	route := regexp.MustCompile(`m\.HandleFunc\("(?:[A-Z]+ )?/([^"]*)`)
+	n := 0
+	for _, f := range files {
+		b, _ := os.ReadFile(f)
+		for _, m := range route.FindAllStringSubmatch(string(b), -1) {
+			if n++; !regexp.MustCompile(`^([wtdfrsv]/|"|\{|favicon.ico$|subwikis)`).MatchString(m[1]) && m[1] != "" {
+				t.Errorf("%s: /%s", f, m[1])
+			}
+		}
+	}
+	if n < 20 {
+		t.Error(n)
 	}
 }
