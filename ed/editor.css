@@ -8,6 +8,7 @@
 .tb button,.tb select{font:14px/1 system-ui,sans-serif;min-height:32px;min-width:32px;padding:0 8px;border:0;border-radius:5px;background:none;color:var(--fg)}
 .tb button:hover,.tb select:hover{background:light-dark(#eceff1,#2a3136)}.tb .sp{flex:1}
 .tb.plain [data-do=table]{display:none}
+.tb.cell #style,.tb.cell [data-do=bullets],.tb.cell [data-do=numbers],.tb.cell [data-do=quote],.tb.cell [data-do=table]{opacity:.35;pointer-events:none}
 #details{margin:6px 0;color:var(--dim)}#details textarea{height:6em;font:13px/1.5 ui-monospace,monospace}
 .pic{cursor:pointer;padding:4px 0}.pic img{max-width:100%;height:auto;display:block}
 .tbl{padding:4px 0 6px;overflow-x:auto}.tbl td,.tbl th{min-width:3em;height:1.5em;cursor:text}.tbl td:focus-within,.tbl th:focus-within{outline:2px solid var(--link);outline-offset:-2px}

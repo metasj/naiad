@@ -141,11 +141,12 @@ func layout(db, files string) error {
 	if err != nil {
 		return err
 	}
+	defer r.Close()
 	text, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		return err
 	}
-	h, err := (&Server{Store: &Store{r, r}, files: files}).layOut(string(text))
+	h, err := (&Server{Store: &Store{r: r, w: r}, files: files}).layOut(string(text))
 	if err != nil || len(h) > layoutOutput {
 		return errors.Join(err, errors.New("no layout"))
 	}
@@ -175,22 +176,18 @@ var arriving = struct {
 
 // bounded limits what a request may hold: little from someone without an account, and only a few large texts at once.
 func (s *Server) bounded(w http.ResponseWriter, r *http.Request, serve func()) {
-	if s.user(r) == nil {
+	u := s.user(r)
+	if u == nil {
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	} else if r.ContentLength < 0 || r.ContentLength > largeText {
-		s.large(w, r, serve)
+		s.large(w, r, u, serve)
 		return
 	}
 	serve()
 }
 
 // large lets a large text wait on disk until all of it is here, so that a slow connection holds up nobody else.
-func (s *Server) large(w http.ResponseWriter, r *http.Request, serve func()) {
-	u := s.user(r)
-	if u == nil {
-		http.Error(w, "Sign in first.", http.StatusUnauthorized)
-		return
-	}
+func (s *Server) large(w http.ResponseWriter, r *http.Request, u *User, serve func()) {
 	arriving.Lock()
 	many := arriving.n[u.Name] >= mostArrive
 	if !many {
