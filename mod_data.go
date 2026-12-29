@@ -23,8 +23,8 @@ import (
 	"naiad/sheetcalc"
 )
 
-// Level 2 typed data tables (/d/NAME with columns: and optional totals: in frontmatter)
-// and filtered/sorted embed views (![[d/NAME|columns=...|where=...|sort=...|rows=...]]).
+// Level 2 typed data tables (/d/NAME, titled d:NAME, with columns: and optional totals: in frontmatter)
+// and filtered/sorted embed views (![[d:NAME|columns=...|where=...|sort=...|rows=...]]).
 
 type colDef struct {
 	Name    string
@@ -39,78 +39,41 @@ type tableSchema struct {
 	Totals  map[string]string // normalized col name -> formula or static label
 }
 
-func parseTableSchema(head string) *tableSchema {
-	if head == "" {
+func schemaFromFrontmatter(fm Frontmatter, kind string) *tableSchema {
+	entries := fm.Sections["columns"]
+	if len(entries) == 0 {
 		return nil
 	}
-	sc := &tableSchema{Totals: map[string]string{}}
-	section := ""
-	for _, rawLine := range strings.Split(head, "\n") {
-		trimmed := strings.TrimSpace(rawLine)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		indented := len(rawLine) > 0 && (rawLine[0] == ' ' || rawLine[0] == '\t')
-		if !indented {
-			k, v, ok := strings.Cut(trimmed, ":")
-			if !ok {
-				section = ""
-				continue
-			}
-			key := strings.ToLower(strings.TrimSpace(k))
-			val := strings.TrimSpace(v)
-			switch key {
-			case "kind":
-				sc.Kind = strings.ToLower(trimYAMLQuotes(val))
-				section = ""
-			case "columns":
-				section = "columns"
-			case "totals":
-				section = "totals"
-			default:
-				section = ""
-			}
-			continue
-		}
-		if section != "columns" && section != "totals" {
-			continue
-		}
-		k, v, ok := strings.Cut(trimmed, ":")
-		if !ok {
-			continue
-		}
-		name := trimYAMLQuotes(strings.TrimSpace(k))
-		val := trimYAMLQuotes(strings.TrimSpace(v))
-		if name == "" {
-			continue
-		}
-		if section == "columns" {
-			col := colDef{Name: name, Type: "text"}
-			if strings.HasPrefix(val, "=") {
-				col.Formula = val
-			} else if val != "" {
-				typ, unit, _ := strings.Cut(val, ",")
-				if t := strings.ToLower(strings.TrimSpace(typ)); t != "" {
-					col.Type = t
-				}
-				col.Unit = strings.TrimSpace(unit)
-			}
-			sc.Columns = append(sc.Columns, col)
-		} else {
-			sc.Totals[strings.ToLower(name)] = val
-		}
+	sc := &tableSchema{
+		Kind:    kind,
+		Columns: make([]colDef, 0, len(entries)),
+		Totals:  map[string]string{},
 	}
-	if len(sc.Columns) == 0 {
-		return nil
+	for _, e := range entries {
+		col := colDef{Name: e.Key, Type: "text"}
+		if strings.HasPrefix(e.Val, "=") {
+			col.Formula = e.Val
+		} else if e.Val != "" {
+			typ, unit, _ := strings.Cut(e.Val, ",")
+			if t := strings.ToLower(strings.TrimSpace(typ)); t != "" {
+				col.Type = t
+			}
+			col.Unit = strings.TrimSpace(unit)
+		}
+		sc.Columns = append(sc.Columns, col)
+	}
+	for _, e := range fm.Sections["totals"] {
+		sc.Totals[strings.ToLower(e.Key)] = e.Val
 	}
 	return sc
 }
 
-func trimYAMLQuotes(s string) string {
-	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
-		return s[1 : len(s)-1]
+func parseTableSchema(head string) *tableSchema {
+	ins := inspectDataPage(head)
+	if ins.Kind != DataTable {
+		return nil
 	}
-	return s
+	return schemaFromFrontmatter(ins.FM, ins.Declared)
 }
 
 type sortSpec struct {
@@ -173,8 +136,9 @@ func parseEmbedOpts(raw string) embedOpts {
 	return o
 }
 
-// dataEmbedTransformer expands ![[d/NAME|...]] embeds referencing pages with
-// columns: frontmatter. Unknown or non-table targets are left alone for linkRenderer.
+// dataEmbedTransformer expands ![[d:NAME|...]] embeds referencing typed table pages
+// (DataTable per inspectDataPage). Unknown kinds, kind: sheet, or non-table targets
+// are left alone for linkRenderer per FORMAT.md.
 type dataEmbedTransformer struct{ s *Server }
 
 var dataTableOnlyMD = goldmark.New(
@@ -192,7 +156,7 @@ func (t dataEmbedTransformer) Transform(doc *ast.Document, reader text.Reader, _
 		if entering {
 			if wl, ok := n.(*wikilink.Node); ok && wl.Embed {
 				target := string(bytes.TrimSuffix(wl.Target, []byte(`\`)))
-				if strings.HasPrefix(strings.ToLower(target), "d/") {
+				if strings.HasPrefix(target, "d:") {
 					embeds = append(embeds, wl)
 				}
 			}
@@ -206,8 +170,12 @@ func (t dataEmbedTransformer) Transform(doc *ast.Document, reader text.Reader, _
 			continue
 		}
 		head, body := split(p.Text)
-		schema := parseTableSchema(head)
-		if schema == nil || schema.Kind == "sheet" {
+		ins := inspectDataPage(head)
+		if ins.Kind != DataTable {
+			continue
+		}
+		schema := schemaFromFrontmatter(ins.FM, ins.Declared)
+		if schema == nil {
 			continue
 		}
 		bodySrc := []byte(tables(body))
@@ -456,7 +424,7 @@ doneRows:
 				}
 			case "item":
 				if qid := strings.TrimSpace(raw); qidRe.MatchString(qid) {
-					addLink("d/wikidata/" + qid)
+					addLink("d:wikidata/" + qid)
 				}
 			}
 		}
@@ -561,7 +529,7 @@ doneRows:
 			case !isFormula && cd.Type == "item":
 				qid := strings.TrimSpace(raw)
 				if qidRe.MatchString(qid) {
-					tgt := "d/wikidata/" + qid
+					tgt := "d:wikidata/" + qid
 					lcls := ""
 					if !exist[fold(tgt)] {
 						lcls = ` class="new"`

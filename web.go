@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -1048,14 +1049,47 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
-func basicFile(s *Server, w http.ResponseWriter, r *http.Request) {
-	f := r.PathValue("file")
-	if s.files == "" || !imageRe.MatchString(f) || strings.ContainsAny(f, `/\`) {
+func serveMediaFile(w http.ResponseWriter, r *http.Request, dir, f string, allow func(MediaPolicy) bool) {
+	if dir == "" || f == "" || f == "." || f == ".." || strings.ContainsAny(f, "/\\\x00") {
 		http.NotFound(w, r)
 		return
 	}
+	fh, err := os.Open(filepath.Join(dir, f))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer fh.Close()
+	fi, err := fh.Stat()
+	if err != nil || fi.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	var buf [512]byte
+	n, _ := fh.Read(buf[:])
+	if _, err := fh.Seek(0, io.SeekStart); err != nil {
+		fail(w, err)
+		return
+	}
+	pol := inspectMediaFile(f, buf[:n])
+	if !allow(pol) {
+		http.NotFound(w, r)
+		return
+	}
+	applyMediaHeaders(w, f, pol)
 	w.Header().Set("Cache-Control", "max-age=86400")
-	http.ServeFile(w, r, filepath.Join(s.files, f))
+	http.ServeContent(w, r, f, fi.ModTime(), fh)
+}
+
+func basicFile(s *Server, w http.ResponseWriter, r *http.Request) {
+	f := r.PathValue("file")
+	if !imageRe.MatchString(f) {
+		http.NotFound(w, r)
+		return
+	}
+	serveMediaFile(w, r, s.files, f, func(pol MediaPolicy) bool {
+		return pol.Class == MediaImage
+	})
 }
 
 func (s *Server) handler() http.Handler {

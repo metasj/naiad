@@ -135,15 +135,15 @@ func TestLevel2DataPageAndEmbedViews(t *testing.T) {
 		"| 1792 | 60 | 20 | [[Edinburgh]] | Q11577 |",
 		"",
 	}, "\n")
-	if _, _, err := s.save("d/prices", dataMD, "ann", "", 0); err != nil {
+	if _, _, err := s.save("d:prices", dataMD, "ann", "", 0); err != nil {
 		t.Fatal(err)
 	}
 
-	// Direct view of /w/d/prices: columns ordered with calculated Cost, unit in header,
+	// Direct view of /w/d:prices: columns ordered with calculated Cost, unit in header,
 	// no comma in Year, typed page/item links, and dynamic totals footer.
-	resp, html := req(http.MethodGet, "/w/d/prices", "", "")
+	resp, html := req(http.MethodGet, "/w/d:prices", "", "")
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /w/d/prices status=%d", resp.StatusCode)
+		t.Fatalf("GET /w/d:prices status=%d", resp.StatusCode)
 	}
 	for _, want := range []string{
 		`data-col="Price"`,
@@ -155,13 +155,13 @@ func TestLevel2DataPageAndEmbedViews(t *testing.T) {
 		`>1,200<`,
 		`<a href="/w/Edinburgh">Edinburgh</a>`,
 		`<a href="/w/Leith" class="new">Leith</a>`,
-		`<a href="/w/d/wikidata/Q11577" class="new">Q11577</a>`,
+		`<a href="/w/d:wikidata/Q11577" class="new">Q11577</a>`,
 		`<tfoot>`,
 		`>42<`,
 		`>2,316<`,
 	} {
 		if !strings.Contains(html, want) {
-			t.Errorf("GET /w/d/prices missing %q:\n%s", want, html)
+			t.Errorf("GET /w/d:prices missing %q:\n%s", want, html)
 		}
 	}
 	// Column order check: Cost header appears between Quarters and Market.
@@ -174,8 +174,8 @@ func TestLevel2DataPageAndEmbedViews(t *testing.T) {
 
 	// Embed view with columns=, where= (including calculated Cost), sort=-Price, rows=1.
 	articleMD := "# Grain Trade\n\n" +
-		"![[d/prices|columns=Year, Price, Cost|where=Year > 1790|sort=-Price|rows=1]]\n\n" +
-		"Missing embed fallback: ![[d/no_such_table|rows=5]]\n"
+		"![[d:prices|columns=Year, Price, Cost|where=Year > 1790|sort=-Price|rows=1]]\n\n" +
+		"Missing embed fallback: ![[d:no_such_table|rows=5]]\n"
 	if _, _, err := s.save("Grain Trade", articleMD, "ann", "", 0); err != nil {
 		t.Fatal(err)
 	}
@@ -185,11 +185,11 @@ func TestLevel2DataPageAndEmbedViews(t *testing.T) {
 	}
 	for _, want := range []string{
 		`data-readonly="1"`,
-		`<a href="/w/d/prices">d/prices</a>`,
+		`<a href="/w/d:prices">d:prices</a>`,
 		`>1792<`,
 		`>60<`,
 		`>1,200<`, // Cost for 1792 AND recomputed filtered total!
-		`<a href="/w/d/no_such_table" class="new">d/no_such_table</a>`,
+		`<a href="/w/d:no_such_table" class="new">d:no_such_table</a>`,
 	} {
 		if !strings.Contains(aHTML, want) {
 			t.Errorf("embed view missing %q:\n%s", want, aHTML)
@@ -199,6 +199,44 @@ func TestLevel2DataPageAndEmbedViews(t *testing.T) {
 	for _, nope := range []string{`>1790<`, `>1791<`, `data-col="Market"`, `data-col="Quarters"`, `>2,316<`} {
 		if strings.Contains(aHTML, nope) {
 			t.Errorf("embed view should not contain %q:\n%s", nope, aHTML)
+		}
+	}
+}
+
+func TestDataPageKindGate(t *testing.T) {
+	s, req := setup(t)
+	// Explicit kind: sheet or unknown kind: must fail closed: neither Level 2 schema rendering
+	// nor Level 1 formula evaluation should run, and ![[d:...]] falls back to a plain link.
+	for _, tc := range []struct {
+		title string
+		kind  string
+	}{
+		{"d:budget", "sheet"},
+		{"d:mapdata", "geojson"},
+	} {
+		md := "---\nkind: " + tc.kind + "\ncolumns:\n  A: number\n  B: = A * 2\n---\n\n| A | B |\n| --- | --- |\n| 10 | `=A*2` |\n"
+		if _, _, err := s.save(tc.title, md, "ann", "", 0); err != nil {
+			t.Fatal(err)
+		}
+		_, html := req(http.MethodGet, "/w/"+tc.title, "", "")
+		if strings.Contains(html, `class="sheet-box"`) || strings.Contains(html, `class="sheet-table"`) {
+			t.Errorf("kind:%s page %s should fail closed without sheet-box:\n%s", tc.kind, tc.title, html)
+		}
+		if !strings.Contains(html, `<code>=A*2</code>`) {
+			t.Errorf("kind:%s page %s should preserve literal formula code span:\n%s", tc.kind, tc.title, html)
+		}
+	}
+	host := "Sheet embed: ![[d:budget]]\n\nUnknown embed: ![[d:mapdata]]\n"
+	if _, _, err := s.save("Gate Host", host, "ann", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	_, hostHTML := req(http.MethodGet, "/w/Gate_Host", "", "")
+	if strings.Contains(hostHTML, `class="sheet-box"`) {
+		t.Errorf("kind:sheet / unknown kind embeds must not expand:\n%s", hostHTML)
+	}
+	for _, want := range []string{`<a href="/w/d:budget">d:budget</a>`, `<a href="/w/d:mapdata">d:mapdata</a>`} {
+		if !strings.Contains(hostHTML, want) {
+			t.Errorf("embed fallback missing %q:\n%s", want, hostHTML)
 		}
 	}
 }

@@ -133,7 +133,14 @@ type sheetTableTransformer struct{ s *Server }
 func (t sheetTableTransformer) Transform(doc *ast.Document, reader text.Reader, pc parser.Context) {
 	src := reader.Source()
 	head, _ := pc.Get(headKey).(string)
-	schema := parseTableSchema(head)
+	ins := inspectDataPage(head)
+	if ins.Kind == DataSheet || ins.Kind == DataUnknown {
+		return
+	}
+	var schema *tableSchema
+	if ins.Kind == DataTable {
+		schema = schemaFromFrontmatter(ins.FM, ins.Declared)
+	}
 
 	var tables []*extast.Table
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -146,7 +153,7 @@ func (t sheetTableTransformer) Transform(doc *ast.Document, reader text.Reader, 
 		return ast.WalkContinue, nil
 	})
 	for i, tbl := range tables {
-		if i == 0 && schema != nil && schema.Kind != "sheet" {
+		if i == 0 && schema != nil {
 			if html := t.s.renderSchemaTable(schema, tbl, src, embedOpts{}, ""); html != "" {
 				if parent := tbl.Parent(); parent != nil {
 					parent.ReplaceChild(parent, tbl, &dataTableNode{html: html})
