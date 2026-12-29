@@ -1,0 +1,93 @@
+.sheet-box {
+  margin: 1em 0;
+}
+
+.sheet-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: 4px 4px 0 0;
+  background: light-dark(#f6f8fa, #1c2227);
+  font: 13px/1.35 system-ui, sans-serif;
+}
+
+.sheet-fx {
+  flex: 1;
+  min-width: 12em;
+  font-family: ui-monospace, monospace;
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet-actions {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.sheet-btn {
+  font: 12.5px/1 system-ui, sans-serif;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.sheet-btn:hover,
+.sheet-btn.active {
+  background: light-dark(#e3effb, #233b54);
+  border-color: var(--link);
+}
+
+.sheet-box .tbl-wrap {
+  margin-top: 0;
+  border-radius: 0 0 4px 4px;
+}
+
+table.sheet-table td {
+  cursor: cell;
+}
+
+table.sheet-table td.sheet-formula {
+  background: light-dark(#f7fbff, #16222c);
+}
+
+table.sheet-table td.sheet-err {
+  color: var(--red);
+  font-weight: 600;
+  background: light-dark(#fff2f0, #3a1d1b);
+}
+
+table.sheet-table td.sheet-sel {
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
+}
+
+table.sheet-table input.sheet-edit {
+  width: 100%;
+  min-width: 5em;
+  box-sizing: border-box;
+  font: inherit;
+  font-family: ui-monospace, monospace;
+  padding: 0 3px;
+  border: 0;
+  background: var(--bg);
+  color: var(--fg);
+  outline: none;
+}
+
+@keyframes sheetPulse {
+  0% { background: light-dark(#d8f3dc, #1e462a); }
+  100% { background: transparent; }
+}
+
+table.sheet-table td.sheet-pulse {
+  animation: sheetPulse 0.75s ease-out;
+}

@@ -194,6 +194,23 @@ table.tbl-grouped tr.tbl-subhead > td {
   color: var(--dim);
 }
 
+.tbl-wrap > table thead th .tbl-col-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  user-select: none;
+  z-index: 3;
+}
+
+.tbl-wrap > table thead th .tbl-col-resizer:hover,
+.tbl-wrap > table thead th .tbl-col-resizer.dragging {
+  background: var(--link);
+  opacity: 0.55;
+}
+
 article > .tbl-wrap {
   content-visibility: visible;
 }

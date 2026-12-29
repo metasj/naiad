@@ -85,6 +85,24 @@ func (pictures) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
 	})
 }
 
+// lineBreak whitelists exact <br>, <br/>, and <br /> as a safe HardLineBreak without enabling raw HTML.
+type lineBreak struct{}
+
+var brRe = regexp.MustCompile(`^(?i)<br\s*/?>`)
+
+func (lineBreak) Trigger() []byte { return []byte{'<'} }
+func (lineBreak) Parse(_ ast.Node, block text.Reader, _ parser.Context) ast.Node {
+	line, seg := block.PeekLine()
+	loc := brRe.FindIndex(line)
+	if loc == nil {
+		return nil
+	}
+	block.Advance(loc[1])
+	t := ast.NewTextSegment(text.NewSegment(seg.Start, seg.Start))
+	t.SetHardLineBreak(true)
+	return t
+}
+
 type linkRenderer struct {
 	s     *Server
 	exist map[string]bool
@@ -261,7 +279,7 @@ func (s *Server) layOut(text string, more ...func(body, src string) goldmark.Opt
 		return "", err
 	}
 	opts := []goldmark.Option{goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.Footnote, extension.TaskList),
-		goldmark.WithParserOptions(parser.WithAutoHeadingID(), parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199)), parser.WithASTTransformers(util.Prioritized(pictures{}, 100))),
+		goldmark.WithParserOptions(parser.WithAutoHeadingID(), parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199), util.Prioritized(lineBreak{}, 250)), parser.WithASTTransformers(util.Prioritized(pictures{}, 100))),
 		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{s, exist, to}, 199)))}
 	for _, m := range modules {
 		if m.Markdown != nil {

@@ -223,6 +223,59 @@
     return cmp * dir;
   }
 
+  function attachColResizers(table) {
+    const thead = table.tHead;
+    if (!thead || !thead.rows.length) return;
+    const lastRow = thead.rows[thead.rows.length - 1];
+    const ths = Array.from(lastRow.cells).filter((c) => c.tagName === "TH");
+    if (!ths.length) return;
+    let cg = table.querySelector(":scope > colgroup");
+    if (!cg) {
+      cg = document.createElement("colgroup");
+      for (let i = 0; i < ths.length; i++) cg.appendChild(document.createElement("col"));
+      table.prepend(cg);
+    }
+    const cols = Array.from(cg.children);
+    ths.forEach((th, idx) => {
+      if (th.querySelector(".tbl-col-resizer")) return;
+      const colEl = cols[idx];
+      if (!colEl) return;
+      const handle = document.createElement("span");
+      handle.className = "tbl-col-resizer";
+      handle.setAttribute("aria-hidden", "true");
+      handle.title = "Drag to resize column (double-click to reset)";
+      handle.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); });
+      handle.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const startX = e.clientX;
+        const startW = th.getBoundingClientRect().width;
+        handle.classList.add("dragging");
+        const onMove = (ev) => {
+          const px = Math.max(48, Math.round(startW + (ev.clientX - startX)));
+          colEl.style.width = px + "px";
+          th.style.width = px + "px";
+          th.style.minWidth = px + "px";
+        };
+        const onUp = () => {
+          handle.classList.remove("dragging");
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+      handle.addEventListener("dblclick", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        colEl.style.width = "";
+        th.style.width = "";
+        th.style.minWidth = "";
+      });
+      th.appendChild(handle);
+    });
+  }
+
   function wrapTable(table) {
     if (table.parentElement && table.parentElement.classList.contains("tbl-wrap")) {
       return table.parentElement;
@@ -231,6 +284,7 @@
     wrap.className = "tbl-wrap";
     table.parentNode.insertBefore(wrap, table);
     wrap.appendChild(table);
+    attachColResizers(table);
     const updateLayout = () => {
       // Expand genuinely wide tables beyond 44rem on wide viewports (re-checked as images/buttons lay out).
       if (!wrap.classList.contains("tbl-wide") && Math.max(wrap.scrollWidth, table.scrollWidth) > wrap.clientWidth + 4) {

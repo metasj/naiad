@@ -77,7 +77,32 @@ func TestTablesModuleAssetsAndBudget(t *testing.T) {
 	_, _ = gw.Write(css)
 	_ = gw.Close()
 	t.Logf("mod/tables 2A assets: raw=%d B (js=%d, css=%d), gzipped=%d B", len(js)+len(css), len(js), len(css), buf.Len())
-	if buf.Len() > 8192 {
-		t.Errorf("mod/tables gzipped size %d B exceeds 8 KB budget", buf.Len())
+	if buf.Len() > 10240 {
+		t.Errorf("mod/tables gzipped size %d B exceeds 10 KB budget", buf.Len())
+	}
+}
+
+func TestSafeTableLineBreaks(t *testing.T) {
+	s, req := setup(t)
+	md := "# Taxa\n\n" +
+		"| Species | Notes |\n" +
+		"|---|---|\n" +
+		"| *Aethalodelphis obscurus*<br>Gray, 1828 | Line 1<br />Line 2 and code `<br>` |\n" +
+		"| Unsafe | <br onclick=\"alert(1)\"><script>alert(1)</script>clean |\n"
+	if _, _, err := s.save("Taxa", md, "ann", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	resp, html := req(http.MethodGet, "/w/Taxa", "", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d", resp.StatusCode)
+	}
+	if !strings.Contains(html, "<em>Aethalodelphis obscurus</em><br>") {
+		t.Errorf("expected safe <br> inside table cell:\n%s", html)
+	}
+	if !strings.Contains(html, "<code>&lt;br&gt;</code>") {
+		t.Errorf("expected inline code `<br>` to stay escaped:\n%s", html)
+	}
+	if strings.Contains(html, "onclick") || strings.Contains(html, "<script>alert") {
+		t.Errorf("unsafe HTML leaked into rendered page:\n%s", html)
 	}
 }

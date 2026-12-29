@@ -122,6 +122,62 @@ export function leave(){if(!active)return;const {ed,td,dom,r,c}=active;active=nu
 let inner=()=>[]
 export const setInner=f=>{inner=f}
 
+// Parse clipboard HTML <table> or plain TSV into a 2D array of cell strings (or null for plain text).
+function parsePasteGrid(cd){
+  if(!cd) return null
+  const html=cd.getData("text/html")
+  if(html&&/<table[\s>]/i.test(html)){
+    const doc=new DOMParser().parseFromString(html,"text/html")
+    const tbl=doc.querySelector("table")
+    if(tbl){
+      const rows=[]
+      for(const tr of tbl.querySelectorAll("tr")){
+        const cs=Array.from(tr.children).filter(c=>c.tagName=="TD"||c.tagName=="TH")
+          .map(c=>c.innerHTML.replace(/<br\s*\/?>/gi,"\n").replace(/<[^>]+>/g,"")
+            .replace(/&nbsp;/g," ").replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"')
+            .split(/\r?\n/).map(s=>s.trim()).filter(Boolean).join("<br>"))
+        if(cs.length) rows.push(cs)
+      }
+      if(rows.length>1||(rows.length==1&&rows[0].length>1)) return rows
+    }
+  }
+  const txt=cd.getData("text/plain")
+  if(!txt||(!txt.includes("\t")&&!txt.includes("\n"))) return null
+  const lines=txt.replace(/\r\n/g,"\n").replace(/\n$/,"").split("\n")
+  if(lines.length==1&&!lines[0].includes("\t")) return null
+  const rows=lines.map(l=>l.split("\t").map(s=>s.trim()))
+  return (rows.length>1||rows[0].length>1)?rows:null
+}
+
+function formatTableMD(rows,align){
+  const w=Math.max(1,...rows.map(r=>r.length))
+  const pad=r=>{const out=[];for(let c=0;c<w;c++)out.push(barePipe((r[c]??"").trim()));return "| "+out.join(" | ")+" |"}
+  const delim=[]
+  for(let c=0;c<w;c++){const a=align?.[c]||"";delim.push(a=="center"?":---:":a=="right"?"---:":"---")}
+  return [pad(rows[0]),"| "+delim.join(" | ")+" |",...rows.slice(1).map(pad)].join("\n")
+}
+
+function pasteIntoTable(view,dom,r,c,grid){
+  const t=dom.t, base=view.posAtDOM(dom), oldW=wide(t)
+  const gridW=Math.max(...grid.map(row=>row.length))
+  const newW=Math.max(oldW,c+gridW)
+  // Build logical rows array (excluding delimiter row 1): logical index 0 = header, 1..N = body
+  const logical=t.rows.filter((_,i)=>i!=1).map(row=>{
+    const arr=[]; for(let k=0;k<newW;k++) arr.push(row.c[k]?.raw??""); return arr
+  })
+  const startLog=r==0?0:r-1
+  for(let dr=0;dr<grid.length;dr++){
+    const lr=startLog+dr
+    while(logical.length<=lr) logical.push(Array(newW).fill(""))
+    for(let dc=0;dc<grid[dr].length;dc++) logical[lr][c+dc]=grid[dr][dc]
+  }
+  const align=t.align.slice(); while(align.length<newW) align.push("")
+  const md=formatTableMD(logical,align)
+  leave()
+  view.dispatch({changes:{from:base,to:base+t.to-t.from,insert:md},userEvent:"input.paste"})
+  if(dom.isConnected) enter(view,dom,r,c,true)
+}
+
 function enter(view,dom,r,c,end){
   leave()
   const td=dom.grid?.[r]?.[c]||dom.querySelector(`[data-r="${r}"][data-c="${c}"]`); if(!td) return
@@ -136,13 +192,15 @@ function enter(view,dom,r,c,end){
     if(dr<0&&sel.head>0) return false
     if(dr>0&&sel.head<v.state.doc.length) return false
     return move(dr,0)()}
+  const insBr=v=>{const s=v.state.selection.main;v.dispatch({changes:{from:s.from,to:s.to,insert:"<br>"},selection:{anchor:s.from+4}});return true}
   const out=()=>{const p=view.posAtDOM(dom)+dom.t.to-dom.t.from;leave();view.dispatch({selection:{anchor:Math.min(p+1,view.state.doc.length)}});view.focus();return true}
   const ed=new EditorView({parent:td,state:EditorState.create({doc:raw,selection:{anchor:end?raw.length:0},extensions:[
     EditorState.transactionFilter.of(tr=>tr.docChanged&&tr.newDoc.lines>1?[]:tr),
+    EditorView.domEventHandlers({paste(e){const g=parsePasteGrid(e.clipboardData);if(!g)return false;e.preventDefault();pasteIntoTable(view,dom,r,c,g);return true}}),
     EditorView.clipboardInputFilter.of(t=>t.replace(/\s+/g," ")),
     keymap.of([{key:"Mod-z",run:()=>undo(view)},{key:"Mod-y",run:()=>redo(view)},{key:"Mod-Shift-z",run:()=>redo(view)}]),
     inner(),
-    keymap.of([{key:"Tab",run:move(0,1),shift:move(0,-1)},{key:"Enter",run:move(1,0)},{key:"ArrowUp",run:arrow(-1)},{key:"ArrowDown",run:arrow(1)},{key:"Escape",run:out}]),
+    keymap.of([{key:"Tab",run:move(0,1),shift:move(0,-1)},{key:"Enter",run:move(1,0)},{key:"Shift-Enter",run:insBr},{key:"ArrowUp",run:arrow(-1)},{key:"ArrowDown",run:arrow(1)},{key:"Escape",run:out}]),
     EditorView.updateListener.of(u=>{
       if(u.docChanged&&!u.transactions.some(t=>t.annotation(sync))) write(view,dom,r,c,u.state.doc.toString())
       if(u.focusChanged&&!u.view.hasFocus) setTimeout(()=>{if(active&&active.ed==ed&&!dom.contains(document.activeElement)&&!document.activeElement?.closest(".tb,.tbl-tools"))leave()},0)})]})})
@@ -207,11 +265,52 @@ function change(view,dom,what,r,c){
   if(what=="deltable") ch.push({from:base,to:Math.min(base+t.to-t.from+1,doc.length)})
   if(ch.length) view.dispatch({changes:ch,userEvent:"input"})
 }
+function attachResizer(th,colEl,c,dom){
+  const h=el("span","tbl-col-resizer")
+  h.title="Drag to resize column (double-click to reset)"
+  h.addEventListener("mousedown",e=>{e.preventDefault();e.stopPropagation()})
+  h.addEventListener("pointerdown",e=>{
+    e.preventDefault(); e.stopPropagation()
+    const startX=e.clientX, startW=th.getBoundingClientRect().width
+    h.classList.add("dragging")
+    const onMove=ev=>{
+      const px=Math.max(48,Math.round(startW+(ev.clientX-startX)))
+      colEl.style.width=px+"px"; th.style.width=px+"px"; th.style.minWidth=px+"px"
+      if(!dom.colWidths) dom.colWidths={}
+      dom.colWidths[c]=px
+    }
+    const onUp=()=>{h.classList.remove("dragging");window.removeEventListener("pointermove",onMove);window.removeEventListener("pointerup",onUp)}
+    window.addEventListener("pointermove",onMove)
+    window.addEventListener("pointerup",onUp)
+  })
+  h.addEventListener("dblclick",e=>{
+    e.preventDefault(); e.stopPropagation()
+    colEl.style.width=""; th.style.width=""; th.style.minWidth=""
+    if(dom.colWidths) delete dom.colWidths[c]
+  })
+  th.appendChild(h)
+}
 function draw(dom,view){
   const t=dom.t, table=el("table"), w=wide(t), grid=[]
+  const cg=table.appendChild(el("colgroup")), cols=[]
+  for(let c=0;c<w;c++){
+    const colEl=cg.appendChild(el("col"))
+    if(dom.colWidths?.[c]) colEl.style.width=dom.colWidths[c]+"px"
+    cols.push(colEl)
+  }
   t.rows.forEach((row,r)=>{if(r==1)return
     const tr=table.appendChild(el("tr")), cellsRow=[]
-    for(let c=0;c<w;c++){const td=tr.appendChild(el(r?"td":"th"));td.dataset.r=r;td.dataset.c=c;if(t.align[c])td.style.textAlign=t.align[c];show(td,row.c[c]?.raw??"");cellsRow.push(td)}
+    for(let c=0;c<w;c++){
+      const td=tr.appendChild(el(r?"td":"th"))
+      td.dataset.r=r; td.dataset.c=c
+      if(t.align[c]) td.style.textAlign=t.align[c]
+      show(td,row.c[c]?.raw??"")
+      if(r==0){
+        if(dom.colWidths?.[c]){td.style.width=dom.colWidths[c]+"px";td.style.minWidth=dom.colWidths[c]+"px"}
+        attachResizer(td,cols[c],c,dom)
+      }
+      cellsRow.push(td)
+    }
     grid[r]=cellsRow})
   const sc=dom.querySelector(".tbl-scroll")
   sc.replaceChildren(table)
@@ -227,7 +326,7 @@ class Table extends WidgetType{
     const dom=el("div","tbl")
     dom.appendChild(el("div","tbl-scroll"))
     dom.t=this.b; draw(dom,view)
-    dom.addEventListener("mousedown",e=>{const td=e.target.closest("td,th");if(!td||(active&&active.td==td))return
+    dom.addEventListener("mousedown",e=>{if(e.target.closest(".tbl-col-resizer"))return;const td=e.target.closest("td,th");if(!td||(active&&active.td==td))return
       e.preventDefault();enter(view,dom,+td.dataset.r,+td.dataset.c,true)})
     return dom}
   updateDOM(dom,view){
@@ -251,7 +350,10 @@ class Table extends WidgetType{
         if(active&&active.td==td){const now=active.ed.state.doc.toString()
           if(barePipe(now.trim())!=raw) active.ed.dispatch({changes:{from:0,to:now.length,insert:raw},annotations:sync.of(true)})
           td.dataset.raw=raw}
-        else if(td.dataset.raw!=raw) show(td,raw)
+        else if(td.dataset.raw!=raw){
+          show(td,raw)
+          if(r==0){const colEl=dom.querySelectorAll("colgroup col")[c];if(colEl)attachResizer(td,colEl,c,dom)}
+        }
       }
     }
     dom.rowLines=this.b.rows.map(row=>row.line)
@@ -296,4 +398,15 @@ const field=StateField.define({
     const list=tr.docChanged?(patchSingleRow(v.list,tr)||find(tr.state.doc)):v.list
     return list.length||v.list.length?{list,deco:build(tr.state,list)}:{list,deco:v.deco}},
   provide:f=>[EditorView.decorations.from(f,v=>v.deco),EditorView.atomicRanges.of(v=>Decoration.set(v.state.field(f).list.filter(solid).map(b=>Decoration.mark({}).range(b.from,b.to))))]})
-export const blocks=()=>Prec.high(field)
+const pasteTableOutside=EditorView.domEventHandlers({
+  paste(e,view){
+    if(active) return false
+    const g=parsePasteGrid(e.clipboardData); if(!g||g.length<2) return false
+    e.preventDefault()
+    const sel=view.state.selection.main, l=view.state.doc.lineAt(sel.from)
+    const pre=l.text.trim()?"\n\n":"", md=pre+formatTableMD(g)+"\n"
+    view.dispatch({changes:{from:sel.from,to:sel.to,insert:md},userEvent:"input.paste"})
+    return true
+  }
+})
+export const blocks=()=>[Prec.high(field),pasteTableOutside]
