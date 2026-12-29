@@ -9,34 +9,50 @@ import (
 	"testing"
 )
 
-func TestSheetsBlockAndEvalAPI(t *testing.T) {
+func TestMarkdownTableFormulasAndEvalAPI(t *testing.T) {
 	s, req := setup(t)
-	md := "# Budget\n\n:::sheet Harvest 2026\nParish,Acres,Yield,Revenue\nLothian,100,40,=B2*C2\nFife,50,30,=B3*C3\nTotal,=SUM(B2:B3),=AVERAGE(C2:C3),=SUM(D2:D3)\n:::\n"
-	if _, _, err := s.save("Budget", md, "ann", "", 0); err != nil {
+	// Exact short-table example from FORMAT.md plus bracketed column name & wikilink in a non-formula cell.
+	md := "# Grain Prices\n\n" +
+		"| Year | Unit price | Quarters | Cost | Market |\n" +
+		"| --- | --: | --: | --: | --- |\n" +
+		"| 1790 | 54 | 10 | =[Unit price]*Quarters | [[Edinburgh]] |\n" +
+		"| 1791 | 48 | 12 | =[Unit price]*Quarters | [[Leith]] |\n" +
+		"| Total | | =SUM(Quarters) | =SUM(Cost) | |\n"
+	if _, _, err := s.save("Grain Prices", md, "ann", "", 0); err != nil {
 		t.Fatal(err)
 	}
-	resp, html := req(http.MethodGet, "/w/Budget", "", "")
+	resp, html := req(http.MethodGet, "/w/Grain_Prices", "", "")
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /w/Budget status=%d", resp.StatusCode)
+		t.Fatalf("GET /w/Grain_Prices status=%d", resp.StatusCode)
 	}
 	for _, want := range []string{
 		`class="sheet-box"`,
-		`Harvest 2026`,
-		`data-a1="D2"`,
-		`data-raw="=B2*C2"`,
-		`>4,000<`,
-		`>1,500<`,
-		`>5,500<`,
-		`>150<`,
-		`>35<`,
+		`class="sheet-table"`,
+		`data-raw="=[Unit price]*Quarters"`,
+		`data-raw="=SUM(Cost)"`,
+		`>540<`,
+		`>576<`,
+		`>22<`,
+		`>1,116<`,
+		`<a href="/w/Edinburgh"`,
 	} {
 		if !strings.Contains(html, want) {
-			t.Errorf("rendered sheet missing %q:\n%s", want, html)
+			t.Errorf("rendered formula table missing %q:\n%s", want, html)
 		}
 	}
 
-	// Test POST /sheets/eval live recalculation endpoint.
-	payload := `{"rows":[["Item","Qty","Price","Total"],["Plough","3","120","=B2*C2"],["Scythe","10","15","=B3*C3"],["Sum","","","=SUM(D2:D3)"]]}`
+	// Plain Markdown tables without formulas must NOT get wrapped in .sheet-box.
+	plainMD := "| A | B |\n| --- | --- |\n| 1 | 2 |\n"
+	if _, _, err := s.save("Plain Table", plainMD, "ann", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	_, plainHTML := req(http.MethodGet, "/w/Plain_Table", "", "")
+	if strings.Contains(plainHTML, `class="sheet-box"`) {
+		t.Errorf("plain table without formulas should not render .sheet-box:\n%s", plainHTML)
+	}
+
+	// Test POST /sheets/eval live recalculation endpoint with column-named formulas.
+	payload := `{"rows":[["Item","Qty","Unit price","Total"],["Plough","3","120","=Qty*[Unit price]"],["Scythe","10","15","=Qty*[Unit price]"],["Sum","","","=SUM(Total)"]]}`
 	eResp, eBody := req(http.MethodPost, "/sheets/eval", "", payload, "Content-Type", "application/json")
 	if eResp.StatusCode != http.StatusOK {
 		t.Fatalf("POST /sheets/eval status=%d body=%s", eResp.StatusCode, eBody)
@@ -52,40 +68,45 @@ func TestSheetsBlockAndEvalAPI(t *testing.T) {
 	}
 }
 
-func TestParseSheetCSVFormulas(t *testing.T) {
-	raw := strings.Join([]string{
-		`Parish,Acres,Share,Status`,
-		`East Lothian,420,=ROUND(B2/$B$4*100,1),=IF(B2>=300,"Above avg","Below avg")`,
-		`"Cupar, Fife",180,"=ROUND(B3/$B$4*100,1)","=IF(B3>=300,""Above, avg"",""Below avg"")"`,
-		`Total,=SUM(B2:B3),=SUM(C2:C3),`,
-	}, "\n")
-	rows := parseSheetCSV(raw)
-	if len(rows) != 4 {
-		t.Fatalf("got %d rows, want 4: %+v", len(rows), rows)
+func TestMarkdownFormulaEscapesAndCollisions(t *testing.T) {
+	s, req := setup(t)
+	// Formulas containing multiple '*', '<' / '>', '[col](...)', and escaped/code literal '=' cells.
+	md := "| Price | Quarters | Bonus | Calc | Check | Literal |\n" +
+		"| --: | --: | --: | --: | --- | --- |\n" +
+		"| 10 | 5 | 2 | =Price*Quarters+Price*Bonus | =IF(Price<20, \"<ok>\", \"high\") | `=Price*2` |\n" +
+		"| 30 | 4 | 1 | =Price*Quarters+Price*Bonus | =IF(Price<20, \"<ok>\", \"high\") | \\=Price*2 |\n"
+	if _, _, err := s.save("Formula Edges", md, "ann", "", 0); err != nil {
+		t.Fatal(err)
 	}
-	if rows[1][2] != "=ROUND(B2/$B$4*100,1)" {
-		t.Errorf("row 1 share = %q", rows[1][2])
+	resp, html := req(http.MethodGet, "/w/Formula_Edges", "", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d", resp.StatusCode)
 	}
-	if rows[1][3] != `=IF(B2>=300,"Above avg","Below avg")` {
-		t.Errorf("row 1 status = %q", rows[1][3])
+	for _, want := range []string{
+		`>70<`,
+		`>150<`,
+		`&lt;ok&gt;`,
+		`>high<`,
+		`<code>=Price*2</code>`,
+		`=Price*2`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("formula edge case missing %q:\n%s", want, html)
+		}
 	}
-	if rows[2][0] != "Cupar, Fife" || rows[2][3] != `=IF(B3>=300,"Above, avg","Below avg")` {
-		t.Errorf("row 2 quoted fields = %+v", rows[2])
+	if strings.Contains(html, "<em>Quarters+Price</em>") {
+		t.Errorf("Markdown emphasis mangled multiplication formula:\n%s", html)
 	}
-	vals, cols, fcount := evalSheetRows(rows)
-	if cols != 4 || fcount != 6 {
-		t.Fatalf("cols=%d fcount=%d", cols, fcount)
+}
+
+func TestLegacySheetFenceDropped(t *testing.T) {
+	s, req := setup(t)
+	md := ":::sheet Old\nA,B\n1,2\n:::\n"
+	if _, _, err := s.save("Old Sheet", md, "ann", "", 0); err != nil {
+		t.Fatal(err)
 	}
-	if got := formatSheetVal(vals[1][2]); got != "70" {
-		t.Errorf("East Lothian share = %q, want 70", got)
-	}
-	if got := formatSheetVal(vals[1][3]); got != "Above avg" {
-		t.Errorf("East Lothian status = %q, want Above avg", got)
-	}
-	if got := formatSheetVal(vals[2][3]); got != "Below avg" {
-		t.Errorf("Cupar status = %q, want Below avg", got)
-	}
-	if got := formatSheetVal(vals[3][1]); got != "600" {
-		t.Errorf("Total acres = %q, want 600", got)
+	_, html := req(http.MethodGet, "/w/Old_Sheet", "", "")
+	if strings.Contains(html, `class="sheet-box"`) {
+		t.Errorf(":::sheet should no longer render as a spreadsheet:\n%s", html)
 	}
 }

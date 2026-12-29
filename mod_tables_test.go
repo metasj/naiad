@@ -106,3 +106,33 @@ func TestSafeTableLineBreaks(t *testing.T) {
 		t.Errorf("unsafe HTML leaked into rendered page:\n%s", html)
 	}
 }
+
+func TestTableCellJoins(t *testing.T) {
+	s, req := setup(t)
+	md := "# Spans\n\n" +
+		"| Group | < | Value |\n" +
+		"| --- | --- | --: |\n" +
+		"| Grain | Wheat | 54 |\n" +
+		"| ^ | Barley | 48 |\n" +
+		"| Note | < | \\^ |\n" +
+		"| Block | < | 1 |\n" +
+		"| ^ | < | 2 |\n"
+	if _, _, err := s.save("Spans", md, "ann", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	resp, html := req(http.MethodGet, "/w/Spans", "", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d", resp.StatusCode)
+	}
+	for _, want := range []string{
+		`<th colspan="2">Group</th>`,
+		`<td rowspan="2">Grain</td>`,
+		`<td colspan="2">Note</td>`,
+		`<td rowspan="2" colspan="2">Block</td>`,
+		`>^</td>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("missing expected span HTML %q:\n%s", want, html)
+		}
+	}
+}

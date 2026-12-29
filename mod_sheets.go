@@ -3,41 +3,34 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"html/template"
 	"io"
 	"math"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
+	extast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/renderer"
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
+	"go.abhg.dev/goldmark/wikilink"
 
 	"naiad/sheetcalc"
 )
 
 func init() {
-	prevPlainBoxes := plainBoxes
-	plainBoxes = func(s string) string {
-		if !strings.Contains(s, ":::sheet") {
-			return prevPlainBoxes(s)
-		}
-		return keepSheetBoxes(s, prevPlainBoxes)
-	}
 	register(Module{
 		Name: "sheets",
 		Markdown: func(_ *Server, _ map[string]bool) []goldmark.Option {
 			return []goldmark.Option{
-				goldmark.WithParserOptions(parser.WithBlockParsers(util.Prioritized(sheetParser{}, 640))),
-				goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(sheetRenderer{}, 198))),
+				// Run before tableSpansTransformer (200) so formula evaluation sees the full rectangular grid.
+				goldmark.WithParserOptions(parser.WithASTTransformers(util.Prioritized(sheetTableTransformer{}, 150))),
+				goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(sheetBoxRenderer{}, 198))),
 			}
 		},
 		Routes: func(_ *Server, m *http.ServeMux) {
@@ -46,194 +39,188 @@ func init() {
 	})
 }
 
-// keepSheetBoxes passes non-sheet text through prev while preserving :::sheet blocks intact for Goldmark.
-func keepSheetBoxes(s string, prev func(string) string) string {
-	lines := strings.Split(s, "\n")
-	var out []string
-	var buf []string
-	flush := func() {
-		if len(buf) > 0 {
-			out = append(out, prev(strings.Join(buf, "\n")))
-			buf = buf[:0]
-		}
-	}
-	inSheet := false
-	for _, l := range lines {
-		t := strings.TrimSpace(l)
-		if !inSheet && sheetOpen.MatchString(l) {
-			flush()
-			inSheet = true
-			out = append(out, l)
-			continue
-		}
-		if inSheet {
-			out = append(out, l)
-			if t == ":::" {
-				inSheet = false
-			}
-			continue
-		}
-		buf = append(buf, l)
-	}
-	flush()
-	return strings.Join(out, "\n")
-}
+var sheetBoxKind = ast.NewNodeKind("SheetBox")
 
-var (
-	sheetOpen = regexp.MustCompile(`^ {0,3}:::[ \t]*sheet(?:[ \t]+([^\r\n]+))?[ \t]*\r?\n?$`)
-	sheetEnd  = regexp.MustCompile(`^ {0,3}:::[ \t]*\r?\n?$`)
-	sheetKind = ast.NewNodeKind("Sheet")
-)
-
-type sheetNode struct {
+type sheetBoxNode struct {
 	ast.BaseBlock
-	title string
-	raw   string
+	rows     int
+	cols     int
+	formulas int
 }
 
-func (*sheetNode) Kind() ast.NodeKind { return sheetKind }
-func (*sheetNode) Dump([]byte, int)   {}
+func (*sheetBoxNode) Kind() ast.NodeKind { return sheetBoxKind }
+func (*sheetBoxNode) Dump([]byte, int)   {}
 
-type sheetParser struct{}
+type sheetBoxRenderer struct{}
 
-func (sheetParser) Trigger() []byte { return []byte{':'} }
-
-func advanceLine(r text.Reader, line []byte) {
-	n := len(line)
-	if n > 0 && line[n-1] == '\n' {
-		n--
-	}
-	r.Advance(n)
+func (sheetBoxRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
+	r.Register(sheetBoxKind, renderSheetBox)
 }
 
-func (sheetParser) Open(_ ast.Node, r text.Reader, _ parser.Context) (ast.Node, parser.State) {
-	line, _ := r.PeekLine()
-	m := sheetOpen.FindSubmatch(line)
-	if m == nil {
-		return nil, parser.NoChildren
+func renderSheetBox(w util.BufWriter, _ []byte, node ast.Node, enter bool) (ast.WalkStatus, error) {
+	sn := node.(*sheetBoxNode)
+	if enter {
+		fmt.Fprintf(w, `<div class="sheet-box"><div class="sheet-bar"><span class="sheet-fx dim" aria-live="polite">%d rows × %d cols · %d formulas (click any cell to inspect; double-click for what-if edit)</span><span class="sheet-actions"><button type="button" class="sheet-btn" data-act="fx" title="Toggle formulas">fx</button><button type="button" class="sheet-btn" data-act="reset" hidden>Reset</button><button type="button" class="sheet-btn" data-act="csv" title="Download CSV">CSV</button></span></div>`,
+			sn.rows, sn.cols, sn.formulas)
+		return ast.WalkContinue, nil
 	}
-	advanceLine(r, line)
-	return &sheetNode{title: strings.TrimSpace(string(m[1]))}, parser.NoChildren
+	_, _ = w.WriteString(`</div>`)
+	return ast.WalkContinue, nil
 }
 
-func (sheetParser) Continue(node ast.Node, r text.Reader, _ parser.Context) parser.State {
-	line, _ := r.PeekLine()
-	if sheetEnd.Match(line) {
-		advanceLine(r, line)
-		return parser.Close
-	}
-	sn := node.(*sheetNode)
-	sn.raw += string(line)
-	advanceLine(r, line)
-	return parser.Continue | parser.NoChildren
-}
+type sheetTableTransformer struct{}
 
-func (sheetParser) Close(ast.Node, text.Reader, parser.Context) {}
-func (sheetParser) CanInterruptParagraph() bool                 { return true }
-func (sheetParser) CanAcceptIndentedLine() bool                 { return true }
-
-type sheetRenderer struct{}
-
-func (sheetRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
-	r.Register(sheetKind, renderSheet)
-}
-
-// parseSheetCSV parses RFC 4180 CSV (or TSV when tabs delimit the header) and
-// also tolerates unquoted spreadsheet formulas containing commas and string
-// literals (e.g. =IF(F2>=AVERAGE($F$2:$F$7),"Above","Below")).
-func parseSheetCSV(raw string) [][]string {
-	s := strings.ReplaceAll(strings.TrimSpace(raw), "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	if s == "" {
-		return nil
-	}
-	firstLine, _, _ := strings.Cut(s, "\n")
-	sep := byte(',')
-	if strings.ContainsRune(firstLine, '\t') && !strings.ContainsRune(firstLine, ',') {
-		sep = '\t'
-	}
-	var rows [][]string
-	var row []string
-	i, n := 0, len(s)
-	for i < n {
-		// Skip leading spaces before a field (unless separator is tab).
-		for i < n && s[i] == ' ' {
-			i++
+// Transform evaluates "=" formulas inside standard Markdown tables using column names
+// per FORMAT.md, leaving plain Markdown tables without formulas untouched.
+func (sheetTableTransformer) Transform(doc *ast.Document, reader text.Reader, _ parser.Context) {
+	src := reader.Source()
+	var tables []*extast.Table
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if entering {
+			if tbl, ok := n.(*extast.Table); ok {
+				tables = append(tables, tbl)
+				return ast.WalkSkipChildren, nil
+			}
 		}
-		var cell strings.Builder
-		switch {
-		case i < n && s[i] == '"':
-			// RFC 4180 quoted field.
-			i++
-			for i < n {
-				if s[i] == '"' {
-					if i+1 < n && s[i+1] == '"' {
-						cell.WriteByte('"')
-						i += 2
-						continue
-					}
-					i++
-					break
+		return ast.WalkContinue, nil
+	})
+	for _, tbl := range tables {
+		evalMarkdownTable(tbl, src)
+	}
+}
+
+func sheetRawCell(cell *extast.TableCell, src []byte) string {
+	var b strings.Builder
+	lines := cell.Lines()
+	for i := range lines.Len() {
+		seg := lines.At(i)
+		b.Write(seg.Value(src))
+	}
+	return strings.ReplaceAll(strings.TrimSpace(b.String()), `\|`, `|`)
+}
+
+func sheetPlainCell(cell ast.Node, src []byte) string {
+	var b strings.Builder
+	_ = ast.Walk(cell, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch x := n.(type) {
+		case *ast.Text:
+			b.Write(x.Segment.Value(src))
+		case *ast.String:
+			b.Write(x.Value)
+		case *wikilink.Node:
+			if x.ChildCount() == 0 {
+				b.Write(x.Target)
+				return ast.WalkSkipChildren, nil
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	return strings.TrimSpace(b.String())
+}
+
+func evalMarkdownTable(tbl *extast.Table, src []byte) {
+	var header *extast.TableHeader
+	var body []*extast.TableRow
+	for row := tbl.FirstChild(); row != nil; row = row.NextSibling() {
+		switch r := row.(type) {
+		case *extast.TableHeader:
+			header = r
+		case *extast.TableRow:
+			body = append(body, r)
+		}
+	}
+	if header == nil || len(body) == 0 {
+		return
+	}
+
+	var headers []string
+	for c := header.FirstChild(); c != nil; c = c.NextSibling() {
+		if cell, ok := c.(*extast.TableCell); ok {
+			headers = append(headers, sheetPlainCell(cell, src))
+		}
+	}
+
+	rows := make([][]string, 0, len(body)+1)
+	rows = append(rows, headers)
+	cellGrid := make([][]*extast.TableCell, len(body))
+	hasFormula := false
+
+	for r, row := range body {
+		var rawRow []string
+		for c := row.FirstChild(); c != nil; c = c.NextSibling() {
+			cell, ok := c.(*extast.TableCell)
+			if !ok {
+				continue
+			}
+			raw := sheetRawCell(cell, src)
+			if strings.HasPrefix(raw, "=") {
+				hasFormula = true
+			}
+			rawRow = append(rawRow, raw)
+			cellGrid[r] = append(cellGrid[r], cell)
+		}
+		rows = append(rows, rawRow)
+	}
+	if !hasFormula {
+		return
+	}
+
+	vals, cols, fcount := sheetcalc.EvalTable(rows)
+	for r, cells := range cellGrid {
+		rowIdx := r + 1
+		for c, cell := range cells {
+			raw := rows[rowIdx][c]
+			v := vals[rowIdx][c]
+			a1 := sheetcalc.FormatA1(sheetcalc.CellRef{Col: c, Row: rowIdx})
+			isFormula := strings.HasPrefix(raw, "=")
+
+			var disp string
+			if isFormula {
+				disp = formatSheetVal(v)
+				cell.RemoveChildren(cell)
+				cell.AppendChild(cell, ast.NewString([]byte(disp)))
+			} else {
+				disp = sheetPlainCell(cell, src)
+			}
+
+			var cls []string
+			if prev, ok := cell.AttributeString("class"); ok {
+				if s, ok := prev.(string); ok && s != "" {
+					cls = append(cls, s)
 				}
-				cell.WriteByte(s[i])
-				i++
 			}
-			for i < n && s[i] == ' ' {
-				i++
+			switch {
+			case isFormula && v.IsErr():
+				cls = append(cls, "sheet-err")
+			case isFormula:
+				cls = append(cls, "sheet-formula")
 			}
-		case i < n && s[i] == '=':
-			// Unquoted formula: keep commas inside (...) or "..." within this cell.
-			depth := 0
-			inStr := false
-			for i < n && s[i] != '\n' {
-				ch := s[i]
-				if ch == '"' {
-					inStr = !inStr
-					cell.WriteByte(ch)
-					i++
-					continue
-				}
-				if !inStr {
-					if ch == '(' {
-						depth++
-					} else if ch == ')' && depth > 0 {
-						depth--
-					} else if ch == sep && depth == 0 {
-						break
-					}
-				}
-				cell.WriteByte(ch)
-				i++
+			if v.Kind == sheetcalc.ValNum {
+				cls = append(cls, "tbl-num")
 			}
-		default:
-			for i < n && s[i] != sep && s[i] != '\n' {
-				cell.WriteByte(s[i])
-				i++
+			if len(cls) > 0 {
+				cell.SetAttributeString("class", strings.Join(cls, " "))
 			}
-		}
-		field := strings.TrimSpace(cell.String())
-		if i < n && s[i] == sep {
-			row = append(row, field)
-			i++
-			if i == n {
-				row = append(row, "")
+			cell.SetAttributeString("data-a1", a1)
+			cell.SetAttributeString("data-r", strconv.Itoa(rowIdx))
+			cell.SetAttributeString("data-c", strconv.Itoa(c))
+			cell.SetAttributeString("data-raw", raw)
+			cell.SetAttributeString("data-val", disp)
+			if isFormula {
+				cell.SetAttributeString("title", raw)
 			}
-			continue
-		}
-		row = append(row, field)
-		// Drop completely blank lines.
-		if len(row) > 1 || row[0] != "" {
-			rows = append(rows, row)
-		}
-		row = nil
-		if i < n && s[i] == '\n' {
-			i++
 		}
 	}
-	if len(row) > 0 && (len(row) > 1 || row[0] != "") {
-		rows = append(rows, row)
+
+	tbl.SetAttributeString("class", "sheet-table")
+	if parent := tbl.Parent(); parent != nil {
+		box := &sheetBoxNode{rows: len(body), cols: cols, formulas: fcount}
+		parent.ReplaceChild(parent, tbl, box)
+		box.AppendChild(box, tbl)
 	}
-	return rows
 }
 
 func formatSheetVal(v sheetcalc.Val) string {
@@ -296,108 +283,8 @@ func formatNumber(n float64) string {
 	return out
 }
 
-func evalSheetRows(rows [][]string) (vals [][]sheetcalc.Val, cols int, formulaCount int) {
-	for _, r := range rows {
-		if len(r) > cols {
-			cols = len(r)
-		}
-	}
-	sc := sheetcalc.NewSheet()
-	for r, row := range rows {
-		for c, cell := range row {
-			if strings.HasPrefix(cell, "=") {
-				formulaCount++
-			}
-			sc.Set(c, r, cell)
-		}
-	}
-	sc.Recalc()
-	vals = make([][]sheetcalc.Val, len(rows))
-	for r := range rows {
-		vals[r] = make([]sheetcalc.Val, cols)
-		for c := range cols {
-			vals[r][c] = sc.Eval(c, r)
-		}
-	}
-	return vals, cols, formulaCount
-}
-
-func renderSheet(w util.BufWriter, _ []byte, node ast.Node, enter bool) (ast.WalkStatus, error) {
-	if !enter {
-		return ast.WalkContinue, nil
-	}
-	sn := node.(*sheetNode)
-	rows := parseSheetCSV(sn.raw)
-	if len(rows) == 0 {
-		return ast.WalkSkipChildren, nil
-	}
-	vals, cols, formulaCount := evalSheetRows(rows)
-
-	var b bytes.Buffer
-	b.WriteString(`<div class="sheet-box">`)
-	b.WriteString(`<div class="sheet-bar">`)
-	if sn.title != "" {
-		fmt.Fprintf(&b, `<strong class="sheet-title">%s</strong>`, template.HTMLEscapeString(sn.title))
-	}
-	fmt.Fprintf(&b, `<span class="sheet-fx dim" aria-live="polite">%d rows × %d cols · %d formulas (click any cell to inspect; double-click for what-if edit)</span>`,
-		max(0, len(rows)-1), cols, formulaCount)
-	b.WriteString(`<span class="sheet-actions">`)
-	b.WriteString(`<button type="button" class="sheet-btn" data-act="fx" title="Toggle formulas">fx</button>`)
-	b.WriteString(`<button type="button" class="sheet-btn" data-act="reset" hidden>Reset</button>`)
-	b.WriteString(`<button type="button" class="sheet-btn" data-act="csv" title="Download CSV">CSV</button>`)
-	b.WriteString(`</span></div>`)
-
-	b.WriteString(`<table class="sheet-table"><thead><tr>`)
-	for c := range cols {
-		h := ""
-		if c < len(rows[0]) {
-			h = rows[0][c]
-		}
-		fmt.Fprintf(&b, `<th>%s</th>`, template.HTMLEscapeString(h))
-	}
-	b.WriteString(`</tr></thead><tbody>`)
-	for r := 1; r < len(rows); r++ {
-		b.WriteString(`<tr>`)
-		for c := range cols {
-			raw := ""
-			if c < len(rows[r]) {
-				raw = rows[r][c]
-			}
-			v := vals[r][c]
-			disp := formatSheetVal(v)
-			a1 := sheetcalc.FormatA1(sheetcalc.CellRef{Col: c, Row: r})
-			cls := ""
-			switch {
-			case v.IsErr():
-				cls = "sheet-err"
-			case strings.HasPrefix(raw, "="):
-				cls = "sheet-formula"
-			}
-			if v.Kind == sheetcalc.ValNum {
-				if cls != "" {
-					cls += " "
-				}
-				cls += "tbl-num"
-			}
-			b.WriteString(`<td`)
-			if cls != "" {
-				fmt.Fprintf(&b, ` class="%s"`, cls)
-			}
-			fmt.Fprintf(&b, ` data-a1="%s" data-r="%d" data-c="%d" data-raw="%s" data-val="%s"`,
-				a1, r, c, template.HTMLEscapeString(raw), template.HTMLEscapeString(disp))
-			if strings.HasPrefix(raw, "=") {
-				fmt.Fprintf(&b, ` title="%s"`, template.HTMLEscapeString(raw))
-			}
-			fmt.Fprintf(&b, `>%s</td>`, template.HTMLEscapeString(disp))
-		}
-		b.WriteString(`</tr>`)
-	}
-	b.WriteString(`</tbody></table></div>`)
-	_, _ = w.Write(b.Bytes())
-	return ast.WalkSkipChildren, nil
-}
-
-// POST /sheets/eval evaluates a JSON grid {rows: [[...]]} with sheetcalc for live what-if editing.
+// POST /sheets/eval evaluates a JSON table {rows: [[headers...], [row1...], ...]}
+// with column-named formulas via sheetcalc.EvalTable for live what-if editing.
 func handleSheetEval(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -414,7 +301,7 @@ func handleSheetEval(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many rows (max 2000)", http.StatusRequestEntityTooLarge)
 		return
 	}
-	vals, cols, _ := evalSheetRows(req.Rows)
+	vals, cols, _ := sheetcalc.EvalTable(req.Rows)
 	if cols > 50 {
 		http.Error(w, "too many columns (max 50)", http.StatusRequestEntityTooLarge)
 		return

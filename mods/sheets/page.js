@@ -1,4 +1,4 @@
-// Level 2B interactive spreadsheet view for :::sheet blocks.
+// Interactive spreadsheet view for Markdown tables containing "=" formulas.
 // Supports formula inspection, fx formula toggle, safe CSV export, and live
 // what-if cell editing backed by server-side sheetcalc (POST /sheets/eval).
 (() => {
@@ -28,7 +28,7 @@
 
     // Snapshot original grid indexed by original (r, c) so sorting never breaks coordinates.
     const headers = Array.from(table.tHead.rows[0].cells).map((th) => th.textContent.replace(/[↕▲▼]/g, "").trim());
-    const cellMap = new Map(); // "r:c" -> { td, origRaw, origVal, raw, val }
+    const cellMap = new Map(); // "r:c" -> { td, origRaw, origVal, origHTML, raw, val, edited }
     let maxR = 0;
     for (const td of table.tBodies[0].querySelectorAll("td[data-r]")) {
       const r = Number(td.dataset.r), c = Number(td.dataset.c);
@@ -37,8 +37,10 @@
         td, r, c,
         origRaw: td.dataset.raw || "",
         origVal: td.dataset.val || "",
+        origHTML: td.innerHTML,
         raw: td.dataset.raw || "",
         val: td.dataset.val || "",
+        edited: false,
       });
     }
 
@@ -52,18 +54,21 @@
       td.classList.add("sheet-sel");
       const entry = cellMap.get(`${td.dataset.r}:${td.dataset.c}`);
       if (!entry) return;
-      const a1 = td.dataset.a1 || "";
+      const colName = headers[entry.c] || td.dataset.a1 || "";
+      const label = colName ? `${colName} (row ${entry.r})` : (td.dataset.a1 || "");
       if (entry.raw.startsWith("=")) {
-        fxStatus.textContent = `${a1}: ${entry.raw}  →  ${entry.val}`;
+        fxStatus.textContent = `${label}: ${entry.raw}  →  ${entry.val}`;
       } else {
-        fxStatus.textContent = `${a1}: ${entry.raw || "(empty)"}`;
+        fxStatus.textContent = `${label}: ${entry.raw || "(empty)"}`;
       }
     }
 
     function renderCells() {
       for (const e of cellMap.values()) {
         if (e.td.querySelector("input.sheet-edit")) continue;
-        e.td.textContent = showFx && e.raw.startsWith("=") ? e.raw : e.val;
+        if (e.raw.startsWith("=") || e.edited) {
+          e.td.textContent = showFx && e.raw.startsWith("=") ? e.raw : e.val;
+        }
       }
       if (fxBtn) fxBtn.classList.toggle("active", showFx);
       if (resetBtn) resetBtn.hidden = !dirty;
@@ -86,6 +91,7 @@
       if (!res.ok) return;
       const data = await res.json();
       for (const e of cellMap.values()) {
+        if (!e.raw.startsWith("=") && !e.edited) continue;
         const nextVal = data.values?.[e.r]?.[e.c] ?? "";
         const isErr = !!data.errors?.[e.r]?.[e.c];
         const isNum = !!data.nums?.[e.r]?.[e.c];
@@ -127,10 +133,15 @@
         td.replaceChildren();
         if (save && val !== entry.raw) {
           entry.raw = val;
+          entry.edited = true;
           dirty = true;
           await recalc();
         } else {
-          renderCells();
+          if (!entry.raw.startsWith("=") && !entry.edited) {
+            entry.td.innerHTML = entry.origHTML;
+          } else {
+            renderCells();
+          }
         }
       };
       inp.addEventListener("keydown", (e) => {
@@ -141,11 +152,11 @@
     }
 
     table.tBodies[0].addEventListener("click", (e) => {
-      const td = e.target.closest("td[data-a1]");
+      const td = e.target.closest("td[data-r]");
       if (td) selectCell(td);
     });
     table.tBodies[0].addEventListener("dblclick", (e) => {
-      const td = e.target.closest("td[data-a1]");
+      const td = e.target.closest("td[data-r]");
       if (td) beginEdit(td);
     });
 
@@ -158,8 +169,10 @@
       for (const e of cellMap.values()) {
         e.raw = e.origRaw;
         e.val = e.origVal;
+        e.edited = false;
         e.td.dataset.raw = e.origRaw;
         e.td.dataset.val = e.origVal;
+        e.td.innerHTML = e.origHTML;
         e.td.classList.remove("sheet-err", "sheet-pulse");
         e.td.classList.toggle("sheet-formula", e.origRaw.startsWith("="));
       }
@@ -178,9 +191,9 @@
       const blob = new Blob([lines.join("\n") + "\n"], { type: "text/csv;charset=utf-8" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      const name = (bar.querySelector(".sheet-title")?.textContent || document.title || "sheet")
+      const name = (document.title || "table")
         .replace(/[^a-z0-9_-]+/gi, "_").replace(/^_|_$/g, "").toLowerCase();
-      a.download = (name || "sheet") + ".csv";
+      a.download = (name || "table") + ".csv";
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     });
