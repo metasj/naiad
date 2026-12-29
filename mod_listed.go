@@ -27,7 +27,7 @@ import (
 //
 // A work can stand in another archive, article by article. Then the wiki needs only its contents: a title, a
 // place in the work and the end of an address, some 100 bytes each. The rest of the address stands once, at the
-// top of the source's page d/source/KEY:
+// top of the source's page d:source/KEY:
 //
 //	article: https://en.wikisource.org/wiki/1911_Encyclopædia_Britannica/{}
 //	text: https://en.wikisource.org/w/api.php?action=parse&prop=text&format=json&formatversion=2&redirects=1&page=1911_Encyclopædia_Britannica/{}
@@ -47,7 +47,7 @@ func init() {
 	listedIn, isListed, startListed = listedUnder, onList, startOnList
 	register(Module{Name: "listed", Schema: listedSchema, Exist: listedExist, Suggest: suggestListed, Missing: openListed, Data: listedData,
 		Routes: func(s *Server, m *http.ServeMux) { m.HandleFunc("POST /s/listed/take", s.takeUp) },
-		Usage: `  listed load PAGE KEY FILE   list what is under PAGE in the source d/source/KEY, from lines
+		Usage: `  listed load PAGE KEY FILE   list what is under PAGE in the source d:source/KEY, from lines
                               "title TAB place TAB end of the address"; replaces the list before
   listed drop PAGE            take that list out; pages stay
   listed                      count the titles by list

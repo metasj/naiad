@@ -25,7 +25,7 @@ func TestOlderNames(t *testing.T) {
 		{"Britannica/Britannica", "# Britannica\n\nA plant.\n"},
 		{"Britannica/" + work, "---\ntags: [works]\n---\n# " + work + "\n\nEighteen volumes.\n\n## Volumes\n\nMany.\n"},
 		{"source:Britannica 3rd Ed", "---\nof: " + work + "\nin: Britannica\nshort: 3rd Ed.\nsays:\n  - Transcribed by Jim\n---\n# Britannica, 3rd Ed.\n\nHow the texts came here.\n"},
-		{"t/grain", "---\ntags: crops\n---\n# Grain\n"},
+		{"/t/grain", "---\ntags: crops\n---\n# Grain\n"},
 		{"Page", "[[subwiki:Britannica]], [[tag:grain]], [[source:Britannica 3rd Ed]]\n"},
 	} {
 		if err := b.add(x[0], x[1]); err != nil {
@@ -33,7 +33,7 @@ func TestOlderNames(t *testing.T) {
 		}
 	}
 	b.done()
-	for _, x := range [][2]string{{"Britannica", "subwiki:Britannica"}, {"t/grain", "tag:grain"}} {
+	for _, x := range [][2]string{{"Britannica", "subwiki:Britannica"}, {"/t/grain", "tag:grain"}} {
 		if _, err := st.w.Exec(`update names set name=lower(?2) where name=lower(?1)`, x[0], x[1]); err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +62,7 @@ func TestOlderNames(t *testing.T) {
 	st, _ = open(f, 8)
 	s, do := serve(t, st)
 	_ = s
-	for path, want := range map[string]string{"/w/subwiki:Britannica": "/w/Britannica", "/w/tag:grain": "/t/grain", "/w/t/grain": "/t/grain", "/s/list/tag/grain": "/t/grain",
+	for path, want := range map[string]string{"/w/subwiki:Britannica": "/w/Britannica", "/w/tag:grain": "/t/grain", "/w/t:grain": "/t/grain", "/w/t/grain": "", "/s/list/tag/grain": "/t/grain",
 		"/w/source:Britannica_3rd_Ed": "/w/Britannica/Encyclop%C3%A6dia_Britannica%2C_third_edition?redirect"} {
 		if w, _ := do("GET", path, "", ""); w.Header.Get("Location") != want {
 			t.Errorf("%s leads to %s (%d)", path, w.Header.Get("Location"), w.StatusCode)
@@ -142,11 +142,11 @@ func TestTagChoice(t *testing.T) {
 	s, do := setup(t)
 	imported(t, s, "Britannica", "---\nkind: open\n---\nTexts.\n")
 	imported(t, s, "Encyclopedie", "---\nkind: open\nlanguage: fr\ntitle: Encyclopédie\n---\nTextes.\n")
-	for title, tags := range map[string]string{"Britannica/Wheat": "grain, plants", "Britannica/Mill": "grain", "Encyclopedie/Blé": "grain, plants", "Rye": "grain, plants", "d/words/Q1": "grain"} {
+	for title, tags := range map[string]string{"Britannica/Wheat": "grain, plants", "Britannica/Mill": "grain", "Encyclopedie/Blé": "grain, plants", "Rye": "grain, plants", "/d/words/Q1": "grain"} {
 		imported(t, s, title, "---\ntags: ["+tags+"]\n---\n# X\n")
 	}
 	for q, want := range map[string]string{"": "Mill Wheat Blé Rye Q1", "?in=Britannica": "Mill Wheat", "?in=Britannica&in=Encyclopedie": "Mill Wheat Blé", "?lang=fr": "Blé", "?with=plants": "Wheat Blé Rye",
-		"?with=plants&in=Britannica": "Wheat", "?in=-": "Rye", "?in=d/words": "Q1", "?in=Nowhere": ""} {
+		"?with=plants&in=Britannica": "Wheat", "?in=-": "Rye", "?in=d:words": "Q1", "?in=Nowhere": ""} {
 		_, b := do("GET", "/t/grain"+q, "", "")
 		_, l, _ := strings.Cut(b, `<ul class="cols">`)
 		l, _, _ = strings.Cut(l, "</ul>")
@@ -168,10 +168,10 @@ func TestCollections(t *testing.T) {
 	s, do := setup(t)
 	bob := account(t, s, "bob", false)
 	do("PUT", "/d/wikidata/Q42", bob, "# Douglas Adams\n\nA writer.\n")
-	do("PUT", "/w/d/wikidata/Q1", bob, "# Universe\n")
+	do("PUT", "/w/d:wikidata/Q1", bob, "# Universe\n")
 	do("PUT", "/d/wikidata-old/Q1", bob, "x\n")
 	do("PUT", "/d/prices", bob, "| a |\n| - |\n| 1 |\n")
-	do("PUT", "/w/Hitchhiker", bob, "By [[d/wikidata/Q42|Adams]], in [[d/wikidata]], not [[d/none]].\n")
+	do("PUT", "/w/Hitchhiker", bob, "By [[d:wikidata/Q42|Adams]], in [[d:wikidata]], not [[d:none]].\n")
 	for path, want := range map[string][]string{
 		"/d/wikidata/Q42": {"A writer", `<a href="/d/wikidata">`},
 		"/d/wikidata":     {"2 items", `<a href="/d/wikidata/Q42">Q42</a> <span class="dim">Douglas Adams`, "Universe"},
@@ -185,7 +185,7 @@ func TestCollections(t *testing.T) {
 			}
 		}
 	}
-	if w, _ := do("GET", "/w/d/wikidata/Q42", "", ""); w.Header.Get("Location") != "/d/wikidata/Q42" {
+	if w, _ := do("GET", "/w/d:wikidata/Q42", "", ""); w.Header.Get("Location") != "/d/wikidata/Q42" {
 		t.Error("the long address does not lead to the short one")
 	}
 }
@@ -350,14 +350,6 @@ func TestLetters(t *testing.T) {
 	if w, _ := do("GET", "/r/chemistry", "", ""); w.StatusCode != 404 {
 		t.Error("forums", w.StatusCode)
 	}
-	for _, title := range []string{"s/recent", "r/chemistry", "f/a.jpg", "w/Crops"} {
-		if _, _, err := s.save(title, "x", "bob", "", 0); err != ErrTitle {
-			t.Error(title, err)
-		}
-	}
-	if _, _, err := s.save("R/V Polarstern", "x", "bob", "", 0); err != nil {
-		t.Error(err)
-	}
 	for who, want := range map[string][2]string{"": {"/s/recent", "/s/drafts"}, bob: {"/s/home", "/s/deleted"}, ad: {"/s/deleted", "none"}} {
 		if _, b := do("GET", "/s/", who, ""); !strings.Contains(b, `"`+want[0]+`"`) || strings.Contains(b, `"`+want[1]+`"`) {
 			t.Error("special pages", want)
@@ -400,5 +392,55 @@ func TestOnlyLetters(t *testing.T) {
 	}
 	if n < 20 {
 		t.Error(n)
+	}
+}
+
+// No first letter with a slash is reserved: a tag is t:grain, and a page has /w/ before it.
+func TestFreeNames(t *testing.T) {
+	s, do := setup(t)
+	bob := account(t, s, "bob", false)
+	do("PUT", "/t/grain", bob, "The tag.\n")
+	names := []string{"s/recent", "r/chemistry", "f/a", "w/Crops", "v/x", "t/grain", "d/prices", "T/Grain 2", "S/x", "s", "t", "/dev/null", "D:Ream", "T: a letter"}
+	text := ""
+	for _, n := range names {
+		if _, _, err := s.save(n, "Page "+n+".\n", "bob", "", 0); err != nil {
+			t.Error(n, err)
+		}
+		if w, b := do("GET", pageURL(n), "", ""); w.StatusCode != 200 || !strings.Contains(b, "Page "+n+".") {
+			t.Error(n, "at", pageURL(n), w.StatusCode, w.Header.Get("Location"))
+		}
+		if got := titleOfFile(fileOf(n)); got != n || strings.HasPrefix(n, "t/") && fileOf(n) == fileOf("t:"+n[2:]) {
+			t.Error("file", n, fileOf(n), got)
+		}
+		text += "[[" + n + "]]\n"
+	}
+	s.save("All", text+"[[t:grain|the tag]] [[/w/s/recent|by address]]\n", "bob", "", 0)
+	_, b := do("GET", "/w/All", "", "")
+	for _, n := range names {
+		if !strings.Contains(b, `<a href="`+pageURL(n)+`">`+n+`</a>`) {
+			t.Error("no link to", n)
+		}
+	}
+	if !strings.Contains(b, `<a href="/t/grain">the tag</a>`) || !strings.Contains(b, `<a href="/w/s/recent">by address</a>`) {
+		t.Error(b)
+	}
+	if _, b := do("GET", "/t/grain", "", ""); !strings.Contains(b, "The tag.") {
+		t.Error("the tag gave way to a page")
+	}
+	if fileOf("t:grain") != "t/grain" || titleOfFile("t/grain") != "t:grain" {
+		t.Error("the file of a tag")
+	}
+	if to := topicURL("s/recent"); to != "/w/s/recent" {
+		t.Error(to)
+	}
+	do("PUT", "/d/ream", bob, "An item.\n")
+	if _, b := do("GET", "/w/D:Ream", "", ""); !strings.Contains(b, "Page D:Ream.") || fold(fold("D:Ream")) != fold("D:Ream") || fold("D:Ream") == fold("d:ream") {
+		t.Error("a page and an item are mixed up", b)
+	}
+	if !hasModule("subwikis") {
+		return
+	}
+	if all, _ := s.subwikis(); len(all) != 0 {
+		t.Error("a single letter became a subwiki", all)
 	}
 }

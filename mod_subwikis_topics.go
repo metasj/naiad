@@ -230,7 +230,7 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 			if _, plain := languageFolder(bare); plain != "" {
 				bare = plain
 			}
-			return nil, "/" + strings.ReplaceAll(inPath(bare), "%20", "_"), nil
+			return nil, topicURL(bare), nil
 		}
 		if o.Subwiki != "" {
 			return nil, pageURL(o.Subwiki), nil
@@ -279,8 +279,8 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 	for _, x := range o.L {
 		x.page = nil // the texts need not stay in memory
 	}
-	have, err := s.exist([]string{"t/" + fold(title)})
-	o.Tag = have["t/"+fold(title)]
+	have, err := s.exist([]string{"t:" + fold(title)})
+	o.Tag = have["t:"+fold(title)]
 	size := 1000 + len(o.Body)
 	for _, x := range o.L {
 		size += 500 + len(x.Text)

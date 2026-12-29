@@ -35,11 +35,11 @@ import (
 // lists the pages under Britannica, and [!map] of the module map draws them. Without "of" it is about the page it
 // stands on, and on X/Contents about X. On a page that has other pages under it and none of these blocks, the
 // standard one follows the text. X/Contents has the standard text until someone writes it. The standard
-// texts are wiki pages too, in d/template.
+// texts are wiki pages too, in d:template.
 
-const templates = "d/template/"
+const templates = "d:template/"
 
-// standardTexts are used where the wiki has no such page in d/template.
+// standardTexts are used where the wiki has no such page in d:template.
 var standardTexts = map[string]string{
 	"Contents":             "# Contents\n\n> [!contents]\n",
 	"Overview":             "## Pages\n\n> [!contents]\n> show: 60\n",

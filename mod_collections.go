@@ -10,7 +10,7 @@ import (
 
 // ---- Collections
 //
-// The page d/wikidata/Q42 is the item Q42 of the collection wikidata, at the address /d/wikidata/Q42.
+// The page d:wikidata/Q42 is the item Q42 of the collection wikidata, at the address /d/wikidata/Q42.
 // The page of a collection lists its items, and may be there without a text of its own.
 
 func init() {
@@ -33,7 +33,7 @@ func init() {
 }
 
 func isCollection(title string) bool {
-	rest, ok := strings.CutPrefix(title, "d/")
+	rest, ok := strings.CutPrefix(title, "d:")
 	return ok && rest != "" && !strings.Contains(rest, "/")
 }
 
@@ -50,11 +50,11 @@ type items struct {
 
 func itemData(s *Server, r *http.Request, _ *User, page string, d map[string]any) error {
 	p, _ := d["P"].(*Page)
-	if p == nil || page != "view" || !strings.HasPrefix(p.Title, "d/") {
+	if p == nil || page != "view" || !strings.HasPrefix(p.Title, "d:") {
 		return nil
 	}
 	if !isCollection(p.Title) {
-		d["InCollection"] = "d/" + strings.Split(p.Title, "/")[1]
+		d["InCollection"] = "d:" + strings.TrimPrefix(strings.Split(p.Title, "/")[0], "d:")
 		return nil
 	}
 	const n = 200
@@ -100,10 +100,10 @@ func itemData(s *Server, r *http.Request, _ *User, page string, d map[string]any
 func (s *Server) collections(w http.ResponseWriter, r *http.Request) {
 	var l []item
 	seen := map[string]bool{}
-	for at := "d/"; len(l) < 500; {
+	for at := "d:"; len(l) < 500; {
 		var title string
 		var name string
-		err := s.r.QueryRow(`select p.title, n.name from names n join pages p on p.name=n.id where n.name>? and n.name<'d0' and p.deleted=0 order by n.name limit 1`, at).Scan(&title, &name)
+		err := s.r.QueryRow(`select p.title, n.name from names n join pages p on p.name=n.id where n.name>? and n.name<'d;' and p.deleted=0 order by n.name limit 1`, at).Scan(&title, &name)
 		if err != nil {
 			if strings.Contains(err.Error(), "no rows") {
 				break
@@ -111,8 +111,8 @@ func (s *Server) collections(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
-		x := item{Name: strings.Split(title, "/")[1]}
-		x.Title = "d/" + x.Name
+		x := item{Name: strings.TrimPrefix(strings.Split(title, "/")[0], "d:")}
+		x.Title = "d:" + x.Name
 		f := fold(x.Title)
 		if err = s.r.QueryRow(`select count(*) from names n join pages p on p.name=n.id where n.name>? and n.name<? and p.deleted=0`, f+"/", f+"0").Scan(&x.N); err != nil {
 			fail(w, err)

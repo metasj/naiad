@@ -61,7 +61,7 @@ func copyAll(w io.Writer, r io.Reader) error { _, err := io.Copy(w, r); return e
 func pageURL(title string) string {
 	at := "/w/"
 	if hasShort(title) {
-		at, title = "/"+title[:2], title[2:]
+		at, title = "/"+title[:1]+"/", title[2:]
 	}
 	return at + strings.ReplaceAll(inPath(title), "%20", "_")
 }
@@ -177,7 +177,7 @@ func basicImage(_ *Server, w util.BufWriter, target, label string, _ bool) {
 }
 
 // fixedPrefixes lists page prefixes whose titles are referenced by other pages and cannot be renamed.
-var fixedPrefixes = []string{"t/", "source:", "captions:", "data:"}
+var fixedPrefixes = []string{"t:", "source:"}
 
 func hasFixedPrefix(t string) bool {
 	f := fold(t)
@@ -438,7 +438,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 // ---- Pages
 
 var funcs = template.FuncMap{"num": number, "bare": func(inside any, title string) string { p, _ := inside.(string); return strings.TrimPrefix(title, p) },
-	"url": pageURL, "inpath": inPath, "has": hasModule, "group": pagesIn, "older": olderThan, "esc": url.QueryEscape,
+	"url": pageURL, "inpath": inPath, "topicurl": topicURL, "has": hasModule, "group": pagesIn, "older": olderThan, "esc": url.QueryEscape,
 	"date": func(t int64) string { return time.Unix(t, 0).UTC().Format("2006-01-02 15:04") },
 }
 
@@ -538,7 +538,7 @@ func brief(text string) (first, source string) {
 
 func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 	title, q := r.PathValue("title"), r.URL.Query()
-	if hasShort(cleanTitle(title)) && strings.HasPrefix(r.URL.Path, "/w/") && !q.Has("raw") { // such as /w/tag:grain
+	if hasShort(cleanTitle(title)) && strings.HasPrefix(r.URL.Path, "/w/") && !q.Has("raw") { // such as /w/tag:grain or /w/t:grain
 		to := pageURL(cleanTitle(title))
 		if r.URL.RawQuery != "" {
 			to += "?" + r.URL.RawQuery

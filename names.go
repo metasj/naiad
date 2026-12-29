@@ -23,23 +23,33 @@ import (
 //	/s/recent          a special page, or what the pages of the wiki ask it for; /s/ lists those for people
 //	/v/KEY             a version of a page, whatever its title is now
 //
-// Everything else, such as /Crops, is a topic. In a link, a tag and an item are written as in their address,
-// [[t/grain]], and all else is a page.
+// Everything else, such as /Crops, is a topic.
+//
+// In a link, a tag is [[t:grain]] and an item [[d:wikidata/Q42]], and these are also their titles. Every other
+// title is a page, whatever it begins with: [[t/grain]] is a page at /w/t/grain. The letter is a small one:
+// D:Ream is a page.
 
 const shortKinds = "td"
 
 // oldPrefix gives what the beginning of a title became. Links, files and programs may still have the
 // old one, so cleanTitle reads both. A module adds its own.
-var oldPrefix = map[string]string{"tag": "t/"}
+var oldPrefix = map[string]string{"tag": "t:"}
 
 // oldCharters marks the pages of an older wiki that made subwikis by their titles.
 var oldCharters = func(tx *sql.Tx) error { return nil }
 
 func newPrefix(t string) string {
-	if len(t) > 2 && t[1] == '/' && strings.Contains(strings.ToUpper(shortKinds), t[:1]) {
-		return strings.ToLower(t[:1]) + t[1:]
+	if len(t) > 3 && t[0] == '/' && t[2] == '/' { // an address
+		if strings.Contains(shortKinds, t[1:2]) {
+			return t[1:2] + ":" + t[3:]
+		} else if t[1] == 'w' {
+			return t[3:]
+		}
 	}
 	if i := strings.IndexByte(t, ':'); i > 0 && i < 10 && len(t) > i+1 {
+		if hasShort(t) {
+			return t[:2] + strings.TrimSpace(t[2:])
+		}
 		if p, ok := oldPrefix[strings.ToLower(t[:i])]; ok {
 			return p + strings.TrimSpace(t[i+1:])
 		}
@@ -48,18 +58,46 @@ func newPrefix(t string) string {
 }
 
 func hasShort(t string) bool {
-	return len(t) > 2 && t[1] == '/' && strings.Contains(shortKinds, t[:1])
+	return len(t) > 2 && t[1] == ':' && strings.Contains(shortKinds, t[:1])
 }
 
-// otherLetter says that a title begins like the address of something that isn't a page.
-func otherLetter(t string) bool { return len(t) > 1 && t[1] == '/' && strings.Contains("frsvw", t[:1]) }
+// topicURL gives the address of a topic. Where that would be the address of something else, such as /s/recent,
+// the page itself has to do.
+func topicURL(t string) string {
+	if len(t) > 1 && t[1] == '/' && strings.Contains("dfrstvw", t[:1]) {
+		return pageURL(t)
+	}
+	return "/" + strings.ReplaceAll(inPath(t), "%20", "_")
+}
+
+// fileOf gives the name of a page's file in an export, without .md. Tags and items stand in the folders t and d,
+// because many systems don't allow a colon in a name. A page that would get in their way goes into the folder w.
+func fileOf(title string) string {
+	if hasShort(title) {
+		return title[:1] + "/" + title[2:]
+	}
+	if len(title) > 2 && title[1] == '/' && strings.Contains(shortKinds+"w", strings.ToLower(title[:1])) {
+		return "w/" + title
+	}
+	return title
+}
+
+func titleOfFile(file string) string {
+	if t, ok := strings.CutPrefix(file, "w/"); ok {
+		return t
+	}
+	if t := newPrefix("/" + file); hasShort(t) {
+		return t
+	}
+	return file
+}
 
 // titleIn gives the title that an address of this wiki names.
 func titleIn(path string) (string, bool) {
 	if t, ok := strings.CutPrefix(path, "/w/"); ok {
 		return t, true
 	}
-	if t := strings.TrimPrefix(path, "/"); hasShort(t) {
+	if t := newPrefix(path); hasShort(t) {
 		return t, true
 	}
 	return "", false
@@ -68,16 +106,16 @@ func titleIn(path string) (string, bool) {
 // shortRoutes answers /t/NAME and /d/COLLECTION/ITEM as /w/ answers other titles.
 func shortRoutes(m *http.ServeMux, view, write http.HandlerFunc) {
 	for _, k := range shortKinds {
-		p := string(k) + "/"
+		p, kind := "/"+string(k)+"/", string(k)+":"
 		as := func(h http.HandlerFunc) http.HandlerFunc {
 			return func(w http.ResponseWriter, r *http.Request) {
-				r.SetPathValue("title", p+r.PathValue("title"))
+				r.SetPathValue("title", kind+r.PathValue("title"))
 				h(w, r)
 			}
 		}
-		m.HandleFunc("GET /"+p+"{title...}", as(view))
-		m.HandleFunc("POST /"+p+"{title...}", as(write))
-		m.HandleFunc("PUT /"+p+"{title...}", as(write))
+		m.HandleFunc("GET "+p+"{title...}", as(view))
+		m.HandleFunc("POST "+p+"{title...}", as(write))
+		m.HandleFunc("PUT "+p+"{title...}", as(write))
 	}
 }
 

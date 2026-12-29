@@ -453,9 +453,9 @@ var folderRe = regexp.MustCompile(`^[a-z]{2}/.`)
 func subwikiPlaces(s *Store) (func(string) (string, string), func(string) string, error) {
 	all, err := s.subwikis()
 	return func(title string) (group, lang string) {
-			if rest, ok := strings.CutPrefix(title, "d/"); ok {
+			if rest, ok := strings.CutPrefix(title, "d:"); ok {
 				if c, _, ok := strings.Cut(rest, "/"); ok {
-					return "d/" + c, ""
+					return "d:" + c, ""
 				}
 				return noGroup, ""
 			}
@@ -475,7 +475,7 @@ func subwikiPlaces(s *Store) (func(string) (string, string), func(string) string
 					return w.Shown()
 				}
 			}
-			return strings.TrimPrefix(group, "d/")
+			return strings.TrimPrefix(group, "d:")
 		}, err
 }
 
@@ -608,9 +608,9 @@ func indexTopic(tx *sql.Tx, page int64, title, text string) error {
 	return nil
 }
 
-// canHold tells whether pages can stand under this one. One letter and two are for tags, collections and languages.
+// canHold tells whether pages can stand under this one. A single letter would look like the beginning of an address. The folders of languages, such as fr/, are no subwikis.
 func canHold(title string) bool {
-	return len(title) > 1 && !strings.Contains(title, "/") && fold(title) != "index" && languageNamed(fold(title)) == ""
+	return len(title) > 1 && !hasShort(title) && !strings.Contains(title, "/") && fold(title) != "index" && languageNamed(fold(title)) == ""
 }
 
 // newParent is told of a page that has others under it since now. The module languages needs that.
@@ -878,7 +878,7 @@ func showTopic(s *Server, w http.ResponseWriter, r *http.Request, title string) 
 	if q.Has("raw") {
 		return false
 	}
-	http.Redirect(w, r, "/"+strings.ReplaceAll(inPath(title), "%20", "_"), http.StatusFound)
+	http.Redirect(w, r, topicURL(title), http.StatusFound)
 	return true
 }
 

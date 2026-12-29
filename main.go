@@ -69,7 +69,7 @@ func main() {
 				return err
 			}
 			rel, _ := filepath.Rel(root, strings.TrimSuffix(p, ".md"))
-			err = b.add(filepath.ToSlash(rel), string(text))
+			err = b.add(titleOfFile(filepath.ToSlash(rel)), string(text))
 			if err == ErrTitle || errors.As(err, new(Refused)) {
 				out++
 				why, _, _ := strings.Cut(strings.TrimPrefix(err.Error(), "Not saved: "), ". ")
@@ -93,6 +93,7 @@ func main() {
 			check(rows.Scan(&t, &b))
 			text, err := unpack(b)
 			check(err)
+			t = fileOf(t)
 			if !filepath.IsLocal(t + ".md") {
 				log.Printf("skipped %q: not a usable file name", t)
 				continue

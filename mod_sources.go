@@ -240,7 +240,7 @@ type Source struct {
 // editionText tells whether a page with this title and text says how a work is cited.
 func editionText(title, text string) bool {
 	head, _ := split(text)
-	return strings.Contains(title, "/") && editionRe.MatchString(head) || strings.HasPrefix(fold(title), "d/source/") && archiveRe.MatchString(head)
+	return strings.Contains(title, "/") && editionRe.MatchString(head) || strings.HasPrefix(fold(title), "d:source/") && archiveRe.MatchString(head)
 }
 
 var archiveRe = regexp.MustCompile(`(?m)^(?:article|search|text|copy):`) // where the module listed fetches texts
@@ -253,7 +253,7 @@ func readSource(title, text string) (x Source) {
 	head, _ := split(text)
 	x.Title = title
 	x.In, x.Of, _ = strings.Cut(title, "/")
-	if strings.HasPrefix(fold(title), "d/source/") { // the page of a citation speaks for the work that it names
+	if strings.HasPrefix(fold(title), "d:source/") { // the page of a citation speaks for the work that it names
 		x.In, x.Of = "", ""
 		if m := workOf.FindStringSubmatch(head); m != nil {
 			x.In, x.Of = m[1], m[1]

@@ -13,7 +13,7 @@ func TestShortNotes(t *testing.T) {
 	s, do := setup(t)
 	imported(t, s, "Britannica", "---\nkind: published\n---\nTexts.\n")
 	imported(t, s, "Britannica/Encyclopædia Britannica, third edition", "---\nlabel: 3rd Ed.\nhide:\n  - Transcribed by N\n---\n# Encyclopædia Britannica, third edition\n\nA work.\n")
-	imported(t, s, "d/source/eb3", eb3Page)
+	imported(t, s, "d:source/eb3", eb3Page)
 	note := func(page, url string) string {
 		return "*Transcribed from the Encyclopædia Britannica, third edition (1797).*\n\n[[Encyclopædia Britannica, third edition|EB]], vol. IV, p. [" + page + "](" + url + "). Published 1788-1797. Transcribed by N. Signed X.\n\n"
 	}

@@ -214,7 +214,7 @@ func TestPagesUnderPages(t *testing.T) {
 	}
 	see("/w/Théâtre/Contents", "What is here", "More to come", `columns:2`, `?from=stage">More</a>`, "4 pages")
 	see("/w/Théâtre/Contents?from=stage%2Fr", ">Stage/Rope</a>")
-	put(bob, "d/template/Overview", "Under this page:\n\n> [!contents]\n> show: 0\n")
+	do("PUT", "/d/template/Overview", bob, "Under this page:\n\n> [!contents]\n> show: 0\n")
 	if b := see("/w/Théâtre", "Under this page:", "4 pages"); strings.Contains(b, "<ul>") {
 		t.Error("the setting has no effect", b)
 	}

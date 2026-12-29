@@ -24,7 +24,7 @@ import (
 // ---- Citations
 //
 // [@eb3, 4:308] cites page 308 of volume 4 of the source eb3, which is described once, on the page
-// d/source/eb3. Its first paragraph is what readers see in the list of references. A table can say for each
+// d:source/eb3. Its first paragraph is what readers see in the list of references. A table can say for each
 // volume when it was published and where its page images are:
 //
 //	| Volume | Published | Page images |
@@ -56,7 +56,7 @@ func init() {
 }
 
 const (
-	sourcePages = "d/source/"
+	sourcePages = "d:source/"
 	mostSources = 500 // in one text; more stay as they are written
 )
 

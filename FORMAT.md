@@ -23,15 +23,17 @@ Four marks say how far a rule is: **in use**; **next**, which is agreed and buil
 **Addresses.** One letter says what kind of thing an address leads to. A title has no prefix and begins with its subject.
 
 - `/w/Title` (**in use**) — a page, in a link `[[Title]]`.
-- `/t/NAME` (**next**) — a tag, shared by the whole wiki: its description, its parent tags and its pages. In a link `[[t/NAME]]`. `/t/` lists the tags.
-- `/d/COLLECTION/ITEM` (**next**) — an item of a collection, such as `/d/wikidata/Q42`; in a link `[[d/wikidata/Q42]]`. A single table is `/d/prices` (**planned**).
+- `/t/NAME` (**next**) — a tag, shared by the whole wiki: its description, its parent tags and its pages. In a link `[[t:NAME]]`. `/t/` lists the tags.
+- `/d/COLLECTION/ITEM` (**next**) — an item of a collection, such as `/d/wikidata/Q42`; in a link `[[d:wikidata/Q42]]`. A single table is `/d/prices` (**planned**).
 - `/f/NAME` — a file as it was uploaded: a picture (**in use**) or a source text, `.txt` in UTF-8 (**next**). The page `NAME` describes it.
 - `/r/` (**next**) — reserved for discussion forums.
 - `/s/NAME` (**next**) — special pages, such as `/s/recent`, and everything else a program answers itself. Keep these few. `/s/` lists the ones for people.
 - `/v/KEY` (**in use**) — one version of a page, whatever the page is called now.
 - `/Title` (**next**) — not a page, but an overview of that title wherever it stands.
 
-A title can't begin with `f/`, `r/`, `s/`, `v/` or `w/` (**next**). Image files (`*.jpg`, `*.png`, `*.gif`, `*.webp`) and tags can't be renamed (**in use**), nor can `.txt` files and pages that have others under them (**next**).
+In a link, `t:` and `d:` mean a tag and an item. The letter is a small one, with a colon. Every other link is a page: `[[t/grain]]` is the page at `/w/t/grain` (**next**). A single letter can't be the `X` of pages under pages, described below (**next**).
+
+Image files (`*.jpg`, `*.png`, `*.gif`, `*.webp`) and tags can't be renamed (**in use**), nor can `.txt` files and pages that have others under them (**next**).
 
 **Pages under pages** (**next**). Any page can have pages under it, `X/Title`, and the article X is where they start. The lines `kind: published` or `kind: view` at its top hold for all of them, and `language: fr` gives their language, which is not part of a title. Inside, pages call each other by their bare names: `[[Title]]` means the page beside it. `X/Contents` lists them, and is a page like others.
 
@@ -39,12 +41,12 @@ A title can't begin with `f/`, `r/`, `s/`, `v/` or `w/` (**next**). Image files 
 
 | Older | Now |
 | --- | --- |
-| `tag:NAME` | `t/NAME` |
+| `tag:NAME` | `t:NAME` |
 | `subwiki:NAME` | `NAME` |
 | `source:NAME` | the page about the work, with `label:` and `hide:` at its top |
 | `nav:NAME` | any page, shown elsewhere with `![[Title]]` |
 
-These were planned, and are dropped: `data:Q42` is `d/wikidata/Q42`, `sheet:prices` is `d/prices`, and `captions:talk.webm/fr` is the file `talk.webm.fr.vtt` beside the film (**planned**).
+These were planned, and are dropped: `data:Q42` is `d:wikidata/Q42`, `sheet:prices` is `d:prices`, and `captions:talk.webm/fr` is the file `talk.webm.fr.vtt` beside the film (**planned**).
 
 **Frontmatter.** Common keys are `tags`, `source`, `license`, `author` (**in use**), `kind`, `title`, `language`, `label`, `hide` (**next**), and `qid`, `derived_from` (**planned**).
 
@@ -90,12 +92,12 @@ columns:
 ---
 ```
 
-- The types are `text`, `number`, `year`, `date`, `page` (the title of a page) and `item` (a Q-id, an item of `d/wikidata`). A unit can follow after a comma. A column that isn't described is `text`.
+- The types are `text`, `number`, `year`, `date`, `page` (the title of a page) and `item` (a Q-id, an item of `d:wikidata`). A unit can follow after a comma. A column that isn't described is `text`.
 - A column described by a formula is calculated, and doesn't appear in the rows.
-- `![[d/prices]]` shows the table on another page. Options show a part of it: `![[d/prices|columns=Year, Price|where=Year > 1790|sort=-Price|rows=10]]`; `-` sorts downwards.
+- `![[d:prices]]` shows the table on another page. Options show a part of it: `![[d:prices|columns=Year, Price|where=Year > 1790|sort=-Price|rows=10]]`; `-` sorts downwards.
 - Still open: how short tables, Q-ids, details at the top of pages and long files of data fit together. `columns:` is meant to serve them all.
 
-**Templates** (**proposed**). A template is a page that says how one kind of box looks. Don't build on `:::template`. The box `> [!crop] Wheat` is shown as the page `d/template/crop` says:
+**Templates** (**proposed**). A template is a page that says how one kind of box looks. Don't build on `:::template`. The box `> [!crop] Wheat` is shown as the page `d:template/crop` says:
 
 ```
 > [!infobox] {title}
@@ -106,9 +108,9 @@ columns:
 - `{Family}` stands for the value on the line `Family:` of the box, and `{title}` for its title. A line whose value is missing is left out.
 - There are no conditions or loops, and no templates inside values. What needs a program is a module, such as `> [!contents]`.
 - Without its template a box shows its lines as they are.
-- `![[d/template/Name]]` shows a text without blanks on many pages. A text to start a new page from is copied once, and later changes to it don't touch that page.
+- `![[d:template/Name]]` shows a text without blanks on many pages. A text to start a new page from is copied once, and later changes to it don't touch that page.
 
-**Notes and sources.** `[^name]` is a Markdown footnote (**in use**). `[@eb3, 4:308]` (**next**) cites a source that is described once, on the page `d/source/eb3`, and adds only the volume and page; `;` stands between sources and `,` between places. It is the notation of Pandoc. As the first line of an article it says where the article comes from. The top of a source's page can name the page about the work, `work: "Britannica/Encyclopædia Britannica, third edition"`, and a table there says where the page images are. A program that doesn't know citations shows them as they are written.
+**Notes and sources.** `[^name]` is a Markdown footnote (**in use**). `[@eb3, 4:308]` (**next**) cites a source that is described once, on the page `d:source/eb3`, and adds only the volume and page; `;` stands between sources and `,` between places. It is the notation of Pandoc. As the first line of an article it says where the article comes from. The top of a source's page can name the page about the work, `work: "Britannica/Encyclopædia Britannica, third edition"`, and a table there says where the page images are. A program that doesn't know citations shows them as they are written.
 
 **Texts in other archives** (**next**). The top of a source's page can say where its articles are, with `{}` for the end of the address: `article:` for readers, `text:` for programs, and `search:` for articles whose address isn't known. `copy: no` says that the texts can't be hosted here, so that pages hold only notes on them.
 

@@ -14,7 +14,7 @@ Any page can have others under it. `Britannica/Wheat` is a page under `Britannic
 - `show` is how many titles, 300 without it, and 0 for only the number and the letters. `from: m` begins there. `columns: 3` sets the columns.
 - `[!map]`, of the module `map`, draws them.
 
-**Standard layout.** A page with others under it that has none of these blocks shows the standard one below its text, and `X/Contents` has the standard text until someone writes it. The standard texts are pages too: `d/template/Contents`, `d/template/Overview`, `d/template/Overview (published)` and `d/template/Overview (view)`. A change there shows on every page that uses them. Signed-in editors find the links at the foot of the page.
+**Standard layout.** A page with others under it that has none of these blocks shows the standard one below its text, and `X/Contents` has the standard text until someone writes it. The standard texts are pages too: `d:template/Contents`, `d:template/Overview`, `d:template/Overview (published)` and `d:template/Overview (view)`. A change there shows on every page that uses them. Signed-in editors find the links at the foot of the page.
 
 **Lines at the top** of the article hold for all pages under it. Everyone can write the article, but only moderators change these lines once it is a published work or a view, or make it one:
 

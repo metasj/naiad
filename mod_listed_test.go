@@ -78,10 +78,10 @@ func TestListed(t *testing.T) {
 	}
 	st.save("Eleventh", "---\nkind: published\n---\n# Eleventh\n\nThe 11th edition.\n", "mod", "", 0)
 	source := "---\nwork: \"Eleventh\"\nlabel: 11th Ed.\narticle: " + far.URL + "/wiki/1911/{}\nsearch: " + far.URL + "/find?q={}\ntext: " + far.URL + "/api?t={}\n---\n# Eleventh\n\nEncyclopædia, 1911.\n"
-	if _, _, err := st.save("d/source/eb11", source, "ann", "", 0); err == nil && hasModule("sources") {
+	if _, _, err := st.save("d:source/eb11", source, "ann", "", 0); err == nil && hasModule("sources") {
 		t.Error("anyone can say where texts are fetched")
 	}
-	st.save("d/source/eb11", source, "mod", "", 0)
+	st.save("d:source/eb11", source, "mod", "", 0)
 	if n := load("Eleventh", "eb11", "Barley\t3:405\nAALI, Mehemet\t1:2\tAali, Mehemet\nAdam & Eve\t1:9\nWheat\nBath\t3:1\t?Bath city\n"); n != 5 {
 		t.Error(n)
 	}
@@ -130,7 +130,7 @@ func TestListed(t *testing.T) {
 	}
 	// Annotated: the text may not be copied.
 	st.save("Yearbook", "# Yearbook\n", "mod", "", 0)
-	st.save("d/source/yb", strings.Replace(source, "---\n", "---\ncopy: no\n", 1), "mod", "", 0)
+	st.save("d:source/yb", strings.Replace(source, "---\n", "---\ncopy: no\n", 1), "mod", "", 0)
 	load("Yearbook", "yb", "Oats\t12\n")
 	see("ann", "/w/Yearbook/Oats", "Write notes on it here", "!/listed/take")
 	if c, b := ask("ann", "POST", "/s/listed/take", "title=Yearbook/Oats"); c != 303 || !strings.HasSuffix(b, "?edit") {

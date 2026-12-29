@@ -9,7 +9,7 @@ A title is in one of four states:
 3. **Taken up.** Somebody wants to comment on the text or to clean it up, and presses "Bring the text here". The wiki fetches that one text. Its first version is the text as the archive has it, so the history shows every later change. The page keeps the link.
 4. **Annotated.** The source says `copy: no`, because its texts can't be hosted here. The page then holds only what editors write about the text, with comments as on every page, and says at its top where the text is.
 
-**The source** is described on its page `d/source/eb11`, as the module `cites` has it. These lines at its top say where the texts are, and only moderators can change them:
+**The source** is described on its page `d:source/eb11`, as the module `cites` has it. These lines at its top say where the texts are, and only moderators can change them:
 
     ---
     work: "X"

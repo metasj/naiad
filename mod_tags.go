@@ -28,12 +28,12 @@ func init() {
 			m.HandleFunc("GET /t/{$}", s.allTags)
 			m.HandleFunc("GET /s/orphans", s.orphans)
 			m.HandleFunc("GET /s/list/tag/{key...}", func(w http.ResponseWriter, r *http.Request) {
-				http.Redirect(w, r, pageURL("t/"+r.PathValue("key")), http.StatusMovedPermanently)
+				http.Redirect(w, r, pageURL("t:"+r.PathValue("key")), http.StatusMovedPermanently)
 			})
 		}})
 }
 
-// tagData turns the page t/NAME into a category, and shows the way up from the tags of any other page.
+// tagData turns the page t:NAME into a category, and shows the way up from the tags of any other page.
 func tagData(s *Server, r *http.Request, u *User, page string, d map[string]any) (err error) {
 	p, _ := d["P"].(*Page)
 	if p == nil {
@@ -75,7 +75,7 @@ func tagData(s *Server, r *http.Request, u *User, page string, d map[string]any)
 	return
 }
 
-// Tags work as categories. The page t/NAME, at the address /t/NAME, describes a tag, and the tags
+// Tags work as categories. The page t:NAME, at the address /t/NAME, describes a tag, and the tags
 // on that page are its parents, so the tree is written in the same plain
 // Markdown as everything else.
 const tagSchema = `
@@ -111,7 +111,7 @@ func (s *Store) startTags() error {
 		}
 	}
 	rows, err := tx.Query(`select p.id, p.title, r.text from names n join pages p on p.name=n.id join revisions r on r.id=p.rev
-		where (n.name>='t/' and n.name<'t0' or n.name>='tag:' and n.name<'tag;') and p.deleted=0 and exists(select 1 from tags where page=p.id)`)
+		where (n.name>='t:' and n.name<'t;' or n.name>='tag:' and n.name<'tag;') and p.deleted=0 and exists(select 1 from tags where page=p.id)`)
 	if err != nil {
 		return err
 	}
@@ -139,7 +139,7 @@ func (s *Store) startTags() error {
 }
 
 func tagName(title string) (string, bool) {
-	t, ok := strings.CutPrefix(fold(title), "t/")
+	t, ok := strings.CutPrefix(fold(title), "t:")
 	return strings.TrimSpace(t), ok && strings.TrimSpace(t) != ""
 }
 
@@ -196,7 +196,7 @@ func (s *Server) orphans(w http.ResponseWriter, r *http.Request) {
 		return
 	}, func(after int64, n int) (l []string, err error) {
 		rows, err := s.r.Query(`select p.id, p.title from pages p where p.id>? and p.deleted=0
-		and p.title not like 't/%' and p.title not like 'd/%' and p.id not in (`+notArticles+`) and p.title not like '%.pdf/%'
+		and p.title not like 't:%' and p.title not like 'd:%' and p.id not in (`+notArticles+`) and p.title not like '%.pdf/%'
 		and not exists(select 1 from tags t where t.page=p.id and (t.tag not in `+structuralTags+` or t.tag in `+noArticleTags+`))
 		order by p.id limit ?`, after, n)
 		l, next, err = scanTitles(rows, err)
@@ -219,7 +219,7 @@ type Tag struct {
 	Children []Tag
 }
 
-func (t Tag) URL() string { return pageURL("t/" + t.Name) }
+func (t Tag) URL() string { return pageURL("t:" + t.Name) }
 
 func (s *Store) tagRows(q string, args ...any) (out []Tag, err error) {
 	rows, err := s.r.Query(q, args...)

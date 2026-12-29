@@ -46,17 +46,17 @@ type choiceLink struct {
 	On        bool
 }
 
-// placeOf gives the group and the language of a title: Britannica, d/wikidata, or noGroup.
+// placeOf gives the group and the language of a title: Britannica, d:wikidata, or noGroup.
 func placeOf(title string) (group, lang string) {
+	if rest, ok := strings.CutPrefix(title, "d:"); ok {
+		if c, _, ok := strings.Cut(rest, "/"); ok {
+			return "d:" + c, ""
+		}
+		return noGroup, ""
+	}
 	first, rest, ok := strings.Cut(title, "/")
 	if !ok {
 		return noGroup, "en"
-	}
-	if first == "d" {
-		if c, _, ok := strings.Cut(rest, "/"); ok {
-			return "d/" + c, ""
-		}
-		return noGroup, ""
 	}
 	if code, _, ok := strings.Cut(rest, "/"); ok && languageNamed(code) != "" {
 		return first, code
@@ -70,7 +70,7 @@ func placeOf(title string) (group, lang string) {
 func (s *Store) choose(v *TagView, name string, after int64, c choice) error {
 	const n = 200
 	v.Some = len(c.q) > 0
-	path := pageURL("t/" + name)
+	path := pageURL("t:" + name)
 	where, args := `t.tag=?`, []any{name}
 	for _, w := range c.with {
 		where, args = where+` and exists(select 1 from tags o where o.tag=? and o.page=t.page)`, append(args, fold(w))
@@ -80,7 +80,7 @@ func (s *Store) choose(v *TagView, name string, after int64, c choice) error {
 		return err
 	}
 	defer rows.Close()
-	place, shown := placeOf, func(group string) string { return strings.TrimPrefix(group, "d/") }
+	place, shown := placeOf, func(group string) string { return strings.TrimPrefix(group, "d:") }
 	if placesIn != nil {
 		if place, shown, err = placesIn(s); err != nil {
 			return err

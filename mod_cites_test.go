@@ -12,8 +12,8 @@ const eb3Page = "---\nwork: \"Britannica/Encyclopædia Britannica, third edition
 
 func TestCitations(t *testing.T) {
 	s, do := setup(t)
-	imported(t, s, "d/source/eb3", eb3Page)
-	imported(t, s, "d/source/darwin1859", "Charles Darwin, *On the Origin of Species*, 1859. [@eb3, 4:1]\n")
+	imported(t, s, "d:source/eb3", eb3Page)
+	imported(t, s, "d:source/darwin1859", "Charles Darwin, *On the Origin of Species*, 1859. [@eb3, 4:1]\n")
 	x, err := s.record("eb3")
 	if err != nil || x == nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestCitations(t *testing.T) {
 	if strings.Count(b, `class="footnotes"`) != 1 {
 		t.Error("two lists")
 	}
-	if _, b = do("GET", "/s/list/links/d/source/eb3", "", ""); !strings.Contains(b, "Barley") {
+	if _, b = do("GET", "/s/list/links/d:source/eb3", "", ""); !strings.Contains(b, "Barley") {
 		t.Error("the source does not know who cites it", b)
 	}
 }
