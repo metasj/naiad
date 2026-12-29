@@ -21,7 +21,7 @@ func (s *Store) bulk() *Bulk {
 // add keeps to the rules of save. A page that breaks one is not added: the error is then ErrTitle or
 // a Refused, and the next page can follow.
 func (b *Bulk) add(title, text string) error {
-	title, text = cleanTitle(title), tidy(text)
+	title, text = nowCalled(b.s, cleanTitle(title)), tidy(text)
 	if !validTitle(title) {
 		return ErrTitle
 	}

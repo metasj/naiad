@@ -1,5 +1,4 @@
 // Infoboxes and navigation boxes: data in the page ("> Label: value" lines below "> [!infobox] Title"), edited as a form.
-// The older notation, lines between :::infobox and :::, is still read; saving a box writes the new one.
 // A navigation box stands on an ordinary page. ![[TITLE]] shows it, and the form changes that page.
 import {WidgetType} from "@codemirror/view"
 import {hooks} from "../../ed/hooks.js"
@@ -8,20 +7,18 @@ import {suggest} from "../../ed/links.js"
 import {open, close, button, oneLine, el} from "../../ed/popup.js"
 import "./editor.css"
 
-const OLD=/^ {0,3}:::[ \t]*(infobox|navbox)[ \t]*$/, NEW=/^ {0,3}> ?\[!(infobox|navbox)\][+-]?[ \t]*(.*)$/i, OTHER=/^ {0,3}> ?(\||# |#{3,6} )/, QUOTED=/^ {0,3}> ?/, END=/^ {0,3}:::[ \t]*$/, NAV=/^!\[\[([^\]|#\n]+)\]\]\s*$/, PIC=/\.(jpe?g|png|gif|webp|svg|tiff?)$/i
+const BOX=/^ {0,3}> ?\[!(infobox|navbox)\][+-]?[ \t]*(.*)$/i, OTHER=/^ {0,3}> ?(\||# |#{3,6} )/, QUOTED=/^ {0,3}> ?/, NAV=/^!\[\[([^\]|#\n]+)\]\]\s*$/, PIC=/\.(jpe?g|png|gif|webp|svg|tiff?)$/i
 const TOP=["title","image","caption"]
 
-const kindOf=t=>(t.match(NEW)||t.match(OLD)||[])[1]?.toLowerCase()
+const kindOf=t=>(t.match(BOX)||[])[1]?.toLowerCase()
 // The number of the line after the box that starts at line i. line(k) gives a line, or undefined after the last one.
-function after(line,i){const quoted=NEW.test(line(i));let k=i+1
-  for(let t;(t=line(k))!==undefined&&(quoted?QUOTED.test(t):t.trim());k++)if(!quoted&&END.test(t))return k+1
-  return k}
+function after(line,i){let k=i+1;for(let t;(t=line(k))!==undefined&&QUOTED.test(t);k++);return k}
 
 // Rows as {role, label, value}, as on the server (boxes.go).
 function parse(text){
-  const all=text.split("\n"), l=all.slice(0,after(k=>all[k],0)), top=l[0].match(NEW), rows=[]
-  if(top?.[2].trim()) rows.push({role:"title",label:"",value:top[2].trim()})
-  for(let t of l.slice(1)){if(top)t=t.replace(QUOTED,"");else if(END.test(t))break
+  const all=text.split("\n"), l=all.slice(0,after(k=>all[k],0)), top=l[0].match(BOX), rows=[]
+  if(top[2].trim()) rows.push({role:"title",label:"",value:top[2].trim()})
+  for(let t of l.slice(1)){t=t.replace(QUOTED,"")
     if(!t.trim())continue
     const s=t.match(/^\s*## (.*)$/); if(s){rows.push({role:"section",label:"",value:s[1].trim()});continue}
     const m=t.match(/^([^:[]+):(?:\s+(.*))?$/), k=m&&m[1].trim()
@@ -167,7 +164,7 @@ function choose(view,rect){
   b.append(button("Infobox for this page",info),el("div","dim","Or a navigation box, which many pages can show:"),i,hits,bar);i.focus({preventScroll:true})}
 
 hooks.kinds.push({name:"box",solid:true,
-  match(doc,l){if(!/:::|\[!/.test(l.text)||!kindOf(l.text))return null
+  match(doc,l){if(!l.text.includes("[!")||!kindOf(l.text))return null
     const last=after(k=>k<=doc.lines?doc.line(k).text:undefined,l.number)-1
     for(let k=l.number+1;k<=last;k++)if(OTHER.test(doc.line(k).text))return null // an Obsidian theme's box with headings and tables
     return {from:l.from,to:doc.line(last).to,last}},

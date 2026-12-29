@@ -284,7 +284,7 @@ func TestTableLinks(t *testing.T) {
 }
 
 // A page made with a fuller Naiad is readable here, and a save changes only what was edited.
-const fuller = "---\nid: 7\ntags: [farm, Old_tools]\nsource: EB1\n---\n# Plough\n\n:::infobox\n# Swing plough\n![[up.jpg]]\nMade of: [[Ash|ash wood]]\nOrigin: Rotherham[^a]\n:::\n\nWords.[^a]\n\n![[up.jpg|440|right]]\n*A plough.*\n\n| A | B |\n| --- | --- |\n| [[Horse\\|T2]] | x |\n\n![[nav:Tools]]\n\n<b>raw</b> and $x^2$ \n\n[^a]: Adam, *Ploughs*, 1808.\n"
+const fuller = "---\nid: 7\ntags: [farm, Old_tools]\nsource: EB1\n---\n# Plough\n\n> [!infobox]\n> # Swing plough\n> ![[up.jpg]]\n> Made of: [[Ash|ash wood]]\n> Origin: Rotherham[^a]\n\nWords.[^a]\n\n![[up.jpg|440|right]]\n*A plough.*\n\n| A | B |\n| --- | --- |\n| [[Horse\\|T2]] | x |\n\n![[nav:Tools]]\n\n<b>raw</b> and $x^2$ \n\n[^a]: Adam, *Ploughs*, 1808.\n"
 
 func TestFullerPages(t *testing.T) {
 	s, do := setup(t)
@@ -382,7 +382,7 @@ func TestBrief(t *testing.T) {
 	for _, x := range [][3]string{
 		{"---\nid: 1\n---\n# Wheat\n*A note by script.*\n\n[[EB2|Britannica]], vol. 10. Published 1784.\n\n**WHEAT**, in botany.\n\nMore.", "WHEAT, in botany.", "Britannica, vol. 10. Published 1784."},
 		{":::yes, I agree\n\nThe middle.\n\n:::\n\nThe end.", ":::yes, I agree", ""}, // a reply copied from a MediaWiki talk page
-		{"---\nsource: EB1\n---\n# Plough\n\n:::infobox\nMade of: ash\n\nOrigin: Rotherham\n:::\n\n![[up.jpg]]\n\n| a | b |\n| - | - |\n\n[[Ash]] is used.", "Ash is used.", "EB1"},
+		{"---\nsource: EB1\n---\n# Plough\n\n> [!infobox]\n> Made of: ash\n> Origin: Rotherham\n\n![[up.jpg]]\n\n| a | b |\n| - | - |\n\n[[Ash]] is used.", "Ash is used.", "EB1"},
 		{"# Plough\n\n> [!infobox] Plough\n> Made of: ash\n>\n> Origin: Rotherham\nThe text.", "The text.", ""},
 		{"[[Start]] here.", "Start here.", ""},
 		{"# Empty", "", ""},

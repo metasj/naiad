@@ -44,9 +44,8 @@ Image files (`*.jpg`, `*.png`, `*.gif`, `*.webp`) and tags can't be renamed (**i
 | `tag:NAME` | `t:NAME` |
 | `subwiki:NAME` | `NAME` |
 | `source:NAME` | the page about the work, with `label:` and `hide:` at its top |
-| `nav:NAME` | any page, shown elsewhere with `![[Title]]` |
 
-These were planned, and are dropped: `data:Q42` is `d:wikidata/Q42`, `sheet:prices` is `d:prices`, and `captions:talk.webm/fr` is the file `talk.webm.fr.vtt` beside the film (**planned**).
+No other word before a colon has a meaning. The captions of a film are the file `talk.webm.fr.vtt` beside it (**planned**).
 
 **Frontmatter.** Common keys are `tags`, `source`, `license`, `author` (**in use**), `kind`, `title`, `language`, `label`, `hide` (**next**), and `qid`, `derived_from` (**planned**).
 
@@ -60,7 +59,7 @@ These were planned, and are dropped: `data:Q42` is `d:wikidata/Q42`, `sheet:pric
 
 - `> [!navbox] Title` is a box of related links, and `> [!gallery]` is **planned**.
 - `> [!contents]` and `> [!map]` are made from the pages under a page. A program that can't make them shows a link to `X/Contents`, or the quotation.
-- `:::infobox` and `:::navbox`, up to a line `:::`, are the older form (**in use**). They stay readable, but are no longer written.
+- The older form, from `:::infobox` to `:::`, is no longer read (**next**).
 - Leave Obsidian's own kinds, such as `note`, `tip` and `quote`, their meaning, and don't use `div`, `include`, `code` or `video`.
 
 **Tables** (**proposed**, except that plain Markdown tables are **in use**). Don't build on `sheet:` or `:::table`.

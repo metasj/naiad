@@ -540,7 +540,7 @@ func (s *Store) importHistory(r io.Reader) (added, same, under int, err error) {
 		} else if err != nil {
 			return added, same, under, fmt.Errorf("entry %d: %w", n, err)
 		}
-		d.Title = cleanTitle(d.Title)
+		d.Title = nowCalled(s, cleanTitle(d.Title))
 		if !validTitle(d.Title) {
 			return added, same, under, fmt.Errorf("entry %d: %q: %w", n, d.Title, ErrTitle)
 		}

@@ -516,7 +516,7 @@ func (s *Store) loadRedirects(path string, say io.Writer) error {
 				continue
 			}
 			part := append(strings.Split(line, "\t"), "", "", "")
-			title, to, section := cleanTitle(part[0]), cleanTitle(part[1]), cleanTitle(strings.TrimLeft(part[2], "# "))
+			title, to, section := cleanTitle(part[0]), nowCalled(s, cleanTitle(part[1])), cleanTitle(strings.TrimLeft(part[2], "# "))
 			kind := strings.ToLower(strings.TrimSpace(part[3]))
 			switch {
 			case kind != "" && kind != "broader":

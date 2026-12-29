@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -55,10 +56,11 @@ create trigger if not exists charters_edit after update of rev, deleted, title, 
 	begin update charters_mark set n=random(); end;`
 
 func init() {
-	isTopic = func(s *Server, title string) bool {
-		t, err := s.topics([]string{fold(title)})
-		p, e := s.find(title)
-		return err == nil && t[fold(title)] != nil || e == nil && !p.Deleted
+	nowCalled = func(s *Store, title string) string {
+		if all, err := s.subwikis(); err == nil && strings.Contains(title, "/") {
+			return renamed(all, title)
+		}
+		return title
 	}
 	mayCorrect = func(s *Server, u *User, title string) error {
 		all, err := s.subwikis()
@@ -174,7 +176,8 @@ func init() {
 		},
 		Usage: `  subwikis FILE ...   move or load versions into the subwikis that a .jsonl or .jsonl.gz file names; needs their charters
   rename-subwiki OLD NEW [LANGUAGE]
-                      give all its pages a new first name, and with LANGUAGE (fr) take fr/ out of their titles
+                      give all its pages a new first name, and with LANGUAGE (fr) take fr/ out of their titles;
+                      "(Méthodique, Physique)" at the end of a title becomes "(Physique)" in Methodique
 `,
 		Commands: map[string]func(*Server, []string) error{"subwikis": sortFiles, "rename-subwiki": renameSubwiki}})
 }
@@ -479,10 +482,24 @@ func subwikiPlaces(s *Store) (func(string) (string, string), func(string) string
 		}, err
 }
 
-// plainBare is a title as it reads inside its subwiki.
+// plainBare is a title as it reads inside its subwiki: Mort (Physique), where a link may still have
+// fr/Mort (Méthodique, Physique).
 func (w *Subwiki) plainBare(bare string) string {
-	if w != nil && w.Language != "" {
-		return strings.TrimPrefix(bare, w.Language+"/")
+	if w == nil {
+		return bare
+	}
+	if w.Language != "" {
+		bare = strings.TrimPrefix(bare, w.Language+"/")
+	}
+	return w.once(bare)
+}
+
+// once takes the subwiki's name out of what stands in brackets behind a title, where the subwiki has a short name.
+func (w *Subwiki) once(bare string) string {
+	if i := strings.LastIndex(bare, " ("); i > 0 && w.Full != "" {
+		if name, rest, ok := strings.Cut(bare[i+2:], ", "); ok && fold(unaccented(name)) == w.key[1] {
+			return bare[:i+2] + rest
+		}
 	}
 	return bare
 }
@@ -509,10 +526,7 @@ func renamed(all []Subwiki, title string) string {
 		if !inside {
 			return w.Name
 		}
-		if w.Language != "" {
-			rest = strings.TrimPrefix(rest, w.Language+"/")
-		}
-		return w.Name + "/" + rest
+		return w.Name + "/" + w.plainBare(rest)
 	}
 	return title
 }
@@ -745,9 +759,22 @@ func subwikiLeads(s *Server, names []string) (map[string]bool, map[string]string
 			}
 		}
 	}
-	to, err := s.topics(names)
+	once := map[string]string{} // names that have a subwiki's name in brackets, and without it
+	for _, n := range names {
+		for i := range all {
+			if t := all[i].once(n); t != n {
+				once[n] = t
+			}
+		}
+	}
+	to, err := s.topics(slices.AppendSeq(slices.Clone(names), maps.Values(once)))
 	if err != nil {
 		return nil, nil, err
+	}
+	for n, t := range once {
+		if to[n] == nil && to[t] != nil {
+			to[n] = to[t]
+		}
 	}
 	for n := range out {
 		exist[n] = true
@@ -862,6 +889,9 @@ func showTopic(s *Server, w http.ResponseWriter, r *http.Request, title string) 
 				http.Redirect(w, r, to, http.StatusFound)
 				return true
 			}
+		}
+		for i := range all {
+			title = all[i].once(title)
 		}
 	}
 	t, err := s.topics([]string{fold(title)})
@@ -1104,6 +1134,9 @@ func sortFiles(s *Server, files []string) error {
 	for i, c := range charters {
 		if !c.View {
 			names[slugOf(c.Name)] = &charters[i]
+			if old := slugOf(c.Full); old != "" && names[old] == nil { // files may have the name from before a renaming
+				names[old] = &charters[i]
+			}
 		}
 	}
 	// The texts can be larger than the memory of a small server, so they wait in a file beside the
@@ -1295,11 +1328,12 @@ func sortPage(tx *sql.Tx, names map[string]*Subwiki, title string, l []sorted) (
 	err = nil
 	at := map[string]int64{} // subwiki: page
 	touched, changed := map[int64]string{}, false
-	place := func(sub string) (id int64, err error) {
+	place := func(w *Subwiki) (id int64, err error) {
+		sub := w.Name
 		if id = at[sub]; id != 0 {
 			return
 		}
-		to := sub + "/" + title
+		to := sub + "/" + w.plainBare(title)
 		if !validTitle(to) {
 			return 0, ErrTitle
 		}
@@ -1333,7 +1367,7 @@ func sortPage(tx *sql.Tx, names map[string]*Subwiki, title string, l []sorted) (
 	}
 	var fresh []sorted
 	for _, d := range l {
-		d.Subwiki = names[slugOf(d.Subwiki)].Name
+		w := names[slugOf(d.Subwiki)]
 		var rev, page int64
 		if d.ID != "" {
 			if err = tx.QueryRow(`select id, page from revisions where key=?`, d.ID).Scan(&rev, &page); err != nil && err != sql.ErrNoRows {
@@ -1342,10 +1376,11 @@ func sortPage(tx *sql.Tx, names map[string]*Subwiki, title string, l []sorted) (
 		}
 		err = nil
 		if rev == 0 {
+			d.Title = w.Name + "/" + w.plainBare(title)
 			fresh = append(fresh, d)
 			continue
 		}
-		to, e := place(d.Subwiki)
+		to, e := place(w)
 		if e != nil {
 			return 0, 0, e
 		}
@@ -1393,7 +1428,6 @@ func sortPage(tx *sql.Tx, names map[string]*Subwiki, title string, l []sorted) (
 		}
 	}
 	for _, d := range fresh {
-		d.Title = d.Subwiki + "/" + d.Title
 		n, _, e := addDated(tx, d.Dated)
 		if e != nil {
 			return 0, 0, e
@@ -1455,6 +1489,14 @@ func renameSubwiki(s *Server, args []string) error {
 	}
 	defer tx.Rollback()
 	p, err := findIn(tx, old)
+	if err == sql.ErrNoRows {
+		if q, err := findIn(tx, name); err == nil {
+			if is, err := isCharter(tx, q.ID); is && err == nil {
+				fmt.Println(q.Title, "has its name already.")
+				return nil
+			}
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", old, err)
 	}
@@ -1476,7 +1518,12 @@ func renameSubwiki(s *Server, args []string) error {
 		return err
 	}
 	more := ""
-	if head, _ := split(text); name != old && !fullRe.MatchString(head) {
+	head, _ := split(text)
+	if name == old && (lang == "" || oneSetting(languageRe, head) == lang) {
+		fmt.Println(name, "has its name already.")
+		return nil
+	}
+	if name != old && !fullRe.MatchString(head) {
 		more = "title: " + old + "\n"
 	}
 	if lang != "" {
@@ -1484,13 +1531,23 @@ func renameSubwiki(s *Server, args []string) error {
 	}
 	text = strings.Replace(text, "---\n", "---\n"+more, 1)
 
-	// All names first: links and lists lead to them by number, so they follow by themselves.
+	// All names first: links and lists lead to them by number, so they follow by themselves. A title that says
+	// the name again, as Mort (Méthodique, Physique) does in Methodique, loses it: those are ?6 and ?7.
 	from, to := fold(old)+"/", fold(name)+"/"
 	cut := func(col string) string { // ?1 is what the title begins with, ?2 what it gets instead, ?3 "fr/"
-		return `?2 || case when ?3<>'/' and substr(` + col + `, length(?1)+1, 3)=?3 then substr(` + col + `, length(?1)+4) else substr(` + col + `, length(?1)+1) end`
+		return `replace(replace(?2 || case when ?3<>'/' and substr(` + col + `, length(?1)+1, 3)=?3 then substr(` + col + `, length(?1)+4) else substr(` + col + `, length(?1)+1) end, ?6, ' ('), ?7, ' (')`
 	}
+	again := fold(name)
+	for _, x := range strings.Fields(fold(old)) {
+		if unaccented(x) == fold(unaccented(name)) {
+			again = x
+		}
+	}
+	r0, z := utf8.DecodeRuneInString(again)
+	small, large := " ("+again+", ", " ("+string(unicode.ToUpper(r0))+again[z:]+", "
 	low, high := from, from[:len(from)-1]+"0"
-	rows, err := tx.Query(`select n.id, n.name, `+cut("n.name")+` from names n where n.name>?4 and n.name<?5`, from, to, lang+"/", low, high)
+	rows, err := tx.Query(`select n.id, n.name, `+cut("n.name")+` from names n where n.name>?4 and n.name<?5
+		union all select n.id, n.name, replace(n.name, ?6, ' (') from names n where ?3<>'/' and n.name>?3 and n.name<?8 and instr(n.name, ?6)>0`, from, to, lang+"/", low, high, small, large, lang+"0")
 	if err != nil {
 		return err
 	}
@@ -1520,7 +1577,8 @@ func renameSubwiki(s *Server, args []string) error {
 			if err = tx.QueryRow(`select exists(select 1 from pages where name=?) and exists(select 1 from pages where name=?)`, taken, x.id).Scan(&both); err == nil && both {
 				return fmt.Errorf("%s and %s would have the same title, so nothing was changed", x.was, x.now)
 			}
-			for _, q := range []string{`insert or ignore into links select ?1, page from links where name=?2`, `delete from links where name=?2 and ?1<>0`, `update pages set name=?1 where name=?2`} {
+			for _, q := range []string{`insert or ignore into links select ?1, page from links where name=?2`, `delete from links where name=?2 and ?1<>0`, `update pages set name=?1 where name=?2`,
+				`insert or ignore into topics select ?1, page from topics where name=?2`, `delete from topics where name=?2 and ?1<>0`} {
 				if err == nil {
 					_, err = tx.Exec(q, taken, x.id)
 				}
@@ -1531,7 +1589,7 @@ func renameSubwiki(s *Server, args []string) error {
 		}
 	}
 	r, err := tx.Exec(`update pages set title=`+cut("title")+` where id in (select p.id from names n join pages p on p.name=n.id where n.name>?4 and n.name<?5) and lower(substr(title,1,length(?1)))=lower(?1)`,
-		old+"/", name+"/", lang+"/", to, to[:len(to)-1]+"0")
+		old+"/", name+"/", lang+"/", to, to[:len(to)-1]+"0", small, large)
 	if err != nil {
 		return err
 	}

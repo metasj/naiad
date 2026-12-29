@@ -45,19 +45,16 @@ func init() {
 //	> ## Use
 //	> Used for: [[Tillage]]
 //
-// This is Obsidian's notation for callouts. The older one, from a line :::infobox with "title: Plough" below
-// it to a line :::, is still read.
+// This is Obsidian's notation for callouts.
 //
 // All infoboxes share one layout, and so do all navigation boxes. A navigation
 // box stands on an ordinary page, such as Crops of Europe, and ![[Crops of Europe]] shows it elsewhere.
 
 var (
-	boxOpen = regexp.MustCompile(`^ {0,3}:::[ \t]*(infobox|navbox)[ \t]*\r?\n?$`)
-	boxTop  = regexp.MustCompile(`^ {0,3}> ?\[!(?i:(infobox|navbox))\][+-]?[ \t]*`)
+	boxTop = regexp.MustCompile(`^ {0,3}> ?\[!(?i:(infobox|navbox))\][+-]?[ \t]*`)
 	// Themes for Obsidian put headings and tables into [!infobox]. Such a box is no data, so it stays a quotation.
 	boxOther = regexp.MustCompile(`^(?: {0,3}>.*\n)*? {0,3}> ?(?:\||#{3,6} |# )`)
 	boxLine  = regexp.MustCompile(`^ {0,3}> ?`)
-	boxEnd   = regexp.MustCompile(`^ {0,3}:::[ \t]*\r?\n?$`)
 	boxKind  = ast.NewNodeKind("Box")
 	rowKind  = ast.NewNodeKind("BoxRow")
 	navKind  = ast.NewNodeKind("NavBox")
@@ -65,8 +62,7 @@ var (
 
 type box struct {
 	ast.BaseBlock
-	class  string
-	quoted bool // each line begins with ">"
+	class string
 }
 type boxRow struct {
 	ast.BaseBlock
@@ -87,38 +83,25 @@ func (b *navBox) Dump(src []byte, level int) { ast.DumpHelper(b, src, level, nil
 
 type boxParser struct{}
 
-func (boxParser) Trigger() []byte { return []byte{':', '>'} }
+func (boxParser) Trigger() []byte { return []byte{'>'} }
 func (boxParser) Open(_ ast.Node, r text.Reader, _ parser.Context) (ast.Node, parser.State) {
 	line, seg := r.PeekLine()
-	if m := boxTop.FindSubmatch(line); m != nil {
-		if boxOther.Match(r.Source()[seg.Stop:]) {
-			return nil, parser.NoChildren
-		}
-		b := &box{class: strings.ToLower(string(m[1])), quoted: true}
-		b.add(r, "", "title", text.NewSegment(seg.Start+len(m[0]), seg.Stop))
-		return b, parser.NoChildren
-	}
-	m := boxOpen.FindSubmatch(line)
-	if m == nil {
+	m := boxTop.FindSubmatch(line)
+	if m == nil || boxOther.Match(r.Source()[seg.Stop:]) {
 		return nil, parser.NoChildren
 	}
-	return &box{class: string(m[1])}, parser.NoChildren
+	b := &box{class: strings.ToLower(string(m[1]))}
+	b.add(r, "", "title", text.NewSegment(seg.Start+len(m[0]), seg.Stop))
+	return b, parser.NoChildren
 }
 func (boxParser) Continue(n ast.Node, r text.Reader, _ parser.Context) parser.State {
 	line, seg := r.PeekLine()
-	b, skip := n.(*box), 0
-	if b.quoted {
-		skip = len(boxLine.Find(line))
-	}
-	if util.IsBlank(line) || b.quoted && skip == 0 {
-		return parser.Close
-	}
-	if !b.quoted && boxEnd.Match(line) {
-		r.Advance(len(bytes.TrimRight(line, "\r\n")))
+	skip := len(boxLine.Find(line))
+	if skip == 0 {
 		return parser.Close
 	}
 	label, role, from := rowOf(string(line[skip:]))
-	b.add(r, label, role, text.NewSegment(seg.Start+skip+from, seg.Stop))
+	n.(*box).add(r, label, role, text.NewSegment(seg.Start+skip+from, seg.Stop))
 	return parser.Continue | parser.NoChildren
 }
 
@@ -157,17 +140,14 @@ func rowOf(line string) (label, role string, from int) {
 func boxOf(src string) string {
 	_, body := split(src)
 	var out []string
-	quoted := false
 	for _, l := range strings.SplitAfter(body, "\n") {
 		if len(out) == 0 {
 			if m := boxTop.FindStringSubmatch(l); m != nil && strings.EqualFold(m[1], "navbox") {
-				out, quoted = append(out, l), true
-			} else if m := boxOpen.FindStringSubmatch(l); m != nil && m[1] == "navbox" {
 				out = append(out, l)
 			}
 			continue
 		}
-		if strings.TrimSpace(l) == "" || quoted && !boxLine.MatchString(l) || !quoted && boxEnd.MatchString(l) {
+		if !boxLine.MatchString(l) {
 			break
 		}
 		out = append(out, l)

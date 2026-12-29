@@ -219,7 +219,7 @@ func tables(s string) string {
 }
 
 // basicBoxes shows a block that another version of Naiad gives a form as its plain lines: "> [!infobox]" with the
-// lines below it that begin with ">", or, as it was written before, :::infobox to :::.
+// lines below it that begin with ">".
 func basicBoxes(s string) string {
 	if strings.Contains(s, "[!") {
 		s = quotedBox.ReplaceAllStringFunc(s, func(b string) string {
@@ -230,29 +230,10 @@ func basicBoxes(s string) string {
 			return strings.TrimLeft(strings.Join(lines, "\n"), " \n") + "\n" // the blank line keeps the text after it apart
 		})
 	}
-	if !strings.Contains(s, ":::") {
-		return s
-	}
-	lines, open, fence := strings.Split(s, "\n"), -1, false
-	for i, l := range lines {
-		switch t := strings.TrimSpace(l); {
-		case strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~"):
-			fence = !fence
-		case fence:
-		case open < 0 && boxMark.MatchString(t):
-			open = i
-		case open >= 0 && t == ":::":
-			for k := open + 1; k < i; k++ {
-				lines[k] = strings.TrimRight(lines[k], " ") + "  " // two spaces keep the line
-			}
-			lines[open], lines[i], open = "", "", -1
-		}
-	}
-	return strings.Join(lines, "\n")
+	return s
 }
 
 var (
-	boxMark   = regexp.MustCompile(`^:::[ \t]*[a-z][\w-]*$`) // one word: ":::yes, I agree" is a reply in a MediaWiki talk page
 	quotedBox = regexp.MustCompile(`(?m)^ {0,3}> ?\[!(?i:infobox|navbox)\].*(?:\n {0,3}>.*)*$`)
 	ownBox    = regexp.MustCompile(`(?m)^ {0,3}> ?\[!(?i:infobox|navbox|map|contents)\].*(?:\n {0,3}>.*)*$`)
 	quoteMark = regexp.MustCompile(`^ {0,3}> ?(?:\[!\w+\][+-]?)?`)
@@ -503,7 +484,6 @@ func snippet(text, q string) string {
 var (
 	sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
 	citeLine   = regexp.MustCompile(`^\[@[^\]\n]+\](?: |$)`) // such as "[@eb3, 4:308]" above a text
-	boxBlock   = regexp.MustCompile(`(?ms)^:::[ \t]*[a-z][\w-]*[ \t]*$.*?^:::[ \t]*$`)
 )
 
 // brief gives the first line of a page's own text, passing over notes in italics, pictures, tables and boxes, and its source:
@@ -513,7 +493,7 @@ func brief(text string) (first, source string) {
 	if m := sourceLine.FindStringSubmatch(head); m != nil {
 		source = m[1]
 	}
-	for _, p := range strings.Split(unseen.ReplaceAllString(boxBlock.ReplaceAllString(ownBox.ReplaceAllString(body, ""), ""), ""), "\n\n") {
+	for _, p := range strings.Split(unseen.ReplaceAllString(ownBox.ReplaceAllString(body, ""), ""), "\n\n") {
 		p = strings.TrimSpace(p)
 		for strings.HasPrefix(p, "#") {
 			_, p, _ = strings.Cut(p, "\n")
@@ -1117,6 +1097,6 @@ func (s *Server) handler() http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
 		pace(w, r)
-		s.older(cross.Handler(guarded)).ServeHTTP(w, r)
+		cross.Handler(guarded).ServeHTTP(w, r)
 	})
 }

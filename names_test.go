@@ -62,7 +62,7 @@ func TestOlderNames(t *testing.T) {
 	st, _ = open(f, 8)
 	s, do := serve(t, st)
 	_ = s
-	for path, want := range map[string]string{"/w/subwiki:Britannica": "/w/Britannica", "/w/tag:grain": "/t/grain", "/w/t:grain": "/t/grain", "/w/t/grain": "", "/s/list/tag/grain": "/t/grain",
+	for path, want := range map[string]string{"/w/subwiki:Britannica": "/w/Britannica", "/w/tag:grain": "/t/grain", "/w/t:grain": "/t/grain", "/w/t/grain": "",
 		"/w/source:Britannica_3rd_Ed": "/w/Britannica/Encyclop%C3%A6dia_Britannica%2C_third_edition?redirect"} {
 		if w, _ := do("GET", path, "", ""); w.Header.Get("Location") != want {
 			t.Errorf("%s leads to %s (%d)", path, w.Header.Get("Location"), w.StatusCode)
@@ -94,26 +94,39 @@ func TestPlainNames(t *testing.T) {
 	bob := account(t, s, "bob", false)
 	imported(t, s, "Encyclopédie méthodique", "---\nkind: open\n---\nTextes.\n")
 	imported(t, s, "Britannica", "---\nkind: open\n---\nTexts.\n")
+	imported(t, s, "Encyclopédie méthodique/fr/Mortier (Méthodique, Chimie)", "# Mortier\n\nUn vase.\n")
 	imported(t, s, "Encyclopédie méthodique/fr/Mort", "---\ntags: [medicine]\n---\n# Mort\n\nEnglish: [[Death]]\n")
 	for title, text := range map[string]string{
-		"Britannica/Ombre": "# Ombre\n\nA card game.\n", "Britannica/Death": "# Death\n\nFrench: [[fr/Mort|Mort]], [[Encyclopédie méthodique/fr/Mort]]\n",
-		"Encyclopédie méthodique/fr/Ombre":                "# Ombre\n\nUne ombre. [[fr/Mort]], [[Mort]], [[Rien]]\n",
-		"Encyclopédie méthodique/Encyclopédie méthodique": "# Encyclopédie méthodique\n\nThe work.\n"} {
+		"Britannica/Ombre": "# Ombre\n\nA card game.\n", "Britannica/Death": "# Death\n\nFrench: [[fr/Mort|Mort]], [[Encyclopédie méthodique/fr/Mort]], [[fr/Mortier (Méthodique, Chimie)|Mortier]]\n",
+		"Encyclopédie méthodique/fr/Ombre":                       "# Ombre\n\nUne ombre. [[fr/Mort]], [[Mort]], [[Rien]]\n",
+		"Encyclopédie méthodique/fr/Abaque (Méthodique, Marine)": "# Abaque\n\nVoyez [[fr/Mortier (Méthodique, Chimie)|Mortier]].\n",
+		"Encyclopédie méthodique/Encyclopédie méthodique":        "# Encyclopédie méthodique\n\nThe work.\n"} {
 		imported(t, s, title, text)
 	}
-	if err := renameSubwiki(s, []string{"Encyclopédie méthodique", "Methodique", "fr"}); err != nil {
+	for range 2 { // the second time changes nothing
+		if err := renameSubwiki(s, []string{"Encyclopédie méthodique", "Methodique", "fr"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := renameSubwiki(s, []string{"Methodique", "Methodique", "fr"}); err != nil {
 		t.Fatal(err)
 	}
-	for path, want := range map[string]string{"/w/Encyclopédie_méthodique/fr/Mort": "/w/Methodique/Mort", "/w/Encyclopedie_methodique/Mort": "/w/Methodique/Mort", "/w/Methodique/fr/Mort": "/w/Methodique/Mort", "/w/Méthodique/Mort": "/w/Methodique/Mort", "/w/fr/Mort": "/w/Methodique/Mort", "/w/Encyclopédie_méthodique": "/w/Methodique"} {
+	if _, b := do("GET", "/w/Methodique?raw", "", ""); strings.Count(b, "language:") != 1 {
+		t.Error(b)
+	}
+	for path, want := range map[string]string{"/w/Encyclopédie_méthodique/fr/Mort": "/w/Methodique/Mort", "/w/Encyclopedie_methodique/Mort": "/w/Methodique/Mort", "/w/Methodique/fr/Mort": "/w/Methodique/Mort", "/w/Méthodique/Mort": "/w/Methodique/Mort", "/w/fr/Mort": "/w/Methodique/Mort", "/w/Encyclopédie_méthodique": "/w/Methodique",
+		"/w/Encyclopédie_méthodique/fr/Mortier_(Méthodique,_Chimie)": "/w/Methodique/Mortier_%28Chimie%29", "/w/fr/Mortier_(Méthodique,_Chimie)": "/w/Methodique/Mortier_%28Chimie%29", "/w/Methodique/Mortier_(Methodique,_Chimie)": "/w/Methodique/Mortier_%28Chimie%29"} {
 		if w, _ := do("GET", path, "", ""); w.Header.Get("Location") != want {
 			t.Errorf("%s leads to %q (%d)", path, w.Header.Get("Location"), w.StatusCode)
 		}
 	}
 	for path, want := range map[string][]string{
-		"/w/Methodique":       {"Textes"},
-		"/w/Methodique/Ombre": {`<a href="/w/Methodique/Mort">fr/Mort</a>`, `<a href="/w/Methodique/Mort">Mort</a>`, `<a href="/w/Methodique/Rien" class="new">Rien`, "Encyclopédie méthodique</b>"},
-		"/w/Britannica/Death": {`<a href="/w/Methodique/Mort" class="out">Mort</a>`, `<a href="/w/Methodique/Mort" class="out">Encyclopédie méthodique/fr/Mort</a>`, "Français"},
-		"/w/Methodique/Mort":  {`href="/w/Britannica/Death"`},
+		"/w/Methodique":                             {"Textes"},
+		"/w/Methodique/Ombre":                       {`<a href="/w/Methodique/Mort">fr/Mort</a>`, `<a href="/w/Methodique/Mort">Mort</a>`, `<a href="/w/Methodique/Rien" class="new">Rien`, "Encyclopédie méthodique</b>"},
+		"/w/Britannica/Death":                       {`<a href="/w/Methodique/Mortier_%28Chimie%29" class="out">Mortier</a>`, `<a href="/w/Methodique/Mort" class="out">Mort</a>`, `<a href="/w/Methodique/Mort" class="out">Encyclopédie méthodique/fr/Mort</a>`, "Français"},
+		"/w/Methodique/Mort":                        {`href="/w/Britannica/Death"`},
+		"/w/Methodique/Abaque_(Marine)":             {`<a href="/w/Methodique/Mortier_%28Chimie%29">Mortier</a>`},
+		"/s/list/links/Methodique/Mortier_(Chimie)": {"Abaque (Marine)"},
 	} {
 		_, b := do("GET", path, "", "")
 		for _, x := range want {
@@ -124,6 +137,15 @@ func TestPlainNames(t *testing.T) {
 	}
 	if _, b := do("GET", "/w/Britannica/Ombre", "", ""); strings.Contains(b, "also in") || strings.Contains(b, "<b>Français") || strings.Contains(b, "Une ombre") {
 		t.Error("a French word counts as the English one", b[strings.Index(b, "<main"):][:900])
+	}
+	// A file from before the renaming brings its texts to the pages as they are called now.
+	f := filepath.Join(t.TempDir(), "old.jsonl")
+	os.WriteFile(f, []byte(`{"subwiki": "Encyclopédie méthodique", "title": "fr/Mortier (Méthodique, Chimie)", "from": "1790-01-01", "to": "1790-12-31", "text": "Un vase de fer."}`+"\n"), 0o644)
+	if err := sortFiles(s, []string{f}); err != nil {
+		t.Fatal(err)
+	}
+	if _, b := do("GET", "/w/Methodique/Mortier_(Chimie)?history", "", ""); !strings.Contains(b, "1790") {
+		t.Error("the text from an older file is not at the new title", b[strings.Index(b, "<main"):])
 	}
 	// Someone edits a page, and one is new: they are found in the same ways.
 	do("PUT", "/w/Methodique/Vie", bob, "# Vie\n\n[[Mort]]\n")
@@ -193,7 +215,7 @@ func TestCollections(t *testing.T) {
 func TestRenamedBox(t *testing.T) {
 	s, do := setup(t)
 	bob := account(t, s, "bob", false)
-	do("PUT", "/w/Crops", bob, "# Crops\n\n:::navbox\ntitle: Crops of Europe\nGrain: [[Wheat]]\n:::\n")
+	do("PUT", "/w/Crops", bob, "# Crops\n\n> [!navbox] Crops of Europe\n> Grain: [[Wheat]]\n")
 	do("PUT", "/w/Wheat", bob, "# Wheat\n\n![[Crops]]\n\n![[Rye]]\n")
 	if _, err := s.rename("Crops", "Crops of Europe", "bob"); err != nil {
 		t.Fatal(err)
@@ -328,24 +350,20 @@ func TestOverview(t *testing.T) {
 	}
 }
 
-// One letter for each kind of address. Older addresses lead on, and programs get their answer there.
+// One letter for each kind of address. An older one, such as /recent, is a topic like any other word.
 func TestLetters(t *testing.T) {
 	s, do := setup(t)
 	bob, ad := account(t, s, "bob", false), account(t, s, "ad", true)
 	imported(t, s, "Britannica", "---\nkind: published\n---\nTexts.\n")
 	imported(t, s, "Britannica/Mine", "# Mine\n\nA hole.\n")
 	form := []string{"Content-Type", "application/x-www-form-urlencoded"}
-	for path, want := range map[string]string{"/recent": "/s/recent", "/search?q=a%26b": "/s/search?q=a%26b", "/list/links/A%2F%2FB": "/s/list/links/A%2F%2FB",
-		"/tags": "/t/", "/reports?page=a": "/s/reports?page=a", "/inbox": "/s/replies", "/admin?delete=x": "/s/deleted?delete=x", "/tags/orphans": "/s/orphans", "/mine": "", "/mine?after=2": "/s/home?after=2", "/Mine": "", "/subwikis/Britannica/map": "/s/map/Britannica"} {
-		if w, _ := do("GET", path, "", ""); w.Header.Get("Location") != want {
-			t.Errorf("%s leads to %q (%d)", path, w.Header.Get("Location"), w.StatusCode)
+	for path, code := range map[string]int{"/recent": 404, "/drafts": 404, "/tags": 404, "/Mine": 200, "/mine": 200} {
+		if w, _ := do("GET", path, "", ""); w.StatusCode != code || w.Header.Get("Location") != "" {
+			t.Error(path, w.StatusCode, w.Header.Get("Location"))
 		}
 	}
-	if w, b := do("GET", "/changes?json&after=0", bob, ""); w.StatusCode != 200 || !strings.HasPrefix(b, "[") {
-		t.Error("a program at an older address", w.StatusCode, b)
-	}
-	if w, _ := do("POST", "/elsewhere", "", "on=1&next=/s/recent", form...); w.Header.Get("Location") != "/s/recent" || w.Header.Get("Set-Cookie") == "" {
-		t.Error("sent to an older address", w.StatusCode, w.Header)
+	if w, _ := do("POST", "/s/elsewhere", "", "on=1&next=/s/recent", form...); w.Header.Get("Location") != "/s/recent" || w.Header.Get("Set-Cookie") == "" {
+		t.Error("the box at the top of pages", w.StatusCode, w.Header)
 	}
 	if w, _ := do("GET", "/r/chemistry", "", ""); w.StatusCode != 404 {
 		t.Error("forums", w.StatusCode)

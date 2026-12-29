@@ -15,8 +15,8 @@ func TestBoxes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	save("Tools box", "# Tools\n\n:::navbox\ntitle: Farm tools\nField: [[Plough]] · [[Harrow]]\nMore: ![[Tools box]]\n:::\n\nNot shown elsewhere.\n")
-	src := "# Plough\n\n:::infobox\ntitle: The plough\nimage: ![[no.jpg]]\ncaption: A *swing* plough\n## Use\nInvented by: [[Adam|A. <b>]][^a]\nEmpty:\nhttps://example.org/x\n:::\nText after.\n\n![[Tools box]]\n\n![[None]]\n\n[^a]: Ploughs, 1808.\n"
+	save("Tools box", "# Tools\n\n> [!navbox] Farm tools\n> Field: [[Plough]] · [[Harrow]]\n> More: ![[Tools box]]\n\nNot shown elsewhere.\n")
+	src := "# Plough\n\n> [!infobox] The plough\n> image: ![[no.jpg]]\n> caption: A *swing* plough\n> ## Use\n> Invented by: [[Adam|A. <b>]][^a]\n> Empty:\n> https://example.org/x\nText after.\n\n![[Tools box]]\n\n![[None]]\n\n[^a]: Ploughs, 1808.\n"
 	h, err := s.render(src)
 	if err != nil {
 		t.Fatal(err)
@@ -42,29 +42,18 @@ func TestBoxes(t *testing.T) {
 	if got = string(markSelf([]byte(h), "Plough")); !strings.Contains(got, `<a aria-current="page" href="/w/Plough">`) {
 		t.Error("this page is not marked in its box")
 	}
-	// A box that is never closed ends at the blank line.
-	if h, _ = s.render(":::infobox\nA: b\n## None\n\nThe rest.\n"); !strings.Contains(string(h), "<p>The rest.</p>") || strings.Contains(string(h), "None") {
+	if h, _ = s.render("> [!infobox]\n> A: b\n> ## None\n\nThe rest.\n"); !strings.Contains(string(h), "<p>The rest.</p>") || strings.Contains(string(h), "None") {
 		t.Error(h)
 	}
 }
 
-// The two ways to write a box give the same page.
+// A box ends where its quotation does, and other callouts stay quotations.
 func TestQuotedBoxes(t *testing.T) {
 	s, _ := setup(t)
-	for _, c := range [][2]string{
-		{"# Plough\n\n:::infobox\ntitle: The *plough*\nimage: ![[no.jpg]]\n## Use\nMade of: [[Ash]][^a]\nEmpty:\nhttps://example.org/x\n:::\nText after.\n\n[^a]: A note.\n",
-			"# Plough\n\n> [!infobox] The *plough*\n> image: ![[no.jpg]]\n> ## Use\n>\n>Made of: [[Ash]][^a]\n> Empty:\n> https://example.org/x\nText after.\n\n[^a]: A note.\n"},
-		{":::infobox\nA: b\n:::\n\nEnd.\n", "> [!infobox]\n> A: b\n\nEnd.\n"},
-		{":::infobox\ntitle: Ash\nA: b\n:::\n", "> [!INFOBOX]- Ash\n> A: b\n"},
-		{":::navbox\ntitle: Tools\n:::\n\n> A quotation.\n", ">[!navbox] Tools\r\n\r\n> A quotation.\r\n"},
-	} {
-		old, err := s.render(c[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		if h, err := s.render(c[1]); err != nil || h != old || !strings.Contains(string(h), "<table>") {
-			t.Errorf("%v\n%s\nis not\n%s", err, h, old)
-		}
+	a, _ := s.render("> [!infobox] Ash\n> A: b\n")
+	b, _ := s.render(">[!INFOBOX]- Ash\r\n>A: b\r\n>\r\n")
+	if a != b || !strings.Contains(string(a), "<table>") {
+		t.Errorf("%s\nis not\n%s", a, b)
 	}
 	if h, _ := s.render("> [!infobox]\n> # Ash\n> ###### Facts\n> | Kind | Tree |\n> | - | - |\n> | Wood | hard |\n"); !strings.Contains(string(h), "<blockquote>") || !strings.Contains(string(h), "<td>hard</td>") {
 		t.Error("a theme's infobox lost its table", h)

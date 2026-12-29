@@ -120,6 +120,7 @@ type placed struct {
 	of              string // the treatise it is a part of
 	words           int    // how many it has, where all of it is short; else 0
 	head            string // the capitals it opens with
+	bare, subject   string // of its title: Mortier and Chimie in Mortier (Chimie)
 }
 
 var (
@@ -128,6 +129,7 @@ var (
 	mapParent  = regexp.MustCompile(`^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]\. \[[\[@]`)
 	mapCite    = regexp.MustCompile(`^(?:\[\[[^\]]+\]\]\. )*\[@[^\s,\]]+,? (?:(\d+):|\pL[^:\],]*:)?(\d+)[^\]]*\]`) // [@eb3, 4:861]
 	mapSubject = regexp.MustCompile(` \([^()]*, ([^()]+)\)$`)
+	mapNote    = regexp.MustCompile(` \((?:[^(),]*, )?([^()]+)\)$`) // also (Chimie) alone
 )
 
 // place reads from the first lines of a text where its source has it: "[[Work]], vol. 4, p. [861](...)".
@@ -176,12 +178,33 @@ func roman(s string) (n int) {
 var unaccent = strings.NewReplacer("à", "a", "á", "a", "â", "a", "ä", "a", "å", "a", "æ", "ae", "ç", "c", "è", "e", "é", "e", "ê", "e", "ë", "e",
 	"ì", "i", "í", "i", "î", "i", "ï", "i", "ñ", "n", "ò", "o", "ó", "o", "ô", "o", "ö", "o", "ø", "o", "œ", "oe", "ù", "u", "ú", "u", "û", "u", "ü", "u", "ß", "ss", "ḥ", "h", "ṣ", "s", "’", "", "'", "", "‘", "")
 
-// bareTitle is a title without the language in front and the subject behind: Mortier of fr/Mortier (Méthodique, Chimie).
+// readSubjects takes the subject that stands behind each title: Chimie in Mortier (Chimie). One behind a comma counts
+// everywhere, and a single word only in a work made of dictionaries, where nearly all titles have one.
+func readSubjects(all []*placed) {
+	n, re := 0, mapSubject
+	for _, p := range all {
+		if mapNote.MatchString(p.title) {
+			n++
+		}
+	}
+	if n*10 >= len(all)*9 {
+		re = mapNote
+	}
+	for _, p := range all {
+		if m := re.FindStringSubmatchIndex(p.title); m != nil {
+			p.bare, p.subject = p.title[:m[0]], p.title[m[2]:m[3]]
+		} else {
+			p.bare = p.title
+		}
+	}
+}
+
+// bareTitle is a title without the language in front.
 func bareTitle(t string) string {
 	if i := strings.IndexByte(t, '/'); i == 2 {
 		t = t[3:]
 	}
-	return mapSubject.ReplaceAllString(t, "")
+	return t
 }
 
 func initial(key string) rune {
@@ -410,12 +433,13 @@ func readBooks(q queryer, name, before string) ([]book, error) {
 		}
 	}
 	newestOnes = nil
+	readSubjects(all)
 
 	if all, err = readPlaces(q, all, sourced); err != nil {
 		return nil, err
 	}
 	for _, p := range all {
-		p.key = unaccent.Replace(fold(bareTitle(p.title)))
+		p.key = unaccent.Replace(fold(bareTitle(p.bare)))
 		p.letter = initial(p.key)
 	}
 	bySubject(all)
@@ -510,7 +534,7 @@ func readPlaces(q queryer, all []*placed, sourced bool) ([]*placed, error) {
 			if p.place(t); len(t) < len(head) {
 				p.words, p.head = shortWords(t)
 			}
-			if sourced && !p.found && !mapSubject.MatchString(p.title) {
+			if sourced && !p.found && p.subject == "" {
 				continue // a list, or a page about a volume; an article of a subject may have no page number
 			}
 			keep = append(keep, p)
@@ -524,7 +548,7 @@ func readPlaces(q queryer, all []*placed, sourced bool) ([]*placed, error) {
 func bySubject(all []*placed) {
 	n := 0
 	for _, p := range all {
-		if mapSubject.MatchString(p.title) {
+		if p.subject != "" {
 			n++
 		}
 	}
@@ -532,11 +556,7 @@ func bySubject(all []*placed) {
 		return
 	}
 	for _, p := range all {
-		if m := mapSubject.FindStringSubmatch(p.title); m != nil {
-			p.group = m[1]
-		} else {
-			p.group = "Other"
-		}
+		p.group = cmp.Or(p.subject, "Other")
 	}
 }
 

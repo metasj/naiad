@@ -289,7 +289,7 @@ func languageData(s *Server, _ *http.Request, _ *User, page string, d map[string
 		if w != nil {
 			name = w.Name
 		}
-		if m := workNote.FindStringSubmatch(label); m != nil && slices.Contains(strings.Fields(fold(name)), fold(m[2])) {
+		if m := workNote.FindStringSubmatch(label); m != nil && slices.Contains(strings.Fields(fold(unaccented(name))), fold(unaccented(m[2]))) {
 			label = m[1] + "(" + m[3] // "Horloge (Méthodique, Marine)" stands behind the name of the work already
 		}
 		k := slices.IndexFunc(out[i].Works, func(x *otherWork) bool { return x.Name == name })
