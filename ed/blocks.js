@@ -44,7 +44,7 @@ function scanRange(doc,fromLine,toLine,startFence=""){
     const head=cells(t), dl=cells(d.text); if(head.length!=dl.length) continue
     const rows=[{at:0,c:head},{at:d.from-l.from,c:dl}]; let to=d.to, k=n+2
     for(;k<=doc.lines;k++){const r=doc.line(k);if(!r.text.trim()||BLOCK.test(r.text))break;rows.push({at:r.from-l.from,c:cells(r.text)});to=r.to}
-    out.push({kind:"table",from:l.from,to,rows,align:dl.map(c=>/^:.*:$/.test(c.raw)?"center":/:$/.test(c.raw)?"right":"")})
+    out.push({kind:"table",from:l.from,to,rows,align:dl.map(c=>/^:.*:$/.test(c.raw)?"center":/:$/.test(c.raw)?"right":""),text:doc.sliceString(l.from,to)})
     n=k-1
   }
   return {list:out,fences,endLine:n-1}
@@ -55,12 +55,13 @@ function hasFence(doc,from,to){
   for(let n=doc.lineAt(from).number, end=doc.lineAt(to).number;n<=end;n++) if(FENCE.test(doc.line(n).text)) return true
   return false
 }
+const sameBlock=(a,b)=>a.kind==b.kind&&a.from==b.from&&a.to==b.to&&(a.kind=="table"?a.text==b.text:a.file==b.file&&a.px==b.px)
 export function updateScan(v,tr){
   let oldA=Infinity, oldB=-1, newA=Infinity, newB=-1
   tr.changes.iterChangedRanges((fa,ta,fb,tb)=>{if(fa<oldA)oldA=fa;if(ta>oldB)oldB=ta;if(fb<newA)newA=fb;if(tb>newB)newB=tb})
-  if(oldB<0) return v
+  if(oldB<0) return {...v,dirty:false}
   const doc=tr.state.doc
-  if(hasFence(tr.startState.doc,oldA,oldB)||hasFence(doc,newA,newB)) return scanRange(doc,1,doc.lines)
+  if(hasFence(tr.startState.doc,oldA,oldB)||hasFence(doc,newA,newB)) return {...scanRange(doc,1,doc.lines),dirty:true}
   const fences=v.fences.map(f=>({from:tr.changes.mapPos(f.from),mark:f.mark}))
   let l1=Math.max(1,doc.lineAt(newA).number-1), l2=Math.min(doc.lines,doc.lineAt(newB).number+1)
   const mapped=v.list.map(b=>({b,from:tr.changes.mapPos(b.from,-1),to:tr.changes.mapPos(b.to,1)}))
@@ -77,8 +78,14 @@ export function updateScan(v,tr){
   for(const f of fences){if(f.from>=startPos)break;if(!startFence)startFence=f.mark;else if(f.mark==startFence)startFence=""}
   const res=scanRange(doc,l1,l2,startFence), endPos=doc.line(Math.max(l2,res.endLine)).to
   const shift=m=>({...m.b,from:tr.changes.mapPos(m.b.from),to:tr.changes.mapPos(m.b.to)})
-  const list=[...mapped.filter(m=>m.to<startPos).map(shift),...res.list,...mapped.filter(m=>m.from>endPos).map(shift)]
-  return {list,fences}
+  const before=[], replaced=[], after=[]
+  for(const m of mapped){
+    if(m.to<startPos) before.push(shift(m))
+    else if(m.from>endPos) after.push(shift(m))
+    else replaced.push(shift(m))
+  }
+  const dirty=replaced.length!=res.list.length||replaced.some((b,i)=>!sameBlock(b,res.list[i])||(newA<=b.to&&newB>=b.from))
+  return {list:[...before,...res.list,...after],fences,dirty}
 }
 
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
@@ -230,7 +237,7 @@ class Table extends WidgetType{
 const showImg=(b,s)=>s.to<b.from||s.from>b.to||s.from<=b.from&&s.to>=b.to&&!s.empty
 const build=(state,list)=>{const s=state.selection.main
   return Decoration.set(list.filter(b=>b.kind=="table"||showImg(b,s)).map(b=>Decoration.replace({block:true,
-    widget:b.kind=="table"?new Table(b,state.sliceDoc(b.from,b.to)):new Image(b)}).range(b.from,b.to)))}
+    widget:b.kind=="table"?new Table(b,b.text??state.sliceDoc(b.from,b.to)):new Image(b)}).range(b.from,b.to)))}
 const atomicOf=list=>Decoration.set(list.filter(b=>b.kind=="table").map(b=>Decoration.mark({}).range(b.from,b.to)))
 export const blocksField=StateField.define({
   create:s=>{const {list,fences}=scanRange(s.doc,1,s.doc.lines);return {list,fences,deco:build(s,list),atomic:atomicOf(list)}},
@@ -240,7 +247,10 @@ export const blocksField=StateField.define({
       const a=tr.startState.selection.main, b=tr.state.selection.main
       return v.list.some(x=>x.kind=="image"&&showImg(x,a)!=showImg(x,b))?{...v,deco:build(tr.state,v.list)}:v
     }
-    const {list,fences}=updateScan(v,tr)
-    return list.length||v.list.length?{list,fences,deco:build(tr.state,list),atomic:atomicOf(list)}:{...v,list,fences}},
+    const {list,fences,dirty}=updateScan(v,tr)
+    if(!list.length&&!v.list.length) return {...v,list,fences}
+    if(!dirty&&!v.list.some(x=>x.kind=="image"&&!showImg(x,tr.startState.selection.main))&&!list.some(x=>x.kind=="image"&&!showImg(x,tr.state.selection.main)))
+      return {list,fences,deco:v.deco.map(tr.changes),atomic:v.atomic.map(tr.changes)}
+    return {list,fences,deco:build(tr.state,list),atomic:atomicOf(list)}},
   provide:f=>[EditorView.decorations.from(f,v=>v.deco),EditorView.atomicRanges.of(v=>v.state.field(f).atomic)]})
 export const blocks=()=>Prec.high(blocksField)

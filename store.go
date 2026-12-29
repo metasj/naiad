@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -40,8 +41,10 @@ create index if not exists sessions_expires on sessions(expires);
 `
 
 type Store struct {
-	r, w  *sql.DB
-	again sync.Mutex // held by a save that has to start over
+	r, w       *sql.DB
+	again      sync.Mutex   // held by a save that has to start over
+	catalogVer atomic.Int64 // bumped when pages are created, deleted, or restored (for redlink cache invalidation)
+	asideCache renderCache
 }
 
 type Page struct {
@@ -69,7 +72,7 @@ const readers = 8 // connections that read at the same time
 // open opens the wiki file. The cache is for all connections together, so that many readers at once
 // do not need more memory than one.
 func open(path string, cacheMB int) (*Store, error) {
-	w, err := sql.Open("sqlite3", dsn(path, "&_txlock=immediate", max(2, cacheMB/4)))
+	w, err := sql.Open("sqlite3", dsn(path, "&_txlock=immediate&_stmt_cache_size=40", max(2, cacheMB/4)))
 	if err != nil {
 		return nil, err
 	}
@@ -98,8 +101,25 @@ func openReaders(path string, cacheMB, n int) (*sql.DB, error) {
 	return r, err
 }
 
-func fold(t string) string { return strings.ToLower(cleanTitle(t)) }
+func fold(t string) string {
+	t = cleanTitle(t)
+	for i := 0; i < len(t); i++ {
+		if (t[i] >= 'A' && t[i] <= 'Z') || t[i] >= 0x80 {
+			return strings.ToLower(t)
+		}
+	}
+	return t
+}
 func cleanTitle(t string) string {
+	clean := len(t) > 0 && t[0] > ' ' && t[len(t)-1] > ' '
+	for i := 0; clean && i < len(t); i++ {
+		if c := t[i]; c == '_' || c >= 0x80 || c < ' ' || (c == ' ' && t[i-1] == ' ') {
+			clean = false
+		}
+	}
+	if clean {
+		return t
+	}
 	return strings.Join(strings.Fields(strings.ReplaceAll(t, "_", " ")), " ")
 }
 func validTitle(t string) bool {
@@ -143,16 +163,16 @@ func (s *Store) load(title string) (*Page, error) {
 	return p, err
 }
 
-// listed gives the marks and values for "in (...)". It repeats the last name to reach 8, 16, 32 and so on,
+// listed gives the marks and values for "in (...)". It repeats the last value to reach 8, 16, 32 and so on,
 // so that there are only a few different queries, which the connections keep.
-func listed(names []string) (string, []any) {
+func listed[T any](vals []T) (string, []any) {
 	n := 8
-	for n < len(names) {
+	for n < len(vals) {
 		n *= 2
 	}
 	args := make([]any, n)
 	for i := range args {
-		args[i] = names[min(i, len(names)-1)]
+		args[i] = vals[min(i, len(vals)-1)]
 	}
 	return "?" + strings.Repeat(",?", n-1), args
 }
@@ -416,12 +436,12 @@ func unindex(tx *sql.Tx, id int64) error {
 	return nil
 }
 func index(tx *sql.Tx, id int64, title, text string) error {
-	return indexPrepared(tx, id, title, prepared{links: linksOf(text), tags: tagsOf(text), body: plain(text)})
+	return indexWith(tx, id, title, prepared{links: linksOf(text), tags: tagsOf(text), body: plain(text)}, nameID)
 }
 
-func indexPrepared(tx *sql.Tx, id int64, title string, d prepared) error {
+func indexWith(tx *sql.Tx, id int64, title string, d prepared, lookup func(*sql.Tx, string) (int64, error)) error {
 	for _, l := range d.links {
-		n, err := nameID(tx, l)
+		n, err := lookup(tx, l)
 		if err != nil {
 			return err
 		}
@@ -525,12 +545,13 @@ func (s *Store) commitSave(title, author, comment string, d prepared, existed bo
 		return nil, false, err
 	}
 	defer tx.Rollback()
+	created := false
 	p, err := findIn(tx, title)
 	if err == sql.ErrNoRows {
 		if existed {
 			return nil, true, nil
 		}
-		p.Title = title
+		created, p.Title = true, title
 		if p.Name, err = nameID(tx, fold(title)); err != nil {
 			return nil, false, err
 		}
@@ -560,11 +581,17 @@ func (s *Store) commitSave(title, author, comment string, d prepared, existed bo
 	if _, err = tx.Exec(`update pages set rev=? where id=?`, p.Rev, p.ID); err != nil {
 		return nil, false, err
 	}
-	if err = indexPrepared(tx, p.ID, p.Title, d); err != nil {
+	if err = indexWith(tx, p.ID, p.Title, d, nameID); err != nil {
 		return nil, false, err
 	}
+	if err = tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	if created {
+		s.catalogVer.Add(1)
+	}
 	p.Text = d.text
-	return p, false, tx.Commit()
+	return p, false, nil
 }
 
 // setDeleted hides a page from everyone but admins, or brings it back.
@@ -593,7 +620,11 @@ func (s *Store) setDeleted(p *Page, del bool) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	s.catalogVer.Add(1)
+	return nil
 }
 
 // ftsQuery turns what someone typed into a safe search: words are all
@@ -635,7 +666,11 @@ func (s *Store) search(q string, limit int) (hits []Hit, n int, err error) {
 	}
 	ids, seen := []int64{}, map[int64]bool{}
 	run := func(match string, count bool) error {
-		rows, err := s.r.Query(`select rowid, count(*) over () from (select rowid, bm25(search,8,1) b from search where search match ? limit ?) order by b limit ?`, match, rankCap, limit)
+		query := `select rowid, 0 from (select rowid, bm25(search,8,1) b from search where search match ? limit ?) order by b limit ?`
+		if count {
+			query = `select rowid, count(*) over () from (select rowid, bm25(search,8,1) b from search where search match ? limit ?) order by b limit ?`
+		}
+		rows, err := s.r.Query(query, match, rankCap, limit)
 		if err != nil {
 			return err
 		}
@@ -661,11 +696,27 @@ func (s *Store) search(q string, limit int) (hits []Hit, n int, err error) {
 	if err = run("title : ("+m+")", false); err == nil {
 		err = run(m, true)
 	}
-	for _, id := range ids {
+	if err != nil || len(ids) == 0 {
+		return
+	}
+	in, args := listed(ids)
+	rows, e := s.r.Query(`select p.id, p.title, r.text from pages p join revisions r on r.id=p.rev where p.id in (`+in+`) and p.deleted=0`, args...)
+	if e != nil {
+		return nil, 0, e
+	}
+	defer rows.Close()
+	byID := make(map[int64]Hit, len(ids))
+	for rows.Next() {
+		var id int64
 		var h Hit
 		var b []byte
-		if e := s.r.QueryRow(`select p.title, r.text from pages p join revisions r on r.id=p.rev where p.id=? and p.deleted=0`, id).Scan(&h.Title, &b); e == nil {
+		if rows.Scan(&id, &h.Title, &b) == nil {
 			h.Text, _ = unpack(b)
+			byID[id] = h
+		}
+	}
+	for _, id := range ids {
+		if h, ok := byID[id]; ok {
 			hits = append(hits, h)
 		}
 	}
