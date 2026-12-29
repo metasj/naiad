@@ -139,3 +139,21 @@ func TestShortLanguageNames(t *testing.T) {
 		t.Error("the language stands before a word", b)
 	}
 }
+
+// A text that begins with its headword in bold doesn't get it twice, and what stands under "See also" is one small line.
+func TestShortBody(t *testing.T) {
+	s, _ := setup(t)
+	for _, x := range []struct{ text, want, not string }{
+		{"**Reglise** wird bereitet.\n\n## See also\n\nEnglish: [[Liquorice]]\nNachtrag: [[de/Reglise (Nachtrag)|Reglise]]", `">Reglise</a> wird`, "Reglise</a>. "},
+		{"**Die Reglise & Co**, ein Wort.\n\n## See also\n\nEnglish: [[Liquorice]]\n\n", `">Die Reglise &amp; Co</a>, ein`, "Reglise</a>. "},
+		{"Eine Paste.\n\n## See also\n\nEnglish: [[Liquorice]]", `">Reglise</a>. Eine`, "<strong>"},
+		{"REGLISE, a paste.\n\n## See also\n\nSome words, with [[Liquorice]].", `">REGLISE</a>, a`, `class="also"`},
+	} {
+		h, err := s.shortBody(&shortText{title: "Brockhaus/de/Reglise", body: x.text}, shortRow{Name: "Reglise"})
+		b := string(h)
+		small := strings.Contains(b, `<p class="also"><span>English: <a`) && !strings.Contains(b, "See also")
+		if err != nil || !strings.Contains(b, x.want) || strings.Contains(b, x.not) || small == strings.Contains(x.text, "Some words") {
+			t.Errorf("%q gives %s %v", x.text, b, err)
+		}
+	}
+}

@@ -7,4 +7,5 @@
 .def.hit{background:light-dark(#fff3bf,#3b3516);padding:6px 8px;scroll-margin-top:25vh}
 .hw{color:inherit;font-weight:700}.def .leaf{float:right;margin-left:10px;font:13px/1.8 system-ui,sans-serif}.def .leaf a{color:var(--dim)}
 .def .tools{font:14px/1.6 system-ui,sans-serif;color:var(--dim)}.def .tools>*{margin-right:.7em}
+.def .also{font:14px/1.6 system-ui,sans-serif;color:var(--dim);text-indent:0}.def .also span{margin-right:.7em}
 .longer{font:14px/1.45 system-ui,sans-serif;color:var(--dim);margin:3px 0;padding-left:1.2em;break-inside:avoid}
