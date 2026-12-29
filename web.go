@@ -104,7 +104,7 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 	target := string(n.Target)
 	if n.Embed && imageRe.MatchString(target) {
 		if enter {
-			label := string(n.Text(src))
+			label := strings.ReplaceAll(string(n.Text(src)), `\|`, `|`)
 			if label == target {
 				label = ""
 			}
@@ -181,14 +181,27 @@ func (h *headingIDs) Generate(v []byte, _ ast.NodeKind) []byte {
 }
 func (h *headingIDs) Put([]byte) {}
 
-// In a table row the | inside [[Page|words]] must not end the cell.
-var rowLink = regexp.MustCompile(`(\[\[[^\[\]|\n]*[^\[\\\]|\n])\|([^\[\]\n]*\]\])`)
+// In a table row any unescaped | inside [[Page|words]] or ![[img.jpg|120|right]] must not end the cell.
+var rowLink = regexp.MustCompile(`\[\[[^\[\]\n]+\]\]`)
 
 func tables(s string) string {
 	lines := strings.Split(s, "\n")
 	for i, l := range lines {
 		if strings.HasPrefix(strings.TrimSpace(l), "|") && strings.Contains(l, "[[") {
-			lines[i] = rowLink.ReplaceAllString(l, `$1\|$2`)
+			lines[i] = rowLink.ReplaceAllStringFunc(l, func(m string) string {
+				if !strings.Contains(m, "|") {
+					return m
+				}
+				var b strings.Builder
+				b.Grow(len(m) + 4)
+				for j := 0; j < len(m); j++ {
+					if m[j] == '|' && (j == 0 || m[j-1] != '\\') {
+						b.WriteByte('\\')
+					}
+					b.WriteByte(m[j])
+				}
+				return b.String()
+			})
 		}
 	}
 	return strings.Join(lines, "\n")

@@ -45,8 +45,8 @@ export function find(doc){
     if(!t.includes("|")||n==doc.lines||/^( {4}|\t)/.test(t)) continue
     const d=doc.line(n+1); if(!d.text.includes("|")||!DELIM.test(d.text)) continue
     const head=cells(t), dl=cells(d.text); if(head.length!=dl.length) continue
-    const rows=[{at:0,c:head},{at:d.from-l.from,c:dl}]; let to=d.to, k=n+2
-    for(;k<=doc.lines;k++){const r=doc.line(k);if(!r.text.trim()||BLOCK.test(r.text))break;rows.push({at:r.from-l.from,c:cells(r.text)});to=r.to}
+    const rows=[{at:0,c:head,line:t},{at:d.from-l.from,c:dl,line:d.text}]; let to=d.to, k=n+2
+    for(;k<=doc.lines;k++){const r=doc.line(k);if(!r.text.trim()||BLOCK.test(r.text))break;rows.push({at:r.from-l.from,c:cells(r.text),line:r.text});to=r.to}
     out.push({kind:"table",from:l.from,to,rows,align:dl.map(c=>/^:.*:$/.test(c.raw)?"center":/:$/.test(c.raw)?"right":"")})
     n=k-1
   }
@@ -55,7 +55,9 @@ export function find(doc){
 
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
 export const src=f=>"/f/"+encodeURIComponent(f)
-const INLINE=/\\([!-/:-@[-`{-~])|!\[\[([^\]|]+\.(?:jpe?g|png|gif|webp))(?:\\?\|(\d+)?[^\]]*)?\]\]|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/.source
+// Capturing groups 1..15 are built-in inline syntaxes; hooks.inline starts at group 16.
+const INLINE=/\\([!-/:-@[-`{-~])|!\[\[([^\]|]+\.(?:jpe?g|png|gif|webp))(?:\\?\|(\d+)?[^\]]*)?\]\]|!\[([^\]\n]*)\]\(([^)\s]+)\)|\[\^([^\]\s]+)\]|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|~~(.+?)~~|`([^`]+)`|(<br\s*\/?>)|\[([^\]]+)\]\(([^)\s]+)\)/.source
+const HOOK_START=16
 export function inline(raw,into){
   const re=new RegExp([INLINE,...hooks.inline.map(h=>h.re)].join("|"),"gi")
   let at=0
@@ -63,12 +65,16 @@ export function inline(raw,into){
     into.append(raw.slice(at,m.index)); at=m.index+m[0].length
     if(m[1]) into.append(m[1])
     else if(m[2]){const g=el("img");g.src=src(m[2]);g.alt=m[2];if(m[3])g.width=m[3];into.append(g)}
-    else if(m[4]){const s=el("span","cm-atomic-wiki-link",m[5]??m[4].replace(/\\$/,""));into.append(s);exists(pageOf(m[4])).then(ok=>{if(!ok)s.classList.add("missing")})}
-    else if(m[6]) inline(m[6],into.appendChild(el("strong")))
-    else if(m[7]) inline(m[7],into.appendChild(el("em")))
-    else if(m[8]) into.append(el("code","",m[8]))
-    else if(m[9]==null){const i=m.findIndex((x,i)=>i>10&&x!=null);into.append(hooks.inline[i-11].draw(m[i]))}
-    else inline(m[9],into.appendChild(el("span","cm-atomic-link")))
+    else if(m[5]!=null){const g=el("img");g.src=/^(?:https?:|\/|data:)/i.test(m[5])?m[5]:src(named(m[5]));g.alt=m[4]||m[5];into.append(g)}
+    else if(m[6]) into.append(el("sup","cm-fn",m[6]))
+    else if(m[7]){const s=el("span","cm-atomic-wiki-link",m[8]??m[7].replace(/\\$/,""));into.append(s);exists(pageOf(m[7])).then(ok=>{if(!ok)s.classList.add("missing")})}
+    else if(m[9]) inline(m[9],into.appendChild(el("strong")))
+    else if(m[10]) inline(m[10],into.appendChild(el("em")))
+    else if(m[11]) inline(m[11],into.appendChild(el("del")))
+    else if(m[12]) into.append(el("code","",m[12]))
+    else if(m[13]) into.append(el("br"))
+    else if(m[14]!=null) inline(m[14],into.appendChild(el("span","cm-atomic-link")))
+    else {const i=m.findIndex((x,idx)=>idx>=HOOK_START&&x!=null);if(i>=HOOK_START)into.append(hooks.inline[i-HOOK_START].draw(m[i]))}
   }
   into.append(raw.slice(at))
 }
@@ -89,31 +95,58 @@ let active=null // the cell being edited: {view: main editor, dom, r, c, ed: sma
 export const activeEditor=()=>active&&active.ed
 const wide=t=>t.rows[0].c.length
 function show(td,raw){td.dataset.raw=raw;td.replaceChildren();inline(raw,td)}
-export function leave(){if(!active)return;const {ed,td,dom,r,c}=active;active=null;ed.destroy();dom.querySelector(".tools").hidden=true
-  show(td,dom.t.rows[r].c[c]?.raw??"")}
+let sharedBar=null
+function getToolsBar(){
+  if(sharedBar&&sharedBar.isConnected) return sharedBar
+  const bar=el("div","tbl-tools"); bar.hidden=true
+  bar.appendChild(el("span","tbl-pos dim"))
+  for(const [w,label] of [["row","Add row"],["col","Add col"],["moveup","Row ↑"],["movedown","Row ↓"],["align","Align"],["sortasc","Sort ↑"],["sortdesc","Sort ↓"],["delrow","Del row"],["delcol","Del col"],["deltable","Del table"]]){
+    const b=bar.appendChild(el("button","",label));b.type="button";b.onmousedown=e=>e.preventDefault()
+    b.onclick=()=>{if(!active)return;const {view,dom,r,c}=active;leave();change(view,dom,w,r,c)
+      if(!dom.isConnected){view.focus();return}
+      const nr=w=="row"?Math.max(r,1)+1:w=="delrow"?Math.min(dom.t.rows.length-1,Math.max(0,r==2?0:r-1)):w=="moveup"?Math.max(2,r-1):w=="movedown"?Math.min(dom.t.rows.length-1,r+1):r
+      const nc=w=="col"?c+1:w=="delcol"?Math.max(0,c-1):c
+      enter(view,dom,nr,nc,true)}}
+  const tb=document.getElementById("tb")
+  if(tb) tb.after(bar); else document.body.prepend(bar)
+  sharedBar=bar
+  return bar
+}
+function setPosBadge(dom,r,c){
+  const p=getToolsBar().querySelector(".tbl-pos"); if(!p) return
+  const dataRows=Math.max(0,dom.t.rows.length-2), rowLabel=r==0?"H":"R"+(r-1)
+  p.textContent=`${rowLabel} C${c+1} · ${dataRows}×${wide(dom.t)}`
+}
+export function leave(){if(!active)return;const {ed,td,dom,r,c}=active;active=null;ed.destroy();if(sharedBar)sharedBar.hidden=true
+  show(td,dom.t.rows[r]?.c[c]?.raw??"")}
 let inner=()=>[]
 export const setInner=f=>{inner=f}
 
 function enter(view,dom,r,c,end){
   leave()
-  const td=dom.querySelector(`[data-r="${r}"][data-c="${c}"]`); if(!td) return
+  const td=dom.grid?.[r]?.[c]||dom.querySelector(`[data-r="${r}"][data-c="${c}"]`); if(!td) return
   const raw=td.dataset.raw; td.replaceChildren()
   const move=(dr,dc)=>()=>{
     let R=r+dr, C=c+dc, w=wide(dom.t); if(C>=w){C=0;R++} if(C<0){C=w-1;R--} if(R==1)R=dr<0||dc<0?0:2
     if(R<0) return true
-    if(R>=dom.t.rows.length){change(view,dom,"row",dom.t.rows.length-1,0);if(dc)C=0}
+    if(R>=dom.t.rows.length){if(dr>0||dc>0){change(view,dom,"row",dom.t.rows.length-1,0);if(dc)C=0}else return true}
     enter(view,dom,R,C,true);return true}
+  const arrow=dr=>v=>{
+    const sel=v.state.selection.main; if(!sel.empty) return false
+    if(dr<0&&sel.head>0) return false
+    if(dr>0&&sel.head<v.state.doc.length) return false
+    return move(dr,0)()}
   const out=()=>{const p=view.posAtDOM(dom)+dom.t.to-dom.t.from;leave();view.dispatch({selection:{anchor:Math.min(p+1,view.state.doc.length)}});view.focus();return true}
   const ed=new EditorView({parent:td,state:EditorState.create({doc:raw,selection:{anchor:end?raw.length:0},extensions:[
     EditorState.transactionFilter.of(tr=>tr.docChanged&&tr.newDoc.lines>1?[]:tr),
     EditorView.clipboardInputFilter.of(t=>t.replace(/\s+/g," ")),
     keymap.of([{key:"Mod-z",run:()=>undo(view)},{key:"Mod-y",run:()=>redo(view)},{key:"Mod-Shift-z",run:()=>redo(view)}]),
     inner(),
-    keymap.of([{key:"Tab",run:move(0,1),shift:move(0,-1)},{key:"Enter",run:move(1,0)},{key:"Escape",run:out}]),
+    keymap.of([{key:"Tab",run:move(0,1),shift:move(0,-1)},{key:"Enter",run:move(1,0)},{key:"ArrowUp",run:arrow(-1)},{key:"ArrowDown",run:arrow(1)},{key:"Escape",run:out}]),
     EditorView.updateListener.of(u=>{
       if(u.docChanged&&!u.transactions.some(t=>t.annotation(sync))) write(view,dom,r,c,u.state.doc.toString())
-      if(u.focusChanged&&!u.view.hasFocus) setTimeout(()=>{if(active&&active.ed==ed&&!dom.contains(document.activeElement)&&!document.activeElement?.closest(".tb"))leave()},0)})]})})
-  active={view,dom,r,c,ed,td}; dom.querySelector(".tools").hidden=false; ed.focus()
+      if(u.focusChanged&&!u.view.hasFocus) setTimeout(()=>{if(active&&active.ed==ed&&!dom.contains(document.activeElement)&&!document.activeElement?.closest(".tb,.tbl-tools"))leave()},0)})]})})
+  active={view,dom,r,c,ed,td}; getToolsBar().hidden=false; setPosBadge(dom,r,c); ed.focus()
 }
 function write(view,dom,r,c,text){
   const row=dom.t.rows[r], at=view.posAtDOM(dom)+row.at, x=row.c[c], t=barePipe(text.trim())
@@ -122,6 +155,19 @@ function write(view,dom,r,c,text){
   const last=row.c.at(-1), l=view.state.doc.lineAt(at), closed=/[^\\]\|\s*$/.test(l.text)
   view.dispatch({changes:{from:at+(closed?l.text.trimEnd().length:last.z),insert:(closed?"":" |")+"  |".repeat(c-row.c.length)+" "+t+" |"},userEvent:"input.type"})
 }
+
+// Parse cell text for in-editor sorting (strips markdown formatting & footnotes).
+const sortPlain=raw=>raw.replace(/!\[\[[^\]]+\]\]|!\[[^\]]*\]\([^)]+\)|\[\^[^\]]+\]/g,"")
+  .replace(/\[\[[^\]|]+\|([^\]]+)\]\]|\[\[([^\]]+)\]\]/g,(_,a,b)=>a||b)
+  .replace(/[*_`~]/g,"").replace(/\s*\[[a-z0-9 ]+\]/gi,"").trim()
+const sortNum=s=>{
+  const m=s.match(/^\s*(\()?([+\-\u2212])?\s*(?:[$£€¥₹]|US\$)?\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]+))?\s*%?\s*(\))?(?:\s*\(\d{4}\))?\s*$/)
+  if(!m||Boolean(m[1])!=Boolean(m[5])) return NaN
+  let v=Number(m[3].replace(/,/g,"")+(m[4]?"."+m[4]:""))
+  return (m[1]||m[2]=="-"||m[2]=="\u2212")?-v:v
+}
+const sortBlank=s=>/^(\s*|[-–—]+(?:\s*n\/?a)?|n\/?a|unknown)$/i.test(s)
+
 function change(view,dom,what,r,c){
   const t=dom.t, base=view.posAtDOM(dom), doc=view.state.doc, ch=[]
   const line=k=>doc.lineAt(base+t.rows[k].at)
@@ -130,26 +176,56 @@ function change(view,dom,what,r,c){
   if(what=="col") t.rows.forEach((w,k)=>{const x=w.c[c];if(x)ch.push({from:base+w.at+x.z,insert:k==1?"| --- ":"|  "})})
   if(what=="delcol"&&wide(t)>1) t.rows.forEach(w=>{const x=w.c[c];if(!x)return;const l=doc.lineAt(base+w.at).text
     ch.push(l[x.z]=="|"?{from:base+w.at+x.a,to:base+w.at+x.z+1}:{from:base+w.at+x.a-1,to:base+w.at+x.z})})
+  if(what=="align"){
+    const cur=t.align[c]||"", next=cur==""?"center":cur=="center"?"right":""
+    const x=t.rows[1].c[c]; if(x) ch.push({from:base+t.rows[1].at+x.from,to:base+t.rows[1].at+x.to,insert:next=="center"?":---:":next=="right"?"---:":"---"})
+  }
+  if((what=="moveup"&&r>2)||(what=="movedown"&&r>=2&&r<t.rows.length-1)){
+    const a=what=="moveup"?r-1:r, b=a+1, la=line(a), lb=line(b)
+    ch.push({from:la.from,to:lb.to,insert:lb.text+"\n"+la.text})
+  }
+  if((what=="sortasc"||what=="sortdesc")&&t.rows.length>3){
+    const dir=what=="sortasc"?1:-1
+    const body=t.rows.slice(2).map((row,i)=>({idx:i,line:row.line,txt:sortPlain(row.c[c]?.raw??"")}))
+    const pinTop=[], pinBot=[]
+    if(body.length>3&&/^(world|global)$/i.test(sortPlain(t.rows[2].c[0]?.raw??""))) pinTop.push(body.shift())
+    if(body.length>2&&/^(total|subtotal|sum|average|mean)\b/i.test(sortPlain(t.rows.at(-1).c[0]?.raw??""))) pinBot.push(body.pop())
+    let nb=0, numCnt=0
+    for(const b of body){if(sortBlank(b.txt))continue;nb++;if(!Number.isNaN(sortNum(b.txt)))numCnt++}
+    const isNum=nb>0&&numCnt/nb>=0.75
+    const col=typeof Intl!="undefined"&&Intl.Collator?new Intl.Collator(undefined,{numeric:true,sensitivity:"base"}):null
+    body.sort((a,b)=>{
+      const ab=sortBlank(a.txt), bb=sortBlank(b.txt); if(ab&&bb)return a.idx-b.idx; if(ab)return 1; if(bb)return -1
+      let d=0
+      if(isNum){const an=sortNum(a.txt),bn=sortNum(b.txt);d=Number.isNaN(an)?1:Number.isNaN(bn)?-1:an-bn}
+      else d=col?col.compare(a.txt,b.txt):a.txt.localeCompare(b.txt)
+      return d?d*dir:a.idx-b.idx
+    })
+    const first=line(2), last=line(t.rows.length-1)
+    ch.push({from:first.from,to:last.to,insert:[...pinTop,...body,...pinBot].map(x=>x.line).join("\n")})
+  }
   if(what=="deltable") ch.push({from:base,to:Math.min(base+t.to-t.from+1,doc.length)})
   if(ch.length) view.dispatch({changes:ch,userEvent:"input"})
 }
 function draw(dom,view){
-  const t=dom.t, table=el("table"), w=wide(t)
+  const t=dom.t, table=el("table"), w=wide(t), grid=[]
   t.rows.forEach((row,r)=>{if(r==1)return
-    const tr=table.appendChild(el("tr"))
-    for(let c=0;c<w;c++){const td=tr.appendChild(el(r?"td":"th"));td.dataset.r=r;td.dataset.c=c;if(t.align[c])td.style.textAlign=t.align[c];show(td,row.c[c]?.raw??"")}})
-  dom.querySelector("table")?.remove(); dom.append(table)
-  dom.shape=t.rows.length+"x"+w+t.align
+    const tr=table.appendChild(el("tr")), cellsRow=[]
+    for(let c=0;c<w;c++){const td=tr.appendChild(el(r?"td":"th"));td.dataset.r=r;td.dataset.c=c;if(t.align[c])td.style.textAlign=t.align[c];show(td,row.c[c]?.raw??"");cellsRow.push(td)}
+    grid[r]=cellsRow})
+  const sc=dom.querySelector(".tbl-scroll")
+  sc.replaceChildren(table)
+  dom.grid=grid
+  dom.rowLines=t.rows.map(row=>row.line)
+  dom.alignKey=t.align.join(",")
+  dom.shape=t.rows.length+"x"+w
 }
 class Table extends WidgetType{
   constructor(b,text){super();this.b=b;this.text=text}
   eq(o){return o.text==this.text}
   toDOM(view){
-    const dom=el("div","tbl"), bar=dom.appendChild(el("div","tools")); bar.hidden=true
-    for(const [w,label] of [["row","Add row"],["col","Add column"],["delrow","Delete row"],["delcol","Delete column"],["deltable","Delete table"]]){
-      const b=bar.appendChild(el("button","",label));b.type="button";b.onmousedown=e=>e.preventDefault()
-      b.onclick=()=>{if(!active)return;const {r,c}=active;leave();change(view,dom,w,r,c)
-        if(dom.isConnected)enter(view,dom,w=="row"?Math.max(r,1)+1:w=="delrow"?Math.max(0,r==2?0:r-1):r,w=="col"?c+1:w=="delcol"?Math.max(0,c-1):c,true);else view.focus()}}
+    const dom=el("div","tbl")
+    dom.appendChild(el("div","tbl-scroll"))
     dom.t=this.b; draw(dom,view)
     dom.addEventListener("mousedown",e=>{const td=e.target.closest("td,th");if(!td||(active&&active.td==td))return
       e.preventDefault();enter(view,dom,+td.dataset.r,+td.dataset.c,true)})
@@ -157,21 +233,58 @@ class Table extends WidgetType{
   updateDOM(dom,view){
     if(!dom.t) return false
     dom.t=this.b
-    if(dom.shape!=this.b.rows.length+"x"+wide(this.b)+this.b.align){if(active&&active.dom==dom){active.ed.destroy();active=null;dom.querySelector(".tools").hidden=true}draw(dom,view);return true}
-    for(const td of dom.querySelectorAll("td,th")){
-      const raw=this.b.rows[td.dataset.r].c[td.dataset.c]?.raw??""
-      if(active&&active.td==td){const now=active.ed.state.doc.toString()
-        if(barePipe(now.trim())!=raw) active.ed.dispatch({changes:{from:0,to:now.length,insert:raw},annotations:sync.of(true)})
-        td.dataset.raw=raw}
-      else if(td.dataset.raw!=raw) show(td,raw)}
+    const w=wide(this.b), shape=this.b.rows.length+"x"+w
+    if(dom.shape!=shape){if(active&&active.dom==dom){active.ed.destroy();active=null;if(sharedBar)sharedBar.hidden=true}draw(dom,view);return true}
+    const alignKey=this.b.align.join(",")
+    if(dom.alignKey!=alignKey){
+      for(let r=0;r<this.b.rows.length;r++){if(r==1||!dom.grid?.[r])continue;for(let c=0;c<w;c++)dom.grid[r][c].style.textAlign=this.b.align[c]||""}
+      dom.alignKey=alignKey
+    }
+    const prevLines=dom.rowLines||[]
+    for(let r=0;r<this.b.rows.length;r++){
+      if(r==1) continue
+      const row=this.b.rows[r]
+      if(prevLines[r]===row.line) continue // O(1) skip for unchanged rows in long tables
+      const cellsRow=dom.grid?.[r]; if(!cellsRow) continue
+      for(let c=0;c<w;c++){
+        const td=cellsRow[c], raw=row.c[c]?.raw??""
+        if(active&&active.td==td){const now=active.ed.state.doc.toString()
+          if(barePipe(now.trim())!=raw) active.ed.dispatch({changes:{from:0,to:now.length,insert:raw},annotations:sync.of(true)})
+          td.dataset.raw=raw}
+        else if(td.dataset.raw!=raw) show(td,raw)
+      }
+    }
+    dom.rowLines=this.b.rows.map(row=>row.line)
     return true}
-  destroy(dom){if(active&&active.dom==dom){active.ed.destroy();active=null}}
+  destroy(dom){if(active&&active.dom==dom){active.ed.destroy();active=null;if(sharedBar)sharedBar.hidden=true}}
   ignoreEvent(){return true}
 }
 
 // Draw cells and boxes again when what they show depends on another part of the page.
 export function redraw(test){for(const x of document.querySelectorAll("#cm .tbl td,#cm .tbl th"))if(test(x.dataset.raw||"")&&!(active&&active.td==x))show(x,x.dataset.raw)
   for(const x of document.querySelectorAll("#cm .box"))x.redraw?.()}
+
+function patchSingleRow(list,tr){
+  if(tr.state.doc.lines!=tr.startState.doc.lines) return null
+  let from=Infinity, to=-1, delta=0
+  tr.changes.iterChangedRanges((fa,ta,fb,tb)=>{from=Math.min(from,fa);to=Math.max(to,ta);delta+=(tb-fb)-(ta-fa)})
+  if(to<0) return null
+  const idx=list.findIndex(b=>b.kind=="table"&&from>=b.from&&to<=b.to)
+  if(idx<0) return null
+  const b=list[idx], l0=tr.state.doc.lineAt(b.from), le=tr.state.doc.lineAt(b.from+(from-b.from))
+  const r=le.number-l0.number
+  if(r<0||r>=b.rows.length||r==1) return null
+  const endLine=tr.state.doc.lineAt(Math.min(tr.state.doc.length,to+delta))
+  if(endLine.number!=le.number) return null
+  if(!le.text.trim()||BLOCK.test(le.text)) return null
+  const newCells=cells(le.text)
+  if(r==0&&newCells.length!=b.rows[1].c.length) return null
+  const rows=b.rows.slice()
+  rows[r]={at:b.rows[r].at,c:newCells,line:le.text}
+  for(let k=r+1;k<rows.length;k++) rows[k]={at:rows[k].at+delta,c:rows[k].c,line:rows[k].line}
+  const nb={...b,to:b.to+delta,rows}
+  return list.map((x,i)=>i<idx?x:i==idx?nb:{...x,from:x.from+delta,to:x.to+delta})
+}
 
 const build=(state,list)=>{const s=state.selection.main
   return Decoration.set([...list.flatMap(b=>b.by?.lines?.(b)||[]),...list.filter(b=>solid(b)||s.to<b.from||s.from>b.to||s.from<=b.from&&s.to>=b.to&&!s.empty).map(b=>Decoration.replace({block:true,
@@ -180,7 +293,7 @@ const solid=b=>b.kind=="table"||b.by?.solid // stays a picture of itself when th
 const field=StateField.define({
   create:s=>{const list=find(s.doc);return {list,deco:build(s,list)}},
   update(v,tr){if(!tr.docChanged&&(!tr.selection||v.list.every(solid)))return v
-    const list=tr.docChanged?find(tr.state.doc):v.list
+    const list=tr.docChanged?(patchSingleRow(v.list,tr)||find(tr.state.doc)):v.list
     return list.length||v.list.length?{list,deco:build(tr.state,list)}:{list,deco:v.deco}},
   provide:f=>[EditorView.decorations.from(f,v=>v.deco),EditorView.atomicRanges.of(v=>Decoration.set(v.state.field(f).list.filter(solid).map(b=>Decoration.mark({}).range(b.from,b.to))))]})
 export const blocks=()=>Prec.high(field)

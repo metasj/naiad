@@ -1,4 +1,88 @@
-table.tbl-sortable th {
+.tbl-wrap {
+  position: relative;
+  overflow-x: auto;
+  max-width: 100%;
+  margin: 0.9em 0;
+  border-radius: 3px;
+}
+
+@media (min-width: 960px) {
+  .tbl-wrap.tbl-wide,
+  .tbl-bar.tbl-wide {
+    width: min(calc(100vw - 48px), 76rem);
+    max-width: none;
+    margin-inline: calc(50% - min(50vw - 24px, 38rem));
+  }
+}
+
+.tbl-wrap.tbl-long {
+  max-height: 75vh;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--line);
+}
+
+.tbl-wrap.tbl-scroll-r {
+  box-shadow: inset -12px 0 10px -10px rgba(0, 0, 0, 0.22);
+}
+
+.tbl-wrap.tbl-scroll-l {
+  box-shadow: inset 12px 0 10px -10px rgba(0, 0, 0, 0.22);
+}
+
+.tbl-wrap.tbl-scroll-l.tbl-scroll-r {
+  box-shadow: inset 12px 0 10px -10px rgba(0, 0, 0, 0.22), inset -12px 0 10px -10px rgba(0, 0, 0, 0.22);
+}
+
+.tbl-wrap > table {
+  display: table;
+  width: 100%;
+  margin: 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.92em;
+  line-height: 1.42;
+}
+
+.tbl-wrap > table th,
+.tbl-wrap > table td {
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  padding: 0.34em 0.6em;
+  vertical-align: top;
+}
+
+.tbl-wrap > table tr > :first-child {
+  border-left: 1px solid var(--line);
+}
+
+.tbl-wrap > table thead tr:first-child > th {
+  border-top: 1px solid var(--line);
+}
+
+.tbl-wrap > table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: light-dark(#f4f6f8, #1d2328);
+  text-align: left;
+  font-family: system-ui, sans-serif;
+  font-size: 0.9em;
+}
+
+.tbl-wrap > table td img {
+  max-width: 140px;
+  max-height: 110px;
+  object-fit: contain;
+  vertical-align: middle;
+}
+
+.tbl-wrap > table td.tbl-num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+table.tbl-sortable thead th:not(.tbl-nosort-col) {
   padding: 0;
   vertical-align: bottom;
 }
@@ -6,41 +90,110 @@ table.tbl-sortable th {
 table.tbl-sortable th > .tbl-sort-btn {
   display: inline-flex;
   align-items: baseline;
+  justify-content: space-between;
   gap: 0.35em;
   width: 100%;
   margin: 0;
-  padding: 0.45em 0.65em;
+  padding: 0.42em 0.6em;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
+  font-weight: 600;
   text-align: inherit;
   cursor: pointer;
 }
 
 table.tbl-sortable th > .tbl-sort-btn:hover,
 table.tbl-sortable th > .tbl-sort-btn:focus-visible {
-  background: rgba(127, 127, 127, 0.1);
+  background: rgba(127, 127, 127, 0.14);
   outline-offset: -2px;
 }
 
 table.tbl-sortable .tbl-sort-ind::after {
   content: "↕";
   font-size: 0.78em;
-  opacity: 0.38;
+  opacity: 0.35;
 }
 
 table.tbl-sortable th[aria-sort="ascending"] .tbl-sort-ind::after {
   content: "▲";
-  opacity: 0.85;
+  opacity: 0.9;
 }
 
 table.tbl-sortable th[aria-sort="descending"] .tbl-sort-ind::after {
   content: "▼";
-  opacity: 0.85;
+  opacity: 0.9;
 }
 
-table.tbl-sortable tr.tbl-total {
+table.tbl-sortable .tbl-sort-ind[data-rank]::before {
+  content: attr(data-rank);
+  font-size: 0.7em;
+  opacity: 0.75;
+  margin-right: 0.15em;
+}
+
+table.tbl-sortable tr.tbl-pinned-top > td {
   font-weight: 600;
-  border-top: 2px solid currentColor;
+  background: light-dark(#f8fafb, #1a2024);
+  border-bottom: 2px solid var(--line);
+}
+
+table.tbl-sortable tr.tbl-total > td {
+  font-weight: 600;
+  background: light-dark(#f8fafb, #1a2024);
+  border-top: 2px solid var(--line);
+}
+
+.tbl-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0.9em 0 -0.5em;
+  font: 13px/1.4 system-ui, sans-serif;
+}
+
+.tbl-filter {
+  font: inherit;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  width: min(18em, 60vw);
+}
+
+.tbl-reset {
+  font: inherit;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.tbl-reset:hover {
+  background: light-dark(#eceff1, #2a3136);
+}
+
+table.tbl-grouped tr.tbl-group-row > td {
+  background: light-dark(#eef2f5, #22292f);
+  font-family: system-ui, sans-serif;
+  font-size: 0.94em;
+  padding-top: 0.48em;
+  padding-bottom: 0.48em;
+}
+
+table.tbl-grouped tr.tbl-subhead > td {
+  background: light-dark(#f6f8fa, #1b2126);
+  font-family: system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 0.86em;
+  color: var(--dim);
+}
+
+article > .tbl-wrap {
+  content-visibility: visible;
 }
