@@ -160,11 +160,11 @@ func suggestListed(s *Store, start string) (out []string, err error) {
 // ---- The archive
 
 type archive struct {
-	Name, Article, Text string // Article and Text are addresses with {}
+	Name, Article, Search, Text string // addresses with {}, but the name
 	NoCopy              bool
 }
 
-var archiveLine = regexp.MustCompile(`(?m)^(article|text|copy):[ \t]*"?(.+?)"?[ \t]*$`)
+var archiveLine = regexp.MustCompile(`(?m)^(article|search|text|copy):[ \t]*"?(.+?)"?[ \t]*$`)
 
 // archive reads the top of the source's page. Only moderators can change these lines.
 func (s *Store) archive(key string) (a archive, err error) {
@@ -191,11 +191,25 @@ func readArchive(t string) (a archive) {
 		case err != nil || u.Scheme != "https" || u.Host == "" || strings.Contains(u.Host, "{") || !strings.Contains(m[2], "{}"):
 		case m[1] == "article":
 			a.Article, a.Name = m[2], strings.TrimPrefix(u.Host, "www.")
+		case m[1] == "search":
+			a.Search = m[2]
 		default:
 			a.Text = m[2]
 		}
 	}
 	return
+}
+
+// address of a text for readers: its page there or, when the list isn't sure which that is ("?"), a search.
+func (a *archive) address(at string) string {
+	pattern := a.Article
+	if words, unsure := strings.CutPrefix(at, "?"); unsure {
+		pattern, at = a.Search, words
+	}
+	if pattern == "" {
+		return ""
+	}
+	return fill(pattern, at)
 }
 
 func fill(pattern, at string) string {
@@ -250,8 +264,10 @@ func (s *Server) whence(x *listing) (map[string]any, error) {
 		return nil, err
 	}
 	d := map[string]any{"X": x, "Archive": a, "Source": sourcePages + x.Key}
-	if a.Article != "" {
-		d["Address"] = fill(a.Article, x.At)
+	d["Address"] = a.address(x.At)
+	if strings.HasPrefix(x.At, "?") {
+		d["Unsure"], a.Text = true, ""
+		d["Archive"] = a
 	}
 	if rec != nil {
 		line := rec.Says
@@ -331,7 +347,7 @@ func (s *Server) takeUp(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, pageURL(p.Title), http.StatusSeeOther)
 		return
 	}
-	if a.NoCopy || a.Text == "" {
+	if a.NoCopy || a.Text == "" || strings.HasPrefix(x.At, "?") {
 		http.Redirect(w, r, pageURL(x.Title)+"?edit", http.StatusSeeOther)
 		return
 	}
@@ -343,7 +359,7 @@ func (s *Server) takeUp(w http.ResponseWriter, r *http.Request) {
 	}
 	show := from
 	if a.Article != "" {
-		show = fill(a.Article, x.At)
+		show = a.address(x.At)
 	}
 	p, _, err := s.save(x.Title, startOnList(s.Store, x.Title)+text, u.Name, "The text as "+show+" has it", 0)
 	if err != nil {

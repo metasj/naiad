@@ -77,17 +77,17 @@ func TestListed(t *testing.T) {
 		t.Error("a list without a page")
 	}
 	st.save("Eleventh", "---\nkind: published\n---\n# Eleventh\n\nThe 11th edition.\n", "mod", "", 0)
-	source := "---\nwork: \"Eleventh\"\nlabel: 11th Ed.\narticle: " + far.URL + "/wiki/1911/{}\ntext: " + far.URL + "/api?t={}\n---\n# Eleventh\n\nEncyclopædia, 1911.\n"
+	source := "---\nwork: \"Eleventh\"\nlabel: 11th Ed.\narticle: " + far.URL + "/wiki/1911/{}\nsearch: " + far.URL + "/find?q={}\ntext: " + far.URL + "/api?t={}\n---\n# Eleventh\n\nEncyclopædia, 1911.\n"
 	if _, _, err := st.save("d/source/eb11", source, "ann", "", 0); err == nil && hasModule("sources") {
 		t.Error("anyone can say where texts are fetched")
 	}
 	st.save("d/source/eb11", source, "mod", "", 0)
-	if n := load("Eleventh", "eb11", "Barley\t3:405\nAALI, Mehemet\t1:2\tAali, Mehemet\nAdam & Eve\t1:9\nWheat\n"); n != 4 {
+	if n := load("Eleventh", "eb11", "Barley\t3:405\nAALI, Mehemet\t1:2\tAali, Mehemet\nAdam & Eve\t1:9\nWheat\nBath\t3:1\t?Bath city\n"); n != 5 {
 		t.Error(n)
 	}
 
 	// Listed: in the contents, in links, in the search box, in overviews.
-	see("", "/w/Eleventh/Contents", "4 titles whose text is in another archive", `href="/w/Eleventh/Barley">Barley</a>`, "AALI, Mehemet")
+	see("", "/w/Eleventh/Contents", "5 titles whose text is in another archive", `href="/w/Eleventh/Barley">Barley</a>`, "AALI, Mehemet")
 	if have, _ := st.exist([]string{"eleventh/barley", "eleventh/rye"}, ""); !have["eleventh/barley"] || have["eleventh/rye"] {
 		t.Error(have)
 	}
@@ -96,6 +96,8 @@ func TestListed(t *testing.T) {
 	}
 	see("", "/Barley", "in other archives", "/w/Eleventh/Barley")
 	// Opened: nothing is stored.
+	see("", "/w/Eleventh/Bath", "Look for it at", far.URL+"/find?q=Bath%20city")
+	see("ann", "/w/Eleventh/Bath", "Start the page here", "!/listed/take")
 	see("", "/w/Eleventh/Barley", "<h1>Barley</h1>", far.URL+"/wiki/1911/Barley", "vol. 3, p. 405", "Sign in", "!/listed/take")
 	see("", "/w/Eleventh/Adam_%26_Eve", far.URL+"/wiki/1911/Adam%20%26%20Eve")
 	see("ann", "/w/Eleventh/Barley", "Bring the text here")
@@ -122,7 +124,7 @@ func TestListed(t *testing.T) {
 	}
 	see("", "/w/Eleventh/Barley?raw", "# Barley\n\n[@eb11, 3:405]\n\nBARLEY, a grain.\n\n## Use\nBeer.\n")
 	see("", "/w/Eleventh/Barley", "Editors can clean it up here", far.URL+"/wiki/1911/Barley")
-	see("", "/w/Eleventh/Contents", "1 pages · 3 titles")
+	see("", "/w/Eleventh/Contents", "1 pages · 4 titles")
 	if _, b := ask("", "GET", "/w/Eleventh/Barley", ""); hasModule("sources") && (!strings.Contains(b, "11th Ed.</a>, vol. 3, p. 405.") || strings.Contains(b, "doc-endnotes")) {
 		t.Error("no line above the title", b)
 	}

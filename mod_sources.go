@@ -243,7 +243,7 @@ func editionText(title, text string) bool {
 	return strings.Contains(title, "/") && editionRe.MatchString(head) || strings.HasPrefix(fold(title), "d/source/") && archiveRe.MatchString(head)
 }
 
-var archiveRe = regexp.MustCompile(`(?m)^(?:article|text|copy):`) // where the module listed fetches texts
+var archiveRe = regexp.MustCompile(`(?m)^(?:article|search|text|copy):`) // where the module listed fetches texts
 var workOf = regexp.MustCompile(`(?m)^work:[ \t]*"?([^"/\n]+?)"?[ \t]*$`)
 var editionRe = regexp.MustCompile(`(?m)^(?:label:[ \t]*\S|hide:[ \t]*$)`)
 var sourceField = regexp.MustCompile(`(?m)^(of|in|short|label):[ \t]*(.+?)[ \t]*$`)
