@@ -148,6 +148,9 @@ func TestListed(t *testing.T) {
 }
 
 func TestOnlyPublicAddresses(t *testing.T) {
+	if a := fill("https://a.org/w?p=Encyclopædia/{}", "Æ & b"); a != "https://a.org/w?p=Encyclop%C3%A6dia/%C3%86%20%26%20b" {
+		t.Error(a)
+	}
 	for a, want := range map[string]bool{"127.0.0.1": false, "10.1.2.3": false, "169.254.169.254": false, "::1": false, "100.64.1.1": false, "fd00::1": false, "0.0.0.0": false, "208.80.154.224": true} {
 		if isPublic(netip.MustParseAddr(a)) != want {
 			t.Error(a)

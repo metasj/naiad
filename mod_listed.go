@@ -199,7 +199,15 @@ func readArchive(t string) (a archive) {
 }
 
 func fill(pattern, at string) string {
-	return strings.ReplaceAll(pattern, "{}", strings.ReplaceAll(url.QueryEscape(at), "+", "%20"))
+	var b strings.Builder // the pattern may hold letters such as æ, which servers refuse in an address
+	for i := range len(pattern) {
+		if c := pattern[i]; c <= ' ' || c > '~' {
+			fmt.Fprintf(&b, "%%%02X", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return strings.ReplaceAll(b.String(), "{}", strings.ReplaceAll(url.QueryEscape(at), "+", "%20"))
 }
 
 // ---- Opening a title that has no page
