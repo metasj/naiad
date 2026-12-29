@@ -1,8 +1,10 @@
 {
  "name": "naiad-editor",
  "private": true,
+ "type": "module",
  "scripts": {
-  "build": "esbuild editor.js --bundle --minify --format=iife --loader:.woff2=dataurl --alias:@codemirror/lang-html=./no-html.js --outfile=../static/editor.js"
+  "build": "esbuild editor.js --bundle --minify --format=iife --loader:.woff2=dataurl --alias:@codemirror/lang-html=./no-html.js --outfile=../static/editor.js",
+  "test": "node --test"
  },
  "dependencies": {
   "@atomic-editor/editor": "^0.6.2",
