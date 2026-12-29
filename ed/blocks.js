@@ -84,10 +84,11 @@ export function updateScan(v,tr){
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
 const src=f=>"/f/"+encodeURIComponent(f)
 const plainImgSrc=d=>/^(?:https?:|\/)/i.test(d)?d:/^\w+:/.test(d)?"":src(named(d.split("/").pop()))
+export const INLINE_RE=/\\([!-/:-@[-`{-~])|!\[\[([^\]|]+\.(?:jpe?g|png|gif|webp))(?:\\?\|(\d+)?[^\]]*)?\]\]|!\[([^\]\n]*)\]\(([^)\s]+)\)|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\[\^([^\]\s]+)\]|~~(.+?)~~|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/gi
+export const INLINE_GROUPS=new RegExp(INLINE_RE.source+"|").exec("").length-1
 export function inline(raw,into,check=exists){
-  const re=/\\([!-/:-@[-`{-~])|!\[\[([^\]|]+\.(?:jpe?g|png|gif|webp))(?:\\?\|(\d+)?[^\]]*)?\]\]|!\[([^\]\n]*)\]\(([^)\s]+)\)|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\[\^([^\]\s]+)\]|~~(.+?)~~|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/gi
   let at=0
-  for(const m of raw.matchAll(re)){
+  for(const m of raw.matchAll(INLINE_RE)){
     into.append(raw.slice(at,m.index)); at=m.index+m[0].length
     if(m[1]) into.append(m[1])
     else if(m[2]){const g=el("img");g.src=src(m[2]);g.alt=m[2];if(m[3])g.width=m[3];into.append(g)}

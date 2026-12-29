@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import {EditorState, EditorSelection, Text} from "@codemirror/state"
-import {cells, barePipe, find, IMAGE, blocksField, cellWriteChange, delcolChanges, inline} from "./blocks.js"
+import {cells, barePipe, find, IMAGE, INLINE_RE, INLINE_GROUPS, blocksField, cellWriteChange, delcolChanges, inline} from "./blocks.js"
 import {cut, tagSummary, wrapChange, lineChanges} from "./format.js"
 import {exists, findLabelled, labelled, _resetLinkCache} from "./links.js"
 
@@ -165,12 +165,19 @@ test("inline renders strikethrough, plain markdown images, footnotes, and missin
 
 // ---- format.js: tagSummary, wrapChange, lineChanges
 
-test("tagSummary parses inline, quoted, and multi-line YAML tags", () => {
+test("tagSummary parses inline, quoted, commented, and multi-line YAML tags", () => {
   assert.equal(tagSummary("tags: [farm, Old_tools]"), "farm, Old_tools")
+  assert.equal(tagSummary("tags: [farm, tools] # keep"), "farm, tools")
   assert.equal(tagSummary("tags:\n  - farmer's tools\n  - a - b\n  - \"c, d\""), "farmer's tools, a - b, c, d")
   assert.equal(tagSummary("id: 7\ntags: redirect\n"), "redirect")
   assert.equal(tagSummary("id: 7\n"), "")
   assert.deepEqual(cut("---\ntags: a\n---\nbody"), ["---\ntags: a\n---\n", "body"])
+})
+
+test("INLINE_GROUPS matches INLINE_RE capture group count", () => {
+  const m = "[a](https://example.org)".match(new RegExp(INLINE_RE.source, "i"))
+  assert.ok(m)
+  assert.equal(m.length - 1, INLINE_GROUPS)
 })
 
 test("wrapChange clamps bounds at doc edges and unwraps selections containing markers", () => {

@@ -241,8 +241,9 @@ func tables(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-// boxes shows a block that another version of Naiad gives a form, :::infobox to :::, as its plain lines.
-func boxes(s string) string {
+// boxes handles :::kind ... ::: blocks outside code fences: either showing their plain lines
+// (keepLines=true, for rendering) or omitting them (keepLines=false, for brief summaries).
+func boxes(s string, keepLines bool) string {
 	if !strings.Contains(s, ":::") {
 		return s
 	}
@@ -257,7 +258,11 @@ func boxes(s string) string {
 			open = i
 		case open >= 0 && t == ":::":
 			for k := open + 1; k < i; k++ {
-				lines[k] = strings.TrimRight(lines[k], " ") + "  " // two spaces keep the line
+				if keepLines {
+					lines[k] = strings.TrimRight(lines[k], " ") + "  " // two spaces keep the line
+				} else {
+					lines[k] = ""
+				}
 			}
 			lines[open], lines[i], open = "", "", -1
 		}
@@ -296,7 +301,7 @@ func (s *Server) layOut(text string) (template.HTML, error) {
 	pc := parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))
 	pc.Set(existKey, exist)
 	var b bytes.Buffer
-	err = md.Convert([]byte(tables(boxes(body))), &b, parser.WithContext(pc))
+	err = md.Convert([]byte(tables(boxes(body, true))), &b, parser.WithContext(pc))
 	return template.HTML(b.String()), err // raw HTML in a page is dropped by goldmark
 }
 
@@ -495,10 +500,7 @@ func snippet(text, q string) string {
 	return string(x[:min(len(x), 240)])
 }
 
-var (
-	sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
-	boxBlock   = regexp.MustCompile(`(?ms)^:::\w.*?^:::[ \t]*$`)
-)
+var sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
 
 // brief gives the first line of a page's own text, passing over notes in italics, pictures, tables and boxes, and its source:
 // the line "source:" at its top, or a line about a publication that comes before the text.
@@ -507,7 +509,7 @@ func brief(text string) (first, source string) {
 	if m := sourceLine.FindStringSubmatch(head); m != nil {
 		source = m[1]
 	}
-	for _, p := range strings.Split(unseen.ReplaceAllString(boxBlock.ReplaceAllString(body, ""), ""), "\n\n") {
+	for _, p := range strings.Split(unseen.ReplaceAllString(boxes(body, false), ""), "\n\n") {
 		p = strings.TrimSpace(p)
 		for strings.HasPrefix(p, "#") {
 			_, p, _ = strings.Cut(p, "\n")
