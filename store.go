@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -42,8 +41,7 @@ create index if not exists sessions_expires on sessions(expires);
 
 type Store struct {
 	r, w       *sql.DB
-	again      sync.Mutex   // held by a save that has to start over
-	catalogVer atomic.Int64 // bumped when pages are created, deleted, or restored (for redlink cache invalidation)
+	again      sync.Mutex // held by a save that has to start over
 	asideCache renderCache
 }
 
@@ -545,13 +543,12 @@ func (s *Store) commitSave(title, author, comment string, d prepared, existed bo
 		return nil, false, err
 	}
 	defer tx.Rollback()
-	created := false
 	p, err := findIn(tx, title)
 	if err == sql.ErrNoRows {
 		if existed {
 			return nil, true, nil
 		}
-		created, p.Title = true, title
+		p.Title = title
 		if p.Name, err = nameID(tx, fold(title)); err != nil {
 			return nil, false, err
 		}
@@ -587,9 +584,6 @@ func (s *Store) commitSave(title, author, comment string, d prepared, existed bo
 	if err = tx.Commit(); err != nil {
 		return nil, false, err
 	}
-	if created {
-		s.catalogVer.Add(1)
-	}
 	p.Text = d.text
 	return p, false, nil
 }
@@ -620,11 +614,7 @@ func (s *Store) setDeleted(p *Page, del bool) error {
 			return err
 		}
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	s.catalogVer.Add(1)
-	return nil
+	return tx.Commit()
 }
 
 // ftsQuery turns what someone typed into a safe search: words are all

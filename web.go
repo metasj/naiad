@@ -500,7 +500,7 @@ func snippet(text, q string) string {
 	_, body := split(text)
 	words := strings.Fields(strings.ToLower(strings.NewReplacer(`"`, "", "*", "").Replace(q)))
 	if len(body) > 4096 {
-		body = snippetWindow(body, words)
+		body = around(body, words)
 	}
 	t := unspace.Replace(strings.Join(strings.Fields(markup.ReplaceAllString(unseen.ReplaceAllString(body, " "), " ")), " "))
 	low := strings.ToLower(t)
@@ -524,129 +524,22 @@ func snippet(text, q string) string {
 	return string(x[:min(len(x), 240)])
 }
 
-func nextComment(s string, i int) (segEnd, next int) {
-	if c := strings.Index(s[i:], "<!--"); c >= 0 {
-		if e := strings.Index(s[i+c+4:], "-->"); e >= 0 {
-			return i + c, i + c + 4 + e + 3
+// around cuts a long text down to the part near the first searched word it holds, or to its beginning.
+func around(body string, words []string) string {
+	body = unseen.ReplaceAllString(body, " ")
+	low, at := strings.ToLower(body), 0
+	if len(low) == len(body) {
+		for _, w := range words {
+			if i := strings.Index(low, w); i >= 0 {
+				at = max(0, i-512)
+				break
+			}
 		}
 	}
-	return len(s), len(s)
+	return strings.ToValidUTF8(body[at:min(len(body), at+4096)], "")
 }
 
-func sliceUTF8(s string, lo, hi int) string {
-	lo, hi = max(0, lo), min(len(s), hi)
-	for lo < hi && !utf8.RuneStart(s[lo]) {
-		lo++
-	}
-	for hi > lo && hi < len(s) && !utf8.RuneStart(s[hi]) {
-		hi--
-	}
-	return s[lo:hi]
-}
-
-// snippetWindow extracts a bounded non-comment slice around the first query term in a large body,
-// avoiding multi-megabyte regex/slice allocations on large search hits.
-func snippetWindow(body string, words []string) string {
-	var head strings.Builder
-	var tail string
-	for i := 0; i < len(body); {
-		segEnd, next := nextComment(body, i)
-		seg := body[i:segEnd]
-		if head.Len() < 4096 {
-			head.WriteString(sliceUTF8(seg, 0, 4096-head.Len()))
-			if next < len(body) && head.Len() < 4096 {
-				head.WriteByte(' ')
-			}
-		}
-		if len(words) == 0 && head.Len() >= 4096 {
-			break
-		}
-		if len(words) > 0 && len(seg) > 0 {
-			overlap := 0
-			for _, w := range words {
-				overlap = max(overlap, len(w))
-			}
-			chunk := max(4096, overlap*2+8)
-			step := max(1, chunk-overlap-4)
-			var lowBuf [4096]byte
-			for off := 0; off < len(seg); off += step {
-				lo := off
-				for lo < len(seg) && !utf8.RuneStart(seg[lo]) {
-					lo++
-				}
-				hi := min(len(seg), off+chunk)
-				for hi > lo && hi < len(seg) && !utf8.RuneStart(seg[hi]) {
-					hi--
-				}
-				piece := seg[lo:hi]
-				var low string
-				ascii := len(piece) <= len(lowBuf)
-				if ascii {
-					for k := 0; k < len(piece); k++ {
-						c := piece[k]
-						if c >= 0x80 {
-							ascii = false
-							break
-						}
-						if c >= 'A' && c <= 'Z' {
-							c += 'a' - 'A'
-						}
-						lowBuf[k] = c
-					}
-				}
-				if !ascii {
-					low = strings.ToLower(piece)
-				}
-				for _, w := range words {
-					var j int
-					if ascii {
-						j = bytes.Index(lowBuf[:len(piece)], []byte(w))
-					} else {
-						j = strings.Index(low, w)
-					}
-					if j >= 0 {
-						pos := lo + min(j, len(piece))
-						var win strings.Builder
-						if pos < 512 {
-							win.WriteString(tail)
-							win.WriteString(sliceUTF8(seg, 0, pos))
-						} else {
-							win.WriteString(sliceUTF8(seg, pos-512, pos))
-						}
-						win.WriteString(sliceUTF8(seg, pos, pos+2048))
-						for k := next; k < len(body) && win.Len() < 2560; {
-							sEnd, nxt := nextComment(body, k)
-							win.WriteByte(' ')
-							win.WriteString(sliceUTF8(body[k:sEnd], 0, 2560-win.Len()))
-							k = nxt
-						}
-						return win.String()
-					}
-				}
-				if hi >= len(seg) {
-					break
-				}
-			}
-		}
-		if len(seg) >= 512 {
-			tail = sliceUTF8(seg, len(seg)-512, len(seg))
-		} else {
-			tail += seg
-			if next < len(body) {
-				tail += " "
-			}
-			if len(tail) > 512 {
-				tail = sliceUTF8(tail, len(tail)-512, len(tail))
-			}
-		}
-		i = next
-	}
-	return head.String()
-}
-
-var (
-	sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
-)
+var sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
 
 // brief gives the first line of a page's own text, passing over notes in italics, pictures, tables and boxes, and its source:
 // the line "source:" at its top, or a line about a publication that comes before the text.

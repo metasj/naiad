@@ -90,12 +90,18 @@ var (
 )
 
 type asideKey struct {
-	hash [32]byte
-	cat  int64
+	hash  [32]byte
+	pages string
+}
+
+// pageSet changes whenever a page is made, deleted or brought back, by this program or by an import beside it.
+func (s *Store) pageSet() (x string, err error) {
+	err = s.r.QueryRow(`select (select ifnull(max(id),0) from pages)||' '||(select count(*)||' '||total(id) from pages where deleted=1)`).Scan(&x)
+	return
 }
 
 // renderCache keeps rendered HTML of heavy pages so repeat views don't re-spawn a subprocess.
-// Keyed by (sha256(text), catalogVer) so redlink changes invalidate it automatically.
+// Keyed by the text and the set of pages, on which the links to missing pages depend.
 type renderCache struct {
 	sync.Mutex
 	m     map[asideKey]template.HTML
@@ -150,7 +156,11 @@ func (s *Server) aside(text string) (template.HTML, error) {
 	if _, ok := failed.Load(key); ok {
 		return tooHeavy, nil
 	}
-	ck := asideKey{key, s.catalogVer.Load()}
+	set, err := s.pageSet()
+	if err != nil {
+		return "", err
+	}
+	ck := asideKey{key, set}
 	if h, ok := s.asideCache.get(ck); ok {
 		return h, nil
 	}
@@ -179,7 +189,7 @@ func (s *Server) aside(text string) (template.HTML, error) {
 	out, err := c.Output()
 	if err == nil {
 		h := template.HTML(out)
-		if s.catalogVer.Load() == ck.cat {
+		if now, _ := s.pageSet(); now == set {
 			s.asideCache.put(ck, h)
 		}
 		return h, nil

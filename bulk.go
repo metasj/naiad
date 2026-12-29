@@ -8,11 +8,10 @@ import (
 // Bulk adds many pages in large transactions. A page whose text has not
 // changed is left alone, so a folder can be imported again after an edit.
 type Bulk struct {
-	s       *Store
-	tx      *sql.Tx
-	n       int
-	names   map[string]int64
-	catalog bool // true if any page in the current transaction was created or revived
+	s     *Store
+	tx    *sql.Tx
+	n     int
+	names map[string]int64
 }
 
 func (s *Store) bulk() *Bulk {
@@ -38,7 +37,6 @@ func (b *Bulk) abort(err error) error {
 	if b.tx != nil {
 		b.tx.Rollback()
 		b.tx = nil
-		b.catalog = false
 		clear(b.names)
 	}
 	return err
@@ -62,24 +60,20 @@ func (b *Bulk) add(title, text string) error {
 		b.tx = tx
 	}
 	var id, name int64
-	var deleted bool
 	var old []byte
-	err := b.tx.QueryRow(`select p.id, p.deleted, r.text from pages p join revisions r on r.id=p.rev where p.title=?`, title).Scan(&id, &deleted, &old)
+	err := b.tx.QueryRow(`select p.id, r.text from pages p join revisions r on r.id=p.rev where p.title=?`, title).Scan(&id, &old)
 	if err == nil {
 		t, _ := unpack(old)
-		if !deleted && t == text {
+		if t == text {
 			return nil
 		}
 		// Older imports stored texts untidied. That needs a new version only where the top was not understood.
 		was, _ := split(t)
-		if now, _ := split(text); !deleted && was == now && tidy(t) == text {
+		if now, _ := split(text); was == now && tidy(t) == text {
 			return nil
 		}
 		if err = unindex(b.tx, id); err != nil {
 			return b.abort(err)
-		}
-		if deleted {
-			b.catalog = true
 		}
 	} else if err == sql.ErrNoRows {
 		if name, err = b.nameID(b.tx, fold(title)); err != nil {
@@ -90,7 +84,6 @@ func (b *Bulk) add(title, text string) error {
 			return b.abort(err)
 		}
 		id, _ = r.LastInsertId()
-		b.catalog = true
 	} else {
 		return b.abort(err)
 	}
@@ -116,14 +109,11 @@ func (b *Bulk) done() error {
 	if b.tx == nil {
 		return nil
 	}
-	tx, cat := b.tx, b.catalog
-	b.tx, b.catalog = nil, false
+	tx := b.tx
+	b.tx = nil
 	if err := tx.Commit(); err != nil {
 		clear(b.names)
 		return err
-	}
-	if cat {
-		b.s.catalogVer.Add(1)
 	}
 	return nil
 }

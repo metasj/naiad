@@ -51,14 +51,10 @@ func TestAsideCacheAndInvalidation(t *testing.T) {
 		t.Fatalf("cached render mismatch: err=%v same=%v", err, h2 == h1)
 	}
 
-	// Creating the linked page bumps catalogVer and invalidates the cached HTML.
-	vBefore := s.catalogVer.Load()
+	// Creating the linked page  invalidates the cached HTML.
 	p, _, err := s.save("Unicorn", "A mythical horse.", "ann", "", 0)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if s.catalogVer.Load() <= vBefore {
-		t.Fatal("catalogVer did not advance on page creation")
 	}
 	h3, err := s.render(long)
 	if err != nil {
@@ -68,7 +64,7 @@ func TestAsideCacheAndInvalidation(t *testing.T) {
 		t.Fatalf("expected Unicorn link to resolve after creation")
 	}
 
-	// Deleting the page bumps catalogVer again so the redlink returns.
+	// Deleting the page brings the mark back.
 	if err := s.setDeleted(p, true); err != nil {
 		t.Fatal(err)
 	}
@@ -81,12 +77,36 @@ func TestAsideCacheAndInvalidation(t *testing.T) {
 	}
 }
 
+// An import beside the running server changes what a kept layout shows.
+func TestAsideCacheSeesOtherPrograms(t *testing.T) {
+	s, _ := setup(t)
+	long := strings.Repeat("The [[Unicorn]].\n\n", 20000)
+	if h, err := s.render(long); err != nil || !strings.Contains(string(h), `class="new"`) {
+		t.Fatal("no missing link", err)
+	}
+	var file string
+	if err := s.r.QueryRow(`select file from pragma_database_list where name='main'`).Scan(&file); err != nil {
+		t.Fatal(err)
+	}
+	other, err := open(file, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { other.r.Close(); other.w.Close() }()
+	if _, _, err := other.save("Unicorn", "x\n", "ann", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := s.render(long); err != nil || strings.Contains(string(h), `class="new"`) {
+		t.Fatal("the link still shows as missing", err)
+	}
+}
+
 func TestRenderCacheConcurrent(t *testing.T) {
 	var c renderCache
 	// Oversized items are skipped.
 	big := make([]byte, asideMaxItem+1)
-	c.put(asideKey{[32]byte{1}, 0}, template.HTML(big))
-	if _, ok := c.get(asideKey{[32]byte{1}, 0}); ok {
+	c.put(asideKey{[32]byte{1}, ""}, template.HTML(big))
+	if _, ok := c.get(asideKey{[32]byte{1}, ""}); ok {
 		t.Fatal("oversized item should not be cached")
 	}
 	// Eviction caps entry count at asideMaxEntries.
@@ -227,9 +247,8 @@ func TestCleanTitleAndFoldFastPath(t *testing.T) {
 	}
 }
 
-func TestBulkNameCacheAndCatalogVer(t *testing.T) {
+func TestBulkNamesAndDeletedPages(t *testing.T) {
 	s, _ := setup(t)
-	v0 := s.catalogVer.Load()
 	b := s.bulk()
 	for i := range 50 {
 		title := "Page " + strconv.Itoa(i)
@@ -240,9 +259,6 @@ func TestBulkNameCacheAndCatalogVer(t *testing.T) {
 	if err := b.done(); err != nil {
 		t.Fatal(err)
 	}
-	if s.catalogVer.Load() <= v0 {
-		t.Fatal("catalogVer did not advance after bulk import")
-	}
 
 	// Verify links and search work for bulk-imported pages.
 	hits, n, err := s.search("Shared Target", 10)
@@ -250,7 +266,7 @@ func TestBulkNameCacheAndCatalogVer(t *testing.T) {
 		t.Fatalf("search after bulk: err=%v n=%d hits=%d", err, n, len(hits))
 	}
 
-	// Soft-delete Page 1 and revive via bulk import; catalogVer must bump.
+	// A page that an admin deleted stays deleted when the same folder is imported again.
 	p, err := s.load("Page 1")
 	if err != nil {
 		t.Fatal(err)
@@ -258,7 +274,6 @@ func TestBulkNameCacheAndCatalogVer(t *testing.T) {
 	if err := s.setDeleted(p, true); err != nil {
 		t.Fatal(err)
 	}
-	v1 := s.catalogVer.Load()
 	b2 := s.bulk()
 	if err := b2.add("Page 1", "Links to [[Shared Target]] and [[Page 0]]."); err != nil {
 		t.Fatal(err)
@@ -266,11 +281,8 @@ func TestBulkNameCacheAndCatalogVer(t *testing.T) {
 	if err := b2.done(); err != nil {
 		t.Fatal(err)
 	}
-	if s.catalogVer.Load() <= v1 {
-		t.Fatal("catalogVer did not advance when bulk import revived deleted page")
-	}
-	if _, err := s.load("Page 1"); err != nil {
-		t.Fatalf("revived Page 1 not loadable: %v", err)
+	if p, err := s.load("Page 1"); err != nil || !p.Deleted {
+		t.Fatal("an unchanged import brought back a deleted page", err)
 	}
 }
 
