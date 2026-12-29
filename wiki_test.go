@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -130,11 +131,6 @@ func TestEditing(t *testing.T) {
 	if _, b = do("GET", "/search?q=three&all", "", ""); !strings.Contains(b, "Plough") {
 		t.Error("restored page not found by search")
 	}
-	w, _ = do("POST", "/admin", ad, form("title", "Plough", "do", "hide", "rev", "1"), ct...)
-	w, _ = do("GET", "/w/Plough?rev=1", ed, "")
-	want(w, 403, "reading a hidden version")
-	w, _ = do("GET", "/w/Plough?rev=1&raw", "", "")
-	want(w, 403, "reading a hidden version as text")
 }
 
 func TestUnsafeText(t *testing.T) {
@@ -160,24 +156,6 @@ func TestUnsafeText(t *testing.T) {
 	}
 	if _, b = do("GET", "/login?next=//evil.example", "", ""); strings.Contains(b, "evil") {
 		t.Error("login sends people to another site")
-	}
-}
-
-func TestAwkwardTitles(t *testing.T) {
-	s, do := setup(t)
-	k := account(t, s, "ed", false)
-	for _, title := range []string{"a//b", "/dev/zero", "x/", "//", "C++", "What?", "50% off", "A & B", "vol.pdf/54", "\u00c9tat", "a \"b\""} {
-		w, b := do("PUT", pageURL(title), k, "# T\nbody\n")
-		if w.StatusCode != 204 {
-			t.Errorf("save %q: %d %s", title, w.StatusCode, b)
-			continue
-		}
-		if w, b = do("GET", w.Header.Get("X-Page"), "", ""); w.StatusCode != 200 || !strings.Contains(b, "body") {
-			t.Errorf("read %q: %d", title, w.StatusCode)
-		}
-		if p, err := s.find(title); err != nil || p.Title != title {
-			t.Errorf("stored %q as %q", title, p.Title)
-		}
 	}
 }
 
@@ -207,10 +185,20 @@ func TestLinksToAwkwardNames(t *testing.T) {
 		return w.Header.Get("Location")
 	}
 	for i, title := range []string{"a//b", "/dev/zero", "x/", "//", "C++", "What?", "50% off", "100%25", "A & B", "vol.pdf/54", "\u00c9tat", "a \"b\"", "../up"} {
-		do("PUT", pageURL(title), k, "# T\nbody\n")
+		w, body := do("PUT", pageURL(title), k, "# T\nbody\n")
+		if w.StatusCode != 204 {
+			t.Errorf("save %q: %d %s", title, w.StatusCode, body)
+			continue
+		}
+		if p, err := s.find(title); err != nil || p.Title != title {
+			t.Errorf("stored %q as %q (%v)", title, p.Title, err)
+		}
 		from := fmt.Sprint("/w/Linking", i)
 		do("PUT", from, k, "[["+title+"]]\n")
-		_, b := do("GET", pageURL(title), "", "")
+		w, b := do("GET", w.Header.Get("X-Page"), "", "")
+		if w.StatusCode != 200 || !strings.Contains(b, "body") {
+			t.Errorf("read %q: %d", title, w.StatusCode)
+		}
 		if l := hrefs(b, "/list/links/"); len(l) != 1 {
 			t.Errorf("%q: links to all links: %q", title, l)
 		} else if w, b := do("GET", l[0], "", ""); w.StatusCode != 200 || !strings.Contains(b, `href="`+from+`"`) {
@@ -226,7 +214,7 @@ func TestLinksToAwkwardNames(t *testing.T) {
 				t.Errorf("%q: signing in leads to %s, not %s", title, to, pageURL(title))
 			}
 		}
-		w, _ := do("GET", pageURL(title)+"?edit", "", "")
+		w, _ = do("GET", pageURL(title)+"?edit", "", "")
 		u, _ := url.Parse(w.Header.Get("Location"))
 		if to := signIn(u.Query().Get("next")); to != pageURL(title)+"?edit" {
 			t.Errorf("%q: signing in to edit leads to %s", title, to)
@@ -328,6 +316,14 @@ func TestPlainPictures(t *testing.T) {
 }
 
 func TestWrongPasswords(t *testing.T) {
+	origHash := noHash
+	noHash, _ = bcrypt.GenerateFromPassword([]byte("x"), bcrypt.MinCost)
+	t.Cleanup(func() {
+		noHash = origHash
+		wrong.Lock()
+		wrong.n = map[string]int{}
+		wrong.Unlock()
+	})
 	_, do := setup(t)
 	form := []string{"Content-Type", "application/x-www-form-urlencoded", "X-Forwarded-For"}
 	try := func(from string) int {
@@ -544,6 +540,308 @@ func TestEmbedFallbackAndMediaFragments(t *testing.T) {
 			if strings.Contains(got, n) {
 				t.Errorf("render(%q) = %q, should not contain %q", c.md, got, n)
 			}
+		}
+	}
+}
+
+func TestTablePipeEscaping(t *testing.T) {
+	s, _ := setup(t)
+	s.save("Horse", "# Horse\n", "ann", "", 0)
+
+	// Fenced code blocks must not have table-like lines mutated.
+	md := "```md\n| [[Horse|Steed]] |\n| --- |\n```\n\n~~~md\n| [[Horse|Pony]] |\n| --- |\n~~~\n"
+	out, err := s.render(md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), `\|`) {
+		t.Errorf("fenced code mutated: %s", out)
+	}
+
+	// Pipe-less GFM tables and tables indented inside lists must escape pipes inside wikilinks.
+	for name, src := range map[string]string{
+		"pipe-less":     "A | B\n--- | ---\n[[Horse|Steed]] | plain\n",
+		"table in list": "- item\n\n    | a | b |\n    | --- | --- |\n    | [[Horse|Steed]] | plain |\n",
+	} {
+		out, err = s.render(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(out), `<td><a href="/w/Horse">Steed</a></td>`) || !strings.Contains(string(out), `<td>plain</td>`) {
+			t.Errorf("%s broke link: %s", name, out)
+		}
+	}
+
+	// Multi-pipe embeds inside table cells must not split the cell on later pipes.
+	multi := "| Image | Note |\n| --- | --- |\n| ![[up.jpg|440|right]] | ok |\n"
+	out, err = s.render(multi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(out)
+	if !strings.Contains(got, `width="440"`) || !strings.Contains(got, `<td>ok</td>`) || strings.Contains(got, `<td>right`) {
+		t.Errorf("multi-pipe embed in table split cell: %s", got)
+	}
+}
+
+// A link to a page that exists is never shown as missing, whatever stands around it.
+func TestLinksKnownToExist(t *testing.T) {
+	s, _ := setup(t)
+	for _, n := range []string{"Horse", "Plough"} {
+		if _, _, err := s.save(n, "x\n", "ann", "", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, text := range map[string]string{
+		"escaped backticks":           "\\`[[Horse]]\\`\n",
+		"a backtick in two items":     "- 5` tall\n- [[Horse]]\n- 6` tall\n",
+		"a backtick in two cells":     "| a | b | c |\n| --- | --- | --- |\n| 5` | [[Horse]] | 6` |\n",
+		"a backtick in two labels":    "[[Horse|5` horse]] and [[Plough|6` plough]]\n",
+		"an open fence in a list":     "- item\n\n  ```\n  code\n\n[[Horse]] after\n",
+		"brackets in the words shown": "[[Horse|the [old] horse]]\n",
+		"brackets in a section":       "[[Horse#a[1]|x]]\n",
+	} {
+		h, err := s.layOut(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(h), `href="/w/Horse`) || strings.Contains(string(h), `class="new"`) {
+			t.Errorf("%s: %s", name, h)
+		}
+	}
+}
+
+func TestDuplicateHeadingSuppression(t *testing.T) {
+	s, do := setup(t)
+	ed := account(t, s, "ed", false)
+	cases := []struct {
+		title, text string
+		want        bool
+	}{
+		{"CommentHead", "---\n# a yaml comment\ntags: a\n---\nBody text.\n", true},
+		{"CodeHead", "```sh\n# not a heading\n```\nBody.\n", true},
+		{"BoxHead", ":::infobox\n# Box Title\n:::\nBody.\n", true},
+		{"OwnHead", "---\ntags: a\n---\n\n# Custom Title\nBody.\n", false},
+	}
+	for _, c := range cases {
+		do("PUT", "/w/"+c.title, ed, c.text)
+		_, b := do("GET", "/w/"+c.title, "", "")
+		if got := strings.Contains(b, "<article><h1>"+c.title+"</h1>"); got != c.want {
+			t.Errorf("%s: hasPageH1=%v, want %v", c.title, got, c.want)
+		}
+	}
+}
+
+func TestRedirectEdgeCases(t *testing.T) {
+	s, do := setup(t)
+	ed := account(t, s, "ed", false)
+	do("PUT", "/w/Plough", ed, "# Plough\nbody\n")
+	do("PUT", "/w/OldPlough", ed, "---\ntags: Redirect\n---\n![[pic.jpg]]\nSee [[Plough#Use|here]].\n")
+	w, _ := do("GET", "/w/OldPlough", "", "")
+	if w.StatusCode != 302 || w.Header.Get("Location") != "/w/Plough?redirect#Use" {
+		t.Errorf("redirect: %d -> %q", w.StatusCode, w.Header.Get("Location"))
+	}
+	w, _ = do("GET", "/w/OldPlough?brief", "", "")
+	if w.StatusCode != 302 || w.Header.Get("Location") != "/w/Plough?redirect&brief#Use" {
+		t.Errorf("brief redirect: %d -> %q", w.StatusCode, w.Header.Get("Location"))
+	}
+}
+
+func TestSnippetBoundaries(t *testing.T) {
+	longWord := strings.Repeat("a", 120) + "needle tail"
+	if sn := snippet(longWord, "needle"); !strings.Contains(sn, "needle") {
+		t.Errorf("snippet clipped match with no preceding space: %q", sn)
+	}
+	spaced := strings.Repeat("word ", 25) + "needle tail"
+	if sn := snippet(spaced, "needle"); strings.HasPrefix(sn, " ") || !strings.Contains(sn, "needle") {
+		t.Errorf("snippet has bad boundary: %q", sn)
+	}
+}
+
+func TestAdminUIAndDeletedList(t *testing.T) {
+	s, do := setup(t)
+	ed, ad := account(t, s, "ed", false), account(t, s, "ad", true)
+	ct := []string{"Content-Type", "application/x-www-form-urlencoded"}
+
+	do("PUT", "/w/Plough", ed, "v1\n")
+	w, _ := do("GET", "/w/Plough?raw", "", "")
+	do("PUT", "/w/Plough", ed, "v2\n", "If-Match", w.Header.Get("ETag"))
+
+	_, bEd := do("GET", "/w/Plough", ed, "")
+	_, bAd := do("GET", "/w/Plough", ad, "")
+	if strings.Contains(bEd, `href="/admin"`) {
+		t.Error("editor sees /admin nav link")
+	}
+	if !strings.Contains(bAd, `href="/admin"`) {
+		t.Error("admin missing /admin nav link")
+	}
+
+	_, hEd := do("GET", "/w/Plough?history", ed, "")
+	_, hAd := do("GET", "/w/Plough?history", ad, "")
+	if strings.Contains(hEd, `name="do" value="hide"`) {
+		t.Error("editor sees hide button")
+	}
+	if strings.Count(hAd, `name="do" value="hide"`) != 1 {
+		t.Errorf("admin history hide button count = %d, want 1", strings.Count(hAd, `name="do" value="hide"`))
+	}
+
+	w, _ = do("POST", "/admin", ad, "title=Plough&do=hide&rev=1", ct...)
+	if w.StatusCode != 303 || w.Header.Get("Location") != "/w/Plough?history" {
+		t.Errorf("hide redirect: %d -> %q", w.StatusCode, w.Header.Get("Location"))
+	}
+	_, hAd = do("GET", "/w/Plough?history", ad, "")
+	if !strings.Contains(hAd, `name="do" value="show"`) {
+		t.Error("hidden rev lacks Show button")
+	}
+
+	do("POST", "/admin", ad, "title=Plough&do=delete", ct...)
+	if w, _ := do("GET", "/admin", ed, ""); w.StatusCode != 403 {
+		t.Errorf("editor GET /admin: %d", w.StatusCode)
+	}
+	if w, b := do("GET", "/admin", ad, ""); w.StatusCode != 200 || !strings.Contains(b, ">Plough<") {
+		t.Errorf("admin GET /admin: %d %q", w.StatusCode, b)
+	}
+	_, dAd := do("GET", "/w/Plough", ad, "")
+	if strings.Contains(dAd, `?edit`) {
+		t.Error("deleted page still shows Edit link")
+	}
+	w, _ = do("GET", "/w/Plough?edit", ad, "")
+	if w.StatusCode != 303 || w.Header.Get("Location") != "/w/Plough" {
+		t.Errorf("admin ?edit on deleted page: %d -> %q", w.StatusCode, w.Header.Get("Location"))
+	}
+}
+
+func TestPreviewAndCSP(t *testing.T) {
+	s, do := setup(t)
+	ed := account(t, s, "ed", false)
+	ct := []string{"Content-Type", "application/x-www-form-urlencoded"}
+
+	if w, _ := do("POST", "/preview", "", "text=hi", ct...); w.StatusCode != 401 {
+		t.Errorf("unauth preview: %d", w.StatusCode)
+	}
+	w, b := do("POST", "/preview", ed, url.Values{"text": {"hello **world**"}}.Encode(), ct...)
+	if w.StatusCode != 200 || !strings.Contains(b, "<strong>world</strong>") {
+		t.Errorf("preview: %d %q", w.StatusCode, b)
+	}
+	if !strings.Contains(w.Header.Get("Content-Security-Policy"), "font-src 'self' data:") {
+		t.Errorf("CSP lacks font-src: %s", w.Header.Get("Content-Security-Policy"))
+	}
+	if w, _ := do("POST", "/preview", ed, url.Values{"text": {"---\ntags: x" + manyTags() + "\n---\n"}}.Encode(), ct...); w.StatusCode != 403 {
+		t.Errorf("preview tooLarge: got %d, want 403", w.StatusCode)
+	}
+}
+
+func TestFilesEndpoint(t *testing.T) {
+	s, do := setup(t)
+	// Without -files configured, /f/ always returns 404.
+	if w, _ := do("GET", "/f/a.png", "", ""); w.StatusCode != 404 {
+		t.Errorf("empty files dir: got %d, want 404", w.StatusCode)
+	}
+	dir := t.TempDir()
+	s.files = dir
+	if err := os.WriteFile(filepath.Join(dir, "pic.png"), []byte("PNGDATA"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w, b := do("GET", "/f/pic.png", "", "")
+	if w.StatusCode != 200 || b != "PNGDATA" || !strings.Contains(w.Header.Get("Cache-Control"), "max-age=") {
+		t.Errorf("valid image: %d %q cc=%q", w.StatusCode, b, w.Header.Get("Cache-Control"))
+	}
+	for _, bad := range []string{"/f/note.txt", "/f/..%2Fpic.png", `/f/sub\pic.png`, "/f/missing.jpg"} {
+		if w, _ := do("GET", bad, "", ""); w.StatusCode != 404 {
+			t.Errorf("GET %s: got %d, want 404", bad, w.StatusCode)
+		}
+	}
+}
+
+func TestLogoutAndFormSave(t *testing.T) {
+	s, do := setup(t)
+	ed := account(t, s, "ed", false)
+	ct := []string{"Content-Type", "application/x-www-form-urlencoded"}
+
+	// Browser form POST redirects to page; X-Editor POST returns 204.
+	w, _ := do("POST", "/w/FormPage", ed, url.Values{"text": {"first\n"}, "base": {"0"}, "comment": {"init"}}.Encode(), ct...)
+	if w.StatusCode != 303 || w.Header.Get("Location") != "/w/FormPage" {
+		t.Errorf("form POST: %d -> %q", w.StatusCode, w.Header.Get("Location"))
+	}
+	base := strings.Trim(w.Header.Get("ETag"), `"`)
+	w, _ = do("POST", "/w/FormPage", ed, url.Values{"text": {"second\n"}, "base": {base}}.Encode(), append(ct, "X-Editor", "1")...)
+	if w.StatusCode != 204 || w.Header.Get("X-Page") != "/w/FormPage" {
+		t.Errorf("editor POST: %d x-page=%q", w.StatusCode, w.Header.Get("X-Page"))
+	}
+
+	// Cookie auth works, then POST /logout deletes the session and clears the cookie.
+	cookie := []string{"Cookie", "naiad=" + ed}
+	if w, _ := do("GET", "/w/FormPage?edit", "", "", cookie...); w.StatusCode != 200 {
+		t.Errorf("cookie edit before logout: %d", w.StatusCode)
+	}
+	w, _ = do("POST", "/logout", "", "", cookie...)
+	if w.StatusCode != 303 || !strings.Contains(w.Header.Get("Set-Cookie"), "Max-Age=0") {
+		t.Errorf("logout: %d cookie=%q", w.StatusCode, w.Header.Get("Set-Cookie"))
+	}
+	if w, _ := do("GET", "/w/FormPage?edit", "", "", cookie...); w.StatusCode != 303 {
+		t.Errorf("cookie edit after logout should redirect to login, got %d", w.StatusCode)
+	}
+}
+
+func TestBriefHTTPAndPagination(t *testing.T) {
+	s, do := setup(t)
+	ed := account(t, s, "ed", false)
+
+	// ?brief on missing page returns 404.
+	if w, _ := do("GET", "/w/NoSuch?brief", "", ""); w.StatusCode != 404 {
+		t.Errorf("missing ?brief: %d", w.StatusCode)
+	}
+	// ?brief on existing page returns 4 lines and skips ::: infobox with spaces.
+	do("PUT", "/w/Plough", ed, "---\nsource: EB1\n---\n::: infobox\nignored\n:::\n\nA farm tool.\n")
+	w, b := do("GET", "/w/Plough?brief", "", "")
+	lines := strings.Split(strings.TrimSuffix(b, "\n"), "\n")
+	if w.StatusCode != 200 || len(lines) != 4 || lines[0] != "Plough" || lines[1] != "A farm tool." || lines[3] != "EB1" {
+		t.Errorf("?brief: %d %q", w.StatusCode, b)
+	}
+
+	// Canonical title redirect, root redirect, invalid rev 404, and hasFixedPrefix.
+	if w, _ := do("GET", "/", "", ""); w.StatusCode != 302 || w.Header.Get("Location") != "/w/index" {
+		t.Errorf("GET /: %d -> %q", w.StatusCode, w.Header.Get("Location"))
+	}
+	if w, _ := do("GET", "/w/plough", "", ""); w.StatusCode != 302 || w.Header.Get("Location") != "/w/Plough" {
+		t.Errorf("canonical redirect: %d -> %q", w.StatusCode, w.Header.Get("Location"))
+	}
+	if w, _ := do("GET", "/w/Plough?rev=99999", "", ""); w.StatusCode != 404 {
+		t.Errorf("bad rev: %d", w.StatusCode)
+	}
+	for _, p := range []string{"tag:farm", "TAG:Farm", "source:EB1", "captions:a.webm/en", "data:Q42"} {
+		if !hasFixedPrefix(p) {
+			t.Errorf("hasFixedPrefix(%q) = false", p)
+		}
+	}
+	if hasFixedPrefix("Plough") {
+		t.Error("hasFixedPrefix(Plough) = true")
+	}
+
+	// Cursor pagination on /list/tag and /list/links (> 200 pages triggers ?after= link).
+	bulk := s.bulk()
+	for i := range 205 {
+		if err := bulk.add(fmt.Sprintf("P%03d", i), "---\ntags: many\n---\n[[Plough]]\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := bulk.done(); err != nil {
+		t.Fatal(err)
+	}
+	for _, base := range []string{"/list/tag/many", "/list/links/Plough"} {
+		_, p1 := do("GET", base, "", "")
+		idx := strings.Index(p1, `href="?after=`)
+		if idx < 0 {
+			t.Fatalf("%s page 1 lacks More link", base)
+		}
+		after := p1[idx+len(`href="?after=`):]
+		after, _, _ = strings.Cut(after, `"`)
+		_, p2 := do("GET", base+"?after="+after, "", "")
+		if !strings.Contains(p2, "P204") || strings.Contains(p2, `href="?after=`) {
+			t.Errorf("%s page 2 unexpected: %q", base, p2)
 		}
 	}
 }

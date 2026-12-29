@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,8 +10,10 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -26,6 +29,32 @@ const usage = `naiad [-db FILE] COMMAND
   token NAME          print a one-year access token for an agent or a tool
 `
 
+var errUsage = errors.New("usage")
+
+func validateArgs(args []string) error {
+	if len(args) == 0 {
+		return errUsage
+	}
+	switch args[0] {
+	case "serve":
+		return nil
+	case "import", "export", "backup", "token":
+		if len(args) >= 2 && args[1] != "" {
+			return nil
+		}
+	case "user":
+		if len(args) >= 2 && args[1] != "" && (len(args) == 2 || len(args) == 3 && args[2] == "admin") {
+			return nil
+		}
+	}
+	for _, m := range modules {
+		if m.Commands[args[0]] != nil {
+			return nil
+		}
+	}
+	return errUsage
+}
+
 func main() {
 	db := flag.String("db", "naiad.db", "wiki file")
 	addr := flag.String("addr", "127.0.0.1:3000", "address to serve on")
@@ -40,92 +69,161 @@ func main() {
 		}
 		return
 	}
-	st, err := open(*db, *cache)
-	check(err)
-	s := &Server{Store: st, name: *name, files: *files}
-	switch flag.Arg(0) {
-	case "serve":
-		log.Printf("serving %s on http://%s", *db, *addr)
-		h := &http.Server{Addr: *addr, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
-		log.Fatal(h.ListenAndServe())
-	case "import":
-		root := flag.Arg(1)
-		n, out := 0, 0
-		b := st.bulk()
-		check(filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() && strings.HasPrefix(d.Name(), ".") && p != root {
-				return filepath.SkipDir
-			}
-			if d.IsDir() || !strings.HasSuffix(p, ".md") {
-				return nil
-			}
-			text, err := os.ReadFile(p)
-			if err != nil {
-				return err
-			}
-			rel, _ := filepath.Rel(root, strings.TrimSuffix(p, ".md"))
-			err = b.add(filepath.ToSlash(rel), string(text))
-			if err == ErrTitle || errors.As(err, new(Refused)) {
-				out++
-				why, _, _ := strings.Cut(strings.TrimPrefix(err.Error(), "Not saved: "), ". ")
-				fmt.Fprintf(os.Stderr, "left out %s: %s\n", p, why)
-				return nil
-			}
-			n++
-			return err
-		}))
-		check(b.done())
-		fmt.Println(n, "pages")
-		if out > 0 {
-			fmt.Println(out, "files left out, named above")
-		}
-	case "export":
-		rows, err := st.r.Query(`select p.title, r.text from pages p join revisions r on r.id=p.rev where p.deleted=0`)
-		check(err)
-		for rows.Next() {
-			var t string
-			var b []byte
-			check(rows.Scan(&t, &b))
-			text, err := unpack(b)
-			check(err)
-			if !filepath.IsLocal(t + ".md") {
-				log.Printf("skipped %q: not a usable file name", t)
-				continue
-			}
-			p := filepath.Join(flag.Arg(1), filepath.FromSlash(t)+".md")
-			check(os.MkdirAll(filepath.Dir(p), 0o755))
-			check(os.WriteFile(p, []byte(text), 0o644))
-		}
-		check(rows.Err())
-	case "backup":
-		_, err := st.w.Exec(`vacuum into ?`, flag.Arg(1))
-		check(err)
-	case "user":
-		pw := secret()[:20]
-		h, err := bcrypt.GenerateFromPassword([]byte(pw), 10)
-		check(err)
-		_, err = st.w.Exec(`insert into users values(?,?,?) on conflict(name) do update set hash=excluded.hash, admin=excluded.admin`, flag.Arg(1), string(h), flag.Arg(2) == "admin")
-		check(err)
-		fmt.Println(pw)
-	case "token":
-		var n string
-		check(st.r.QueryRow(`select name from users where name=?`, flag.Arg(1)).Scan(&n))
-		t, err := s.newSession(n, 365*24*time.Hour)
-		check(err)
-		fmt.Println(t)
-	default:
-		for _, m := range modules {
-			if f := m.Commands[flag.Arg(0)]; f != nil {
-				check(f(s, flag.Args()[1:]))
-				return
-			}
-		}
+	err := run(flag.Args(), *db, *addr, *files, *name, *cache)
+	if errors.Is(err, errUsage) {
 		flag.Usage()
 		os.Exit(2)
 	}
+	check(err)
+}
+
+func run(args []string, db, addr, files, name string, cache int) error {
+	if err := validateArgs(args); err != nil {
+		return err
+	}
+	st, err := open(db, cache)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	s := &Server{Store: st, name: name, files: files}
+	switch args[0] {
+	case "serve":
+		if _, err := static.ReadFile("static/editor.js"); err != nil {
+			log.Print("warning: static/editor.js is not embedded; visual editor unavailable (run: cd ed && npm ci && npm run build)")
+		}
+		log.Printf("serving %s on http://%s", db, addr)
+		h := &http.Server{Addr: addr, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		errCh := make(chan error, 1)
+		go func() {
+			if err := h.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- err
+			}
+			close(errCh)
+		}()
+		select {
+		case err := <-errCh:
+			return err
+		case <-ctx.Done():
+			shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := h.Shutdown(shutCtx); err != nil {
+				return err
+			}
+			return <-errCh
+		}
+	case "import":
+		return importDir(st, args[1])
+	case "export":
+		return exportDir(st, args[1])
+	case "backup":
+		_, err := st.w.Exec(`vacuum into ?`, args[1])
+		return err
+	case "user":
+		admin := len(args) > 2 && args[2] == "admin"
+		pw := secret()[:20]
+		h, err := bcrypt.GenerateFromPassword([]byte(pw), 10)
+		if err != nil {
+			return err
+		}
+		if _, err = st.w.Exec(`insert into users values(?,?,?) on conflict(name) do update set hash=excluded.hash, admin=excluded.admin`, args[1], string(h), admin); err != nil {
+			return err
+		}
+		fmt.Println(pw)
+		return nil
+	case "token":
+		var n string
+		if err := st.r.QueryRow(`select name from users where name=?`, args[1]).Scan(&n); err != nil {
+			return err
+		}
+		t, err := s.newSession(n, 365*24*time.Hour)
+		if err != nil {
+			return err
+		}
+		fmt.Println(t)
+		return nil
+	default:
+		for _, m := range modules {
+			if f := m.Commands[args[0]]; f != nil {
+				return f(s, args[1:])
+			}
+		}
+		return errUsage
+	}
+}
+
+func importDir(st *Store, root string) error {
+	n, out := 0, 0
+	b := st.bulk()
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && strings.HasPrefix(d.Name(), ".") && p != root {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(p, ".md") {
+			return nil
+		}
+		text, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, strings.TrimSuffix(p, ".md"))
+		err = b.add(filepath.ToSlash(rel), string(text))
+		if err == ErrTitle || errors.As(err, new(Refused)) {
+			out++
+			why, _, _ := strings.Cut(strings.TrimPrefix(err.Error(), "Not saved: "), ". ")
+			fmt.Fprintf(os.Stderr, "left out %s: %s\n", p, why)
+			return nil
+		}
+		n++
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if err := b.done(); err != nil {
+		return err
+	}
+	fmt.Println(n, "pages")
+	if out > 0 {
+		fmt.Println(out, "files left out, named above")
+	}
+	return nil
+}
+
+func exportDir(st *Store, dir string) error {
+	rows, err := st.r.Query(`select p.title, r.text from pages p join revisions r on r.id=p.rev where p.deleted=0`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t string
+		var b []byte
+		if err := rows.Scan(&t, &b); err != nil {
+			return err
+		}
+		text, err := unpack(b)
+		if err != nil {
+			return err
+		}
+		if !filepath.IsLocal(t + ".md") {
+			log.Printf("skipped %q: not a usable file name", t)
+			continue
+		}
+		p := filepath.Join(dir, filepath.FromSlash(t)+".md")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 func moreUsage() (t string) {

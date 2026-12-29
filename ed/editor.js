@@ -1,27 +1,29 @@
 import {EditorView, keymap, tooltips, placeholder, drawSelection} from "@codemirror/view"
-import {Compartment, EditorSelection} from "@codemirror/state"
+import {Compartment} from "@codemirror/state"
 import {history, historyKeymap, defaultKeymap, undo, redo} from "@codemirror/commands"
 import {markdown, markdownLanguage, insertNewlineContinueMarkup, deleteMarkupBackward} from "@codemirror/lang-markdown"
-import {inlinePreview, atomicEditorTheme, atomicMarkdownSyntax} from "@atomic-editor/editor"
+import {inlinePreview, atomicEditorTheme, atomicMarkdownSyntax, wikiLinks} from "@atomic-editor/editor"
 import "@atomic-editor/editor/styles.css"
 import "./editor.css"
-import {links} from "./links.js"
+import {links as makeLinks} from "./links.js"
 import {hooks} from "./hooks.js"
-import {blocks, setInner, activeEditor, leave} from "./blocks.js"
+import {blocks, setInner, setOnCell, activeEditor, leave} from "./blocks.js"
+import {cut, tagSummary, wrapChange, lineChanges} from "./format.js"
 
 const $=id=>document.getElementById(id)
-const form=$("edit"), area=form.elements.text, status=$("status"), details=$("details"), meta=$("meta")
-// The lines between --- at the top (id, tags) are edited apart from the text. They are joined again unchanged.
-const cut=t=>{const m=t.match(/^---\n([\s\S]*?\n)?---(\n|$)/);return m?[m[0],t.slice(m[0].length)]:["",t]}
+const form=$("edit"), area=form.elements.text, status=$("status"), meta=$("meta")
 let head="", shown=""
-const setHead=h=>{head=h;meta.value=shown=h.replace(/^---\n/,"").replace(/\n?---\n?$/,"")
-  $("tags").textContent=(shown.match(/^tags:\s*(.+)$/m)||[,""])[1]}
+const showTags=()=>{$("tags").textContent=tagSummary(meta.value)}
+const setHead=h=>{head=h;meta.value=shown=h.replace(/^---\n/,"").replace(/\n?---\n?$/,"");showTags()}
 const getHead=()=>meta.value==shown?head:meta.value.trim()?"---\n"+meta.value.trim()+"\n---\n":""
 const text=()=>getHead()+view.state.doc.toString()
 
+const links=()=>makeLinks(wikiLinks)
+const saveKey={key:"Mod-s",run:()=>{form.requestSubmit();return true}}
 const lang=()=>markdown({base:markdownLanguage,addKeymap:false})
 const look=[atomicEditorTheme,atomicMarkdownSyntax,EditorView.lineWrapping,EditorView.perLineTextDirection.of(true),EditorView.contentAttributes.of({spellcheck:"true"})]
-setInner(()=>[keymap.of([...marks(),...defaultKeymap.filter(k=>k.key!="Enter")]),lang(),look,inlinePreview(),links()])
+setInner(()=>[keymap.of([saveKey,...marks(),...defaultKeymap.filter(k=>k.key!="Enter")]),lang(),look,inlinePreview(),links()])
+setOnCell(on=>$("tb").classList.toggle("cell",on))
 const visual=()=>[look,inlinePreview(),blocks(),hooks.visual.map(f=>f())], source=()=>[look,EditorView.editorAttributes.of({class:"source"})]
 const mode=new Compartment()
 const key="draft:"+location.pathname
@@ -38,7 +40,7 @@ if(/^\s*# /.test(body)) document.querySelector("main>h1")?.remove() // the text 
 // Start on the first empty line, so that no heading or link opens up as Markdown.
 const blank=body.search(/^$/m)
 const view=new EditorView({doc:body,selection:{anchor:blank<0?body.length:blank},parent:$("cm"),extensions:[
-  keymap.of([{key:"Mod-s",run:()=>{form.requestSubmit();return true}},...marks(),
+  keymap.of([saveKey,...marks(),
     {key:"Enter",run:insertNewlineContinueMarkup},{key:"Backspace",run:deleteMarkupBackward}]),
   history(),drawSelection(),lang(),links(),placeholder("Write here"),
   keymap.of([...defaultKeymap,...historyKeymap]),
@@ -47,31 +49,29 @@ const view=new EditorView({doc:body,selection:{anchor:blank<0?body.length:blank}
   EditorView.updateListener.of(u=>{if(u.docChanged)changed()}),
   hooks.always.map(f=>f()),mode.of(visual())]})
 ed.view=view
-area.hidden=true; view.focus(); meta.oninput=changed
+area.hidden=true; view.focus(); meta.oninput=()=>{showTags();changed()}
 globalThis.naiadEditor={view,text}
 
 // ---- Toolbar
 
 const now=()=>activeEditor()||view
 function wrap(a,b=a){return v=>{v=v.state?v:now();const s=v.state
-  v.dispatch(s.changeByRange(r=>{
-    if(r.empty&&!a.startsWith("[")){const w=s.wordAt(r.head);if(w)r=w}
-    const t=s.sliceDoc(r.from,r.to), on=s.sliceDoc(r.from-a.length,r.from)==a&&s.sliceDoc(r.to,r.to+b.length)==b&&(a!="*"||s.sliceDoc(r.from-2,r.from)!="**"||s.sliceDoc(r.from-3,r.from)=="***")
-    return on?{changes:[{from:r.from-a.length,to:r.from},{from:r.to,to:r.to+b.length}],range:EditorSelection.range(r.from-a.length,r.to-a.length)}
-      :{changes:{from:r.from,to:r.to,insert:a+t+b},range:EditorSelection.range(r.from+a.length,r.from+a.length+t.length)}}))
+  v.dispatch(s.changeByRange(r=>wrapChange(s,r,a,b)))
   v.focus();return true}}
-function marks(){return [{key:"Mod-b",run:v=>wrap("**")(v)},{key:"Mod-i",run:v=>wrap("*")(v)},{key:"Mod-k",run:v=>link(v)}]}
+// A function and not a const: the editor above is made before this line runs.
+function marks(){return [{key:"Mod-b",run:wrap("**")},{key:"Mod-i",run:wrap("*")},{key:"Mod-k",run:link}]}
 function link(v){v=v.state?v:now();const r=v.state.selection.main,t=v.state.sliceDoc(r.from,r.to)
   // With words selected they become the shown words, and the page title comes next.
   v.dispatch({changes:{from:r.from,to:r.to,insert:t?`[[|${t}]]`:"[[]]"},selection:{anchor:r.from+2}});v.focus();return true}
-const START=/^(#{1,6} |> |[-*+] |\d+[.)] )?/
-function line(prefix){leave();const s=view.state,ch=[],seen=new Set()
-  for(const r of s.selection.ranges) for(let p=r.from;p<=r.to;){const l=s.doc.lineAt(p);p=l.to+1
-    if(seen.has(l.number)||(!l.text.trim()&&r.from!=r.to))continue
-    seen.add(l.number);const old=l.text.match(START)[0], to=old==prefix&&!/^#/.test(prefix)?"":prefix
-    ch.push({from:l.from,to:l.from+old.length,insert:to=="1. "?seen.size+". ":to})}
-  view.dispatch({changes:ch});view.focus()}
-function table(){leave();const s=view.state,l=s.doc.lineAt(s.selection.main.head),empty=!l.text.trim()
+function line(prefix){
+  if(activeEditor()){activeEditor().focus();return}
+  const ch=lineChanges(view.state,prefix)
+  if(ch.length) view.dispatch({changes:ch})
+  view.focus()
+}
+function table(){
+  if(activeEditor()){activeEditor().focus();return}
+  const s=view.state,l=s.doc.lineAt(s.selection.main.head),empty=!l.text.trim()
   const gap=empty?(l.number>1&&s.doc.line(l.number-1).text.trim()?"\n":""):"\n\n"
   const at=l.to+gap.length
   view.dispatch({changes:{from:l.to,insert:gap+"|  |  |\n| --- | --- |\n|  |  |\n"+(l.number<s.doc.lines&&s.doc.line(l.number+1).text.trim()?"\n":"")}})
@@ -89,7 +89,7 @@ $("style").onchange=e=>{line(e.target.value);e.target.value="?"}
 
 try{const d=JSON.parse(localStorage.getItem(key)); if(d&&d.text!=area.value){
   const b=document.createElement("button");b.type="button";b.textContent="Bring back your unsaved text"
-  b.onclick=()=>{ed.put(d.base,d.text);b.remove()};status.append(b)}}catch{}
+  b.onclick=()=>{ed.put(d.base,d.text);changed();b.remove()};status.append(b)}}catch{}
 form.addEventListener("submit",async e=>{
   e.preventDefault(); if(sending) return; sending=ed.sending=true; status.textContent=hooks.words.saving
   for(const f of hooks.before) await f(ed)

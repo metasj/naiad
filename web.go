@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
@@ -70,21 +73,6 @@ func inPath(title string) string {
 
 // ---- Markdown
 
-// pictures lets the ordinary form ![words](name.jpg) show a picture of this wiki, as ![[name.jpg]] does.
-type pictures struct{}
-
-func (pictures) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
-	ast.Walk(doc, func(n ast.Node, enter bool) (ast.WalkStatus, error) {
-		if i, ok := n.(*ast.Image); ok && enter {
-			d := string(i.Destination)
-			if u, err := url.Parse(d); err == nil && u.Scheme == "" && u.Host == "" && !strings.HasPrefix(d, "/") && imageRe.MatchString(u.Path) {
-				i.Destination = []byte("/f/" + url.PathEscape(path.Base(u.Path)))
-			}
-		}
-		return ast.WalkContinue, nil
-	})
-}
-
 type linkRenderer struct {
 	s     *Server
 	exist map[string]bool
@@ -99,12 +87,10 @@ var imageRe = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|webp)$`)
 
 func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter bool) (ast.WalkStatus, error) {
 	n := node.(*wikilink.Node)
-	// In a table the bar inside a link is written \|, and the backslash stays with the target.
-	n.Target, n.Fragment = bytes.TrimSuffix(n.Target, []byte(`\`)), bytes.TrimSuffix(n.Fragment, []byte(`\`))
 	target := string(n.Target)
 	if n.Embed && imageRe.MatchString(target) {
 		if enter {
-			label := string(n.Text(src))
+			label := strings.ReplaceAll(string(n.Text(src)), `\|`, `|`)
 			if label == target {
 				label = ""
 			}
@@ -123,7 +109,7 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 			t, part, _ = strings.Cut(t, "#")
 			href = pageURL(t)
 		}
-		if !l.exist[fold(target)] {
+		if _, miss := n.AttributeString("missing"); miss || (l.exist != nil && !l.exist[fold(target)]) {
 			class = ` class="new"`
 		}
 	}
@@ -145,6 +131,7 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 func basicImage(_ *Server, w util.BufWriter, target, label string, _ bool) {
 	size := ""
 	label, _, _ = strings.Cut(label, "|") // what follows the width is for programs that know more
+	label = strings.TrimSuffix(label, `\`)
 	if px, err := strconv.Atoi(label); err == nil && px > 0 {
 		size = fmt.Sprintf(` width="%d"`, px)
 	}
@@ -181,38 +168,111 @@ func (h *headingIDs) Generate(v []byte, _ ast.NodeKind) []byte {
 }
 func (h *headingIDs) Put([]byte) {}
 
-// In a table row the | inside [[Page|words]] must not end the cell.
-var rowLink = regexp.MustCompile(`(\[\[[^\[\]|\n]*[^\[\\\]|\n])\|([^\[\]\n]*\]\])`)
+// In a table row every | inside [[Page|words]] or ![[pic.jpg|440|right]] must not end the cell.
+var (
+	tableDelim = regexp.MustCompile(`^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$`)
+	tableStop  = regexp.MustCompile("^ {0,3}(#{1,6}\\s|>|```|~~~|[-*+]\\s)")
+)
+
+func escapeRowLinks(line string) string {
+	if !strings.Contains(line, "[[") {
+		return line
+	}
+	var b strings.Builder
+	b.Grow(len(line) + 4)
+	for len(line) > 0 {
+		before, rest, ok := strings.Cut(line, "[[")
+		b.WriteString(before)
+		if !ok {
+			break
+		}
+		inner, after, ok := strings.Cut(rest, "]]")
+		if !ok {
+			b.WriteString("[[")
+			b.WriteString(rest)
+			break
+		}
+		b.WriteString("[[")
+		for j := 0; j < len(inner); j++ {
+			if inner[j] == '|' && (j == 0 || inner[j-1] != '\\') {
+				b.WriteByte('\\')
+			}
+			b.WriteByte(inner[j])
+		}
+		b.WriteString("]]")
+		line = after
+	}
+	return b.String()
+}
 
 func tables(s string) string {
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		if strings.HasPrefix(strings.TrimSpace(l), "|") && strings.Contains(l, "[[") {
-			lines[i] = rowLink.ReplaceAllString(l, `$1\|$2`)
+	if !strings.Contains(s, "[[") || !strings.Contains(s, "|") || !strings.Contains(s, "-") {
+		return s
+	}
+	lines, changed := strings.Split(s, "\n"), false
+	var f fence
+	for i := 0; i < len(lines); i++ {
+		if f.step(lines[i]) {
+			continue
 		}
+		l := lines[i]
+		if !strings.Contains(l, "|") || i+1 >= len(lines) {
+			continue
+		}
+		if d := lines[i+1]; !strings.Contains(d, "|") || !tableDelim.MatchString(d) {
+			continue
+		}
+		if e := escapeRowLinks(l); e != l {
+			lines[i], changed = e, true
+		}
+		k := i + 2
+		for ; k < len(lines); k++ {
+			if strings.TrimSpace(lines[k]) == "" || tableStop.MatchString(lines[k]) {
+				break
+			}
+			if e := escapeRowLinks(lines[k]); e != lines[k] {
+				lines[k], changed = e, true
+			}
+		}
+		i = k - 1
+	}
+	if !changed {
+		return s
 	}
 	return strings.Join(lines, "\n")
 }
 
 // basicBoxes shows a block that another version of Naiad gives a form, :::infobox to :::, as its plain lines.
-func basicBoxes(s string) string {
+func basicBoxes(s string) string { return boxes(s, true) }
+
+// boxes handles :::kind ... ::: blocks outside code fences: either showing their plain lines
+// (keepLines=true, for rendering) or omitting them (keepLines=false, for brief summaries).
+func boxes(s string, keepLines bool) string {
 	if !strings.Contains(s, ":::") {
 		return s
 	}
-	lines, open, fence := strings.Split(s, "\n"), -1, false
+	lines, open, changed := strings.Split(s, "\n"), -1, false
+	var f fence
 	for i, l := range lines {
+		if f.step(l) {
+			continue
+		}
 		switch t := strings.TrimSpace(l); {
-		case strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~"):
-			fence = !fence
-		case fence:
 		case open < 0 && boxMark.MatchString(t):
 			open = i
 		case open >= 0 && t == ":::":
 			for k := open + 1; k < i; k++ {
-				lines[k] = strings.TrimRight(lines[k], " ") + "  " // two spaces keep the line
+				if keepLines {
+					lines[k] = strings.TrimRight(lines[k], " ") + "  " // two spaces keep the line
+				} else {
+					lines[k] = ""
+				}
 			}
-			lines[open], lines[i], open = "", "", -1
+			lines[open], lines[i], open, changed = "", "", -1, true
 		}
+	}
+	if !changed {
+		return s
 	}
 	return strings.Join(lines, "\n")
 }
@@ -240,31 +300,103 @@ func (s *Server) renderInside(text string) (template.HTML, error) {
 	return s.layOut(text)
 }
 
-func (s *Server) layOut(text string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
-	_, body := split(text)
-	names := linksOf(body)
-	exist, to, err := leadOn(s, names)
-	if err != nil {
-		return "", err
+var headKey = parser.NewContextKey()
+
+func (s *Server) layOut(srcText string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
+	head, body := split(srcText)
+	srcStr := body
+	if len(more) == 0 { // who else reads src needs it close to body
+		srcStr = plainBoxes(srcStr)
 	}
-	opts := []goldmark.Option{goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.Footnote, extension.TaskList),
-		goldmark.WithParserOptions(parser.WithAutoHeadingID(), parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199)), parser.WithASTTransformers(util.Prioritized(pictures{}, 100))),
-		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{s, exist, to}, 199)))}
+	srcStr = tables(srcStr)
+	src := []byte(srcStr)
+
+	hasModMD := len(more) > 0
+	for _, m := range modules {
+		if m.Markdown != nil {
+			hasModMD = true
+			break
+		}
+	}
+
+	var exist map[string]bool
+	var to map[string]string
+	var err error
+	if hasModMD {
+		exist, to, err = leadOn(s, linksIn(body))
+		if err != nil {
+			return "", err
+		}
+	}
+	lr := linkRenderer{s: s, exist: exist, to: to}
+	opts := []goldmark.Option{
+		goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.Footnote, extension.TaskList),
+		goldmark.WithParserOptions(parser.WithAutoHeadingID(), parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199))),
+		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(lr, 199))),
+	}
 	for _, m := range modules {
 		if m.Markdown != nil {
 			opts = append(opts, m.Markdown(s, exist)...)
 		}
 	}
-	src := body
-	if len(more) == 0 { // who else reads src needs it close to body
-		src = plainBoxes(src)
-	}
-	src = tables(src)
 	for _, f := range more {
-		opts = append(opts, f(body, src))
+		opts = append(opts, f(body, srcStr))
+	}
+	gm := goldmark.New(opts...)
+	pc := parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))
+	pc.Set(headKey, head)
+	doc := gm.Parser().Parse(text.NewReader(src), parser.WithContext(pc))
+
+	type linkRef struct {
+		node *wikilink.Node
+		name string
+	}
+	var refs []linkRef
+	var names []string
+	seen := map[string]bool{}
+	ast.Walk(doc, func(node ast.Node, enter bool) (ast.WalkStatus, error) {
+		if !enter {
+			return ast.WalkContinue, nil
+		}
+		switch n := node.(type) {
+		case *ast.Image:
+			d := string(n.Destination)
+			if u, err := url.Parse(d); err == nil && u.Scheme == "" && u.Host == "" && !strings.HasPrefix(d, "/") && imageRe.MatchString(u.Path) {
+				n.Destination = []byte("/f/" + url.PathEscape(path.Base(u.Path)))
+			}
+		case *wikilink.Node:
+			// In a table the bar inside a link is written \|, and the backslash stays with the target.
+			n.Target, n.Fragment = bytes.TrimSuffix(n.Target, []byte(`\`)), bytes.TrimSuffix(n.Fragment, []byte(`\`))
+			target := string(n.Target)
+			if !hasModMD && target != "" {
+				f := fold(target)
+				if !(n.Embed && imageRe.MatchString(target)) {
+					refs = append(refs, linkRef{n, f})
+				}
+				if !seen[f] {
+					seen[f] = true
+					names = append(names, f)
+				}
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	if !hasModMD && len(names) > 0 {
+		exist, to, err = leadOn(s, names)
+		if err != nil {
+			return "", err
+		}
+		for _, ref := range refs {
+			if !exist[ref.name] {
+				ref.node.SetAttributeString("missing", true)
+			}
+		}
+		// Re-bind linkRenderer with resolved exist/to for redirect targets and image embeds.
+		opts[2] = goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{s, exist, to}, 199)))
+		gm = goldmark.New(opts...)
 	}
 	var b bytes.Buffer
-	err = goldmark.New(opts...).Convert([]byte(src), &b, parser.WithContext(parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))))
+	err = gm.Renderer().Render(&b, src, doc)
 	return template.HTML(b.String()), err // raw HTML in a page is dropped by goldmark
 }
 
@@ -275,29 +407,44 @@ type User struct {
 	Admin bool
 }
 
+type userCtxKey struct{}
+type reqUser struct {
+	done bool
+	u    *User
+}
+
 func hash(t string) string { h := sha256.Sum256([]byte(t)); return hex.EncodeToString(h[:]) }
 func secret() string       { b := make([]byte, 18); rand.Read(b); return hex.EncodeToString(b) }
 
 func (s *Server) user(r *http.Request) *User {
+	c, _ := r.Context().Value(userCtxKey{}).(*reqUser)
+	if c != nil && c.done {
+		return c.u
+	}
 	t := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if t == "" {
-		if c, err := r.Cookie("naiad"); err == nil {
-			t = c.Value
+		if ck, err := r.Cookie("naiad"); err == nil {
+			t = ck.Value
 		}
 	}
-	if t == "" {
-		return nil
+	var u *User
+	if t != "" {
+		var x User
+		if s.r.QueryRow(`select name, admin from sessions join users on name=user where token=? and expires>?`, hash(t), time.Now().Unix()).Scan(&x.Name, &x.Admin) == nil {
+			u = &x
+		}
 	}
-	u := &User{}
-	if s.r.QueryRow(`select name, admin from sessions join users on name=user where token=? and expires>?`, hash(t), time.Now().Unix()).Scan(&u.Name, &u.Admin) != nil {
-		return nil
+	if c != nil {
+		c.u, c.done = u, true
 	}
 	return u
 }
 
 func (s *Server) newSession(user string, d time.Duration) (string, error) {
+	now := time.Now()
+	s.w.Exec(`delete from sessions where expires<=?`, now.Unix())
 	t := secret()
-	_, err := s.w.Exec(`insert into sessions values(?,?,?)`, hash(t), user, time.Now().Add(d).Unix())
+	_, err := s.w.Exec(`insert into sessions values(?,?,?)`, hash(t), user, now.Add(d).Unix())
 	return t, err
 }
 
@@ -430,13 +577,25 @@ var unspace = strings.NewReplacer(" ,", ",", " .", ".", " )", ")")
 var unseen = regexp.MustCompile(`(?s)<!--.*?-->`)
 
 func snippet(text, q string) string {
-	t := unspace.Replace(strings.Join(strings.Fields(plain(unseen.ReplaceAllString(text, " "))), " "))
+	_, body := split(text)
+	words := strings.Fields(strings.ToLower(strings.NewReplacer(`"`, "", "*", "").Replace(q)))
+	if len(body) > 4096 {
+		body = around(body, words)
+	}
+	t := unspace.Replace(strings.Join(strings.Fields(markup.ReplaceAllString(unseen.ReplaceAllString(body, " "), " ")), " "))
 	low := strings.ToLower(t)
 	at := 0
 	if len(low) == len(t) {
-		for _, w := range strings.Fields(strings.ToLower(strings.NewReplacer(`"`, "", "*", "").Replace(q))) {
+		for _, w := range words {
 			if i := strings.Index(low, w); i > 80 {
-				at = i - 80 + strings.IndexByte(low[i-80:i+1]+" ", ' ')
+				if sp := strings.IndexByte(low[i-80:i], ' '); sp >= 0 {
+					at = i - 80 + sp + 1
+				} else {
+					at = i - 80
+					for at < i && !utf8.RuneStart(t[at]) {
+						at++
+					}
+				}
 				break
 			}
 		}
@@ -445,10 +604,22 @@ func snippet(text, q string) string {
 	return string(x[:min(len(x), 240)])
 }
 
-var (
-	sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
-	boxBlock   = regexp.MustCompile(`(?ms)^:::\w.*?^:::[ \t]*$`)
-)
+// around cuts a long text down to the part near the first searched word it holds, or to its beginning.
+func around(body string, words []string) string {
+	body = unseen.ReplaceAllString(body, " ")
+	low, at := strings.ToLower(body), 0
+	if len(low) == len(body) {
+		for _, w := range words {
+			if i := strings.Index(low, w); i >= 0 {
+				at = max(0, i-512)
+				break
+			}
+		}
+	}
+	return strings.ToValidUTF8(body[at:min(len(body), at+4096)], "")
+}
+
+var sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
 
 // brief gives the first line of a page's own text, passing over notes in italics, pictures, tables and boxes, and its source:
 // the line "source:" at its top, or a line about a publication that comes before the text.
@@ -457,7 +628,7 @@ func brief(text string) (first, source string) {
 	if m := sourceLine.FindStringSubmatch(head); m != nil {
 		source = m[1]
 	}
-	for _, p := range strings.Split(unseen.ReplaceAllString(boxBlock.ReplaceAllString(body, ""), ""), "\n\n") {
+	for _, p := range strings.Split(unseen.ReplaceAllString(boxes(body, false), ""), "\n\n") {
 		p = strings.TrimSpace(p)
 		for strings.HasPrefix(p, "#") {
 			_, p, _ = strings.Cut(p, "\n")
@@ -481,10 +652,14 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 	u := s.user(r)
 	p, err := s.find(title)
 	missing := err != nil || p.Deleted
-	if err == nil && p.Deleted && u != nil && u.Admin && !q.Has("edit") {
+	if err == nil && p.Deleted && u != nil && u.Admin {
+		if q.Has("edit") {
+			http.Redirect(w, r, pageURL(p.Title), http.StatusSeeOther)
+			return
+		}
 		missing = false
 	}
-	if err != nil && !strings.Contains(err.Error(), "no rows") {
+	if err != nil && err != sql.ErrNoRows {
 		fail(w, err)
 		return
 	}
@@ -506,6 +681,22 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 	if !missing {
 		if rev, err = pick(s, p, q); err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+	}
+	if q.Has("raw") && !missing {
+		if etag := fmt.Sprintf(`"%d"`, rev); r.Header.Get("If-None-Match") == etag {
+			var hidden bool
+			if err := s.r.QueryRow(`select hidden from revisions where id=?`, rev).Scan(&hidden); err != nil {
+				fail(w, err)
+				return
+			}
+			if hidden && (u == nil || !u.Admin) {
+				http.Error(w, "An admin has hidden this version.", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNotModified)
 			return
 		}
 	}
@@ -565,6 +756,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var x row
 			rows.Scan(&x.ID, &x.Time, &x.Size, &x.Author, &x.Comment, &x.Hidden)
@@ -573,10 +765,11 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			}
 			l = append(l, x)
 		}
-		rows.Close()
 		s.html(w, r, "history", p.Title, map[string]any{"P": p, "Rows": l})
 	default:
-		if strings.Contains(p.Text, "redirect") && !q.Has("redirect") && rev == p.Rev {
+		tags := tagsOf(p.Text)
+		_, pageBody := split(p.Text)
+		if !q.Has("redirect") && rev == p.Rev {
 			if t, part := redirectOf(p.Text); t != "" && fold(t) != fold(p.Title) {
 				if _, l, _ := leadOn(s.on(p.Title), []string{fold(t)}); l[fold(t)] != "" {
 					var deeper string
@@ -595,11 +788,11 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if q.Has("brief") && missing {
-			http.NotFound(w, r)
-			return
-		}
-		if q.Has("brief") { // title, first line, last change and source, for lines and screens that can take no more
+		if q.Has("brief") {
+			if missing {
+				http.NotFound(w, r)
+				return
+			}
 			var at int64
 			if err := s.r.QueryRow(`select time from revisions where id=?`, rev).Scan(&at); err != nil {
 				fail(w, err)
@@ -618,13 +811,13 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
-		back, _, err := s.linked(p, title, 0, 1)
+		back, _, err := s.linked(p, 0, 1)
 		if err != nil {
 			fail(w, err)
 			return
 		}
-		s.html(w, r, "view", p.Title, map[string]any{"P": p, "Body": body, "Tags": tagsOf(p.Text), "Back": back, "Missing": missing, "Old": rev != p.Rev,
-			"Rev": rev, "Heading": !strings.Contains("\n"+p.Text, "\n# ")})
+		s.html(w, r, "view", p.Title, map[string]any{"P": p, "Body": body, "Tags": tags, "Back": back, "Missing": missing, "Old": rev != p.Rev,
+			"Rev": rev, "Heading": !strings.HasPrefix(strings.TrimLeft(pageBody, " \t\r\n"), "# ")})
 	}
 }
 
@@ -638,12 +831,12 @@ func basicPick(s *Server, p *Page, q url.Values) (rev int64, err error) {
 	return
 }
 
-var redirectRe = regexp.MustCompile(`\[\[([^\]|#\n]+)#?([^\]|\n]*)`)
+var redirectRe = regexp.MustCompile(`(?:^|[^!])\[\[([^\[\]|#\n\\]+)(?:#([^\[\]|\n\\]*))?(?:\|[^\]\n]*)?\]\]`)
 
 // redirectOf gives the title, and the section if any, that a page tagged "redirect" leads to.
 func redirectOf(text string) (title, section string) {
 	for _, t := range tagsOf(text) {
-		if t == "redirect" {
+		if fold(t) == "redirect" {
 			_, b := split(text)
 			if m := redirectRe.FindStringSubmatch(b); m != nil {
 				return cleanTitle(m[1]), cleanTitle(m[2])
@@ -654,30 +847,13 @@ func redirectOf(text string) (title, section string) {
 }
 
 // linked lists pages that link to p, in order of page number, a screen at a time.
-func (s *Server) linked(p *Page, title string, after int64, limit int) (out []string, last int64, err error) {
-	rows, err := s.r.Query(`select p.id, p.title from links l join pages p on p.id=l.page
-		where l.name=(select id from names where name=?) and l.page<>? and l.page>? order by l.page limit ?`, fold(p.Title), p.ID, after, limit)
+func (s *Server) linked(p *Page, after int64, limit int) ([]string, int64, error) {
+	where, arg := `where l.name=(select id from names where name=?)`, any(fold(p.Title))
+	if p.Name != 0 {
+		where, arg = `where l.name=?`, p.Name
+	}
+	rows, err := s.r.Query(`select p.id, p.title from links l join pages p on p.id=l.page `+where+` and l.page<>? and l.page>? order by l.page limit ?`, arg, p.ID, after, limit)
 	return scanTitles(rows, err)
-}
-
-type titleRows interface {
-	Next() bool
-	Scan(...any) error
-	Err() error
-	Close() error
-}
-
-func scanTitles(rows titleRows, err error) (out []string, last int64, e error) {
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var t string
-		rows.Scan(&last, &t)
-		out = append(out, t)
-	}
-	return out, last, rows.Err()
 }
 
 func (s *Server) list(w http.ResponseWriter, r *http.Request) {
@@ -692,7 +868,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	case "links":
 		key = cleanTitle(key)
 		head = "Pages that link to " + key
-		l, last, err = s.linked(&Page{Title: key}, key, after, n)
+		l, last, err = s.linked(&Page{Title: key}, after, n)
 	case "tag":
 		head = "Pages tagged " + key
 		rows, e := s.r.Query(`select p.id, p.title from tags t join pages p on p.id=t.page where tag=? and t.page>? order by t.page limit ?`, fold(key), after, n)
@@ -765,7 +941,7 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Not saved: sign in first, in another tab. Your text is still here.", http.StatusUnauthorized)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, mostBody)
 	var text, base, comment string
 	form := r.URL.Query()
 	if r.Method == "PUT" {
@@ -860,17 +1036,19 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	to := pageURL(p.Title)
 	switch do := r.PostFormValue("do"); do {
 	case "delete", "restore":
 		err = s.setDeleted(p, do == "delete")
 	case "hide", "show":
 		_, err = s.w.Exec(`update revisions set hidden=? where id=? and page=? and id<>?`, do == "hide", r.PostFormValue("rev"), p.ID, p.Rev)
+		to += "?history"
 	}
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	http.Redirect(w, r, pageURL(p.Title), http.StatusSeeOther)
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 func basicFile(s *Server, w http.ResponseWriter, r *http.Request) {
@@ -946,12 +1124,22 @@ func (s *Server) handler() http.Handler {
 			http.Error(w, "Sign in first.", http.StatusUnauthorized)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
-		h, err := s.render(r.PostFormValue("text"))
+		r.Body = http.MaxBytesReader(w, r.Body, mostBody)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "The page is larger than 8 MB.", http.StatusRequestEntityTooLarge)
+			return
+		}
+		text := tidy(r.PostFormValue("text"))
+		if err := tooLarge(text); err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		h, err := s.render(text)
 		if err != nil {
 			fail(w, err)
 			return
 		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		io.WriteString(w, string(h))
 	})
 	m.HandleFunc("GET /f/{file}", func(w http.ResponseWriter, r *http.Request) { sendImage(s, w, r) })
@@ -989,6 +1177,7 @@ func (s *Server) handler() http.Handler {
 	cross := http.NewCrossOriginProtection()
 	csp := cspPolicy()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(context.WithValue(r.Context(), userCtxKey{}, &reqUser{}))
 		h := w.Header()
 		h.Set("Content-Security-Policy", csp)
 		h.Set("X-Content-Type-Options", "nosniff")

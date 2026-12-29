@@ -1,6 +1,8 @@
 # What every Naiad keeps to
 
-Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as categories, infoboxes, drafts, comments, rich media, spreadsheets and more. These rules let any of them open what another wrote. Any module that introduces a new page prefix, embed option or block kind enters it here first.
+Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as categories, infoboxes, drafts, comments, rich media, spreadsheets and more. These rules let any of them open what another wrote. Any module that introduces a new first part of an address, embed option or block kind enters it here first.
+
+Four marks say how far a rule is: **in use**; **next**, which is agreed and built on the branch `feat/one-prefix`, but not in a released program yet; **planned**, which nobody has built; and **proposed**, a planned rule that may still change. Write new code for the rules marked **next**. Until they are released, programs still write the older forms, which stay readable.
 
 **Pages** are Markdown. Lines between `---` at the top hold tags and other details. Links are `[[Page|words]]`, references `[^name]`, and embeds `![[target|...]]` (or `![words](name.jpg)` for plain Markdown images) with an italic caption on the line below.
 
@@ -18,18 +20,98 @@ Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as ca
 - `#t=95` or `#t=95,120` — seconds (start, or start and end), as in `[[talk.webm#t=95|at 1:35]]` or `![[talk.webm#t=95|440]]`.
 - `#xywh=pixel:x,y,w,h` (or `#xywh=percent:x,y,w,h`) — points at a place on an image without cropping what is displayed (`crop=` changes what is shown; `#xywh=` points at a region), using the same oriented pixel coordinates.
 
-**Page prefixes and subwikis.** Modules use prefixes to keep special pages from colliding with articles or each other:
+**Addresses.** One letter says what kind of thing an address leads to. A title has no prefix and begins with its subject.
 
-- `tag:NAME` (**in use**) — description and parent tags for a category.
-- `source:NAME` (**in use**) — page describing an imported source or edition (distinct from the frontmatter `source` key on an individual article).
-- `nav:NAME` (**in use**) — navigation box embedded with `![[nav:NAME]]`.
-- `sheet:NAME` (**planned**) — tabular data page (CSV with optional column types and formulas), embedded with `![[sheet:NAME]]`.
-- `captions:FILE/LANG` (**planned**) — WebVTT timed text for media `FILE` in BCP-47 language `LANG` (for example `captions:talk.webm/fr`).
-- `data:QID` (**planned**) — structured entity page (for example `data:Q42`).
-- **Subwikis** (`SUBWIKI/Title`, **in use**): a subwiki's name must not start with any reserved prefix above. Subwiki-scoped prefix pages (`SUBWIKI/tag:NAME`, `SUBWIKI/nav:NAME`, **planned**; `tags` currently recognises `tag:` only at the start of a title) put the subwiki prefix first, whereas slashes *after* a prefix (such as `captions:talk.webm/fr`) belong to that prefix's own key.
-- **Fixed titles** (cannot be renamed, kept in one shared list in code): image files (`*.jpg`, `*.png`, `*.gif`, `*.webp`) and `tag:` (**in use**), plus `source:`, `captions:`, and `data:` (**planned** for `rename` to enforce via `hasFixedPrefix`).
+- `/w/Title` (**in use**) — a page, in a link `[[Title]]`.
+- `/t/NAME` (**next**) — a tag, shared by the whole wiki: its description, its parent tags and its pages. In a link `[[t:NAME]]`. `/t/` lists the tags.
+- `/d/COLLECTION/ITEM` (**next**) — an item of a collection, such as `/d/wikidata/Q42`; in a link `[[d:wikidata/Q42]]`. A single table is `/d/prices` (**planned**).
+- `/f/NAME` — a file as it was uploaded: a picture (**in use**) or a source text, `.txt` in UTF-8 (**next**). The page `NAME` describes it.
+- `/r/` (**next**) — reserved for discussion forums.
+- `/s/NAME` (**next**) — special pages, such as `/s/recent`, and everything else a program answers itself. Keep these few. `/s/` lists the ones for people.
+- `/v/KEY` (**in use**) — one version of a page, whatever the page is called now.
+- `/Title` (**next**) — not a page, but an overview of that title wherever it stands.
 
-**Frontmatter and blocks.** Common frontmatter keys include `tags`, `source`, `license`, `author` (**in use**), and `qid`, `derived_from` (**planned**). Fenced blocks start with `:::kind` and end with `:::`: `:::infobox` and `:::navbox` (**in use**), and `:::gallery`, `:::table`, `:::template` (**planned**).
+In a link, `t:` and `d:` mean a tag and an item. The letter is a small one, with a colon. Every other link is a page: `[[t/grain]]` is the page at `/w/t/grain` (**next**). A page named with a single letter is best not used as the `X` of pages under pages, described below: nothing prevents it, but a longer name is clearer.
+
+Image files (`*.jpg`, `*.png`, `*.gif`, `*.webp`) and tags can't be renamed (**in use**), nor can `.txt` files and pages that have others under them (**next**).
+
+**Pages under pages** (**next**). Any page can have pages under it, `X/Title`, and the article X is where they start. The lines `kind: published` or `kind: view` at its top hold for all of them, and `language: fr` gives their language, which is not part of a title. Inside, pages call each other by their bare names: `[[Title]]` means the page beside it. `X/Contents` lists them, and is a page like others.
+
+**Older names** are read, but no longer written (**next**):
+
+| Older | Now |
+| --- | --- |
+| `tag:NAME` | `t:NAME` |
+| `subwiki:NAME` | `NAME` |
+| `source:NAME` | the page about the work, with `label:` and `hide:` at its top |
+
+No other word before a colon has a meaning. The captions of a film are the file `talk.webm.fr.vtt` beside it (**planned**).
+
+**Frontmatter.** Common keys are `tags`, `source`, `license`, `author` (**in use**), `kind`, `title`, `language`, `label`, `hide` (**next**), and `qid`, `derived_from` (**planned**).
+
+**Boxes** are written like Obsidian's callouts (**next**):
+
+```
+> [!infobox] Barley
+> Family: Grasses
+> Used for: bread, beer
+```
+
+- `> [!navbox] Title` is a box of related links, and `> [!gallery]` is **planned**.
+- `> [!contents]` and `> [!map]` are made from the pages under a page. A program that can't make them shows a link to `X/Contents`, or the quotation.
+- The older form, from `:::infobox` to `:::`, is no longer read (**next**).
+- Leave Obsidian's own kinds, such as `note`, `tip` and `quote`, their meaning, and don't use `div`, `include`, `code` or `video`.
+
+**Tables** (**proposed**, except that plain Markdown tables are **in use**). Don't build on `sheet:` or `:::table`.
+
+A short table stands in the text of a page:
+
+```
+| Year | Price | Quarters | Cost |
+| --- | --: | --: | --: |
+| 1790 | 54 | 10 | =Price*Quarters |
+| 1791 | 48 | 12 | =Price*Quarters |
+| Total | | =SUM(Quarters) | =SUM(Cost) |
+```
+
+- A cell that begins with `=` is a formula. It names columns, not cells such as `B2`; a name with spaces stands in brackets, `=[Unit price]*Quarters`. `Price` is the value in the same row, and `SUM(Cost)` adds the rows above.
+- A page keeps the formula, never the result.
+- A cell `^` is joined to the one above it, and `<` to the one on its left.
+
+A table with described columns is a page of its own, such as `/d/prices`, with the rows below as a Markdown table:
+
+```
+---
+columns:
+  Year: year
+  Price: number, shillings
+  Quarters: number
+  Cost: = Price * Quarters
+  Market: page
+---
+```
+
+- The types are `text`, `number`, `year`, `date`, `page` (the title of a page) and `item` (a Q-id, an item of `d:wikidata`). A unit can follow after a comma. A column that isn't described is `text`.
+- A column described by a formula is calculated, and doesn't appear in the rows.
+- `![[d:prices]]` shows the table on another page. Options show a part of it: `![[d:prices|columns=Year, Price|where=Year > 1790|sort=-Price|rows=10]]`; `-` sorts downwards.
+- Still open: how short tables, Q-ids, details at the top of pages and long files of data fit together. `columns:` is meant to serve them all.
+
+**Templates** (**proposed**). A template is a page that says how one kind of box looks. Don't build on `:::template`. The box `> [!crop] Wheat` is shown as the page `d:template/crop` says:
+
+```
+> [!infobox] {title}
+> Family: {Family}
+> Sown: {Sown}
+```
+
+- `{Family}` stands for the value on the line `Family:` of the box, and `{title}` for its title. A line whose value is missing is left out.
+- There are no conditions or loops, and no templates inside values. What needs a program is a module, such as `> [!contents]`.
+- Without its template a box shows its lines as they are.
+- `![[d:template/Name]]` shows a text without blanks on many pages. A text to start a new page from is copied once, and later changes to it don't touch that page.
+
+**Notes and sources.** `[^name]` is a Markdown footnote (**in use**). `[@eb3, 4:308]` (**next**) cites a source that is described once, on the page `d:source/eb3`, and adds only the volume and page; `;` stands between sources and `,` between places. It is the notation of Pandoc. As the first line of an article it says where the article comes from. The top of a source's page can name the page about the work, `work: "Britannica/Encyclopædia Britannica, third edition"`, and a table there says where the page images are. A program that doesn't know citations shows them as they are written.
+
+**Texts in other archives** (**next**). The top of a source's page can say where its articles are, with `{}` for the end of the address: `article:` for readers, `text:` for programs, and `search:` for articles whose address isn't known. `copy: no` says that the texts can't be hosted here, so that pages hold only notes on them.
 
 **Annotations** (**in use** in `notes` for prose; media fragments **planned**). Highlights and discussion threads interchange in the W3C Web Annotation JSON-LD format:
 
@@ -38,7 +120,7 @@ Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as ca
 - Comments use motivation `commenting`, replies use `replying` targeting the parent annotation ID, and suggested edits use motivation `editing`.
 - Words of our own begin with `naiad:`, short for `https://github.com/metasj/naiad/blob/main/FORMAT.md#`: `naiad:state` (`open`, or how the thread was closed), `naiad:status` (`ok`, `edited` or `removed`: what later edits did to the quoted text), `naiad:wasRev` (the last version that still had it) and `naiad:edits` (the exact changes a suggestion makes, as old and new words).
 
-**Leave alone what you don't know.** A program shows unknown syntax as readable text: a `:::kind` block as its lines, an unknown embed `![[target|...]]` as a link named after its target (not its options), and unknown options after an image's width not at all. A save changes only what the editor changed, leaving unknown frontmatter keys, blocks and options intact. Two things are always tidied: line ends become `\n`, and a page ends with one.
+**Leave alone what you don't know.** A program shows unknown syntax as readable text: a `> [!kind]` block as a quotation or as its lines, an unknown embed `![[target|...]]` as a link named after its target (not its options), and unknown options after an image's width not at all. A save changes only what the editor changed, leaving unknown frontmatter keys, blocks and options intact. Two things are always tidied: line ends become `\n`, and a page ends with one.
 
 **The wiki file** is SQLite. A program adds its own tables or columns, never changes the meaning of the ones in `store.go`, and ignores the rest. Data it derives from the text (links, tags, who wrote what) it can work out again, because another program may have saved in between.
 
