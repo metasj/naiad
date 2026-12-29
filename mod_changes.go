@@ -10,7 +10,7 @@ import (
 )
 
 func init() {
-	register(Module{Name: "changes", Routes: func(s *Server, m *http.ServeMux) { m.HandleFunc("GET /s/recent/all", s.changes) }})
+	register(Module{Name: "changes", Routes: func(s *Server, m *http.ServeMux) { m.HandleFunc("GET /s/changes", s.changes) }})
 }
 
 type LoggedEdit struct {
@@ -43,36 +43,19 @@ func (s *Store) editLog(where string, at int64, limit int) ([]LoggedEdit, error)
 	return out, rows.Err()
 }
 
-// changes shows every edit, the newest first, a hundred at a time: /s/recent/all?before=ID.
-// For programs, /s/recent/all?json&after=ID gives the edits after one, the oldest first.
+// changes gives programs the edits after one, the oldest first: /s/changes?json&after=ID. People have /s/recent.
 func (s *Server) changes(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	if q.Has("json") {
-		after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
-		l, err := s.editLog(`r.id>? order by r.id`, after, 1000)
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(l)
+	if !q.Has("json") {
+		http.Redirect(w, r, "/s/recent", http.StatusFound)
 		return
 	}
-	before, err := strconv.ParseInt(q.Get("before"), 10, 64)
-	if err != nil {
-		before = 1<<63 - 1
-	}
-	const n = 100
-	l, err := s.editLog(`r.id<? order by r.id desc`, before, n+1)
+	after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
+	l, err := s.editLog(`r.id>? order by r.id`, after, 1000)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	d := map[string]any{"First": q.Get("before") == ""}
-	if len(l) > n {
-		l = l[:n]
-		d["Older"] = l[n-1].ID
-	}
-	d["Rows"] = l
-	s.html(w, r, "changes", "All edits", d)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(l)
 }

@@ -70,10 +70,10 @@ func init() {
 			return err
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /s/todo/review", s.review)
-			m.HandleFunc("POST /s/todo/review", s.judge)
-			m.HandleFunc("GET /s/mine/waiting", s.waiting)
-			m.HandleFunc("POST /s/mine/waiting", s.appeal)
+			m.HandleFunc("GET /s/review", s.review)
+			m.HandleFunc("POST /s/review", s.judge)
+			m.HandleFunc("GET /s/waiting", s.waiting)
+			m.HandleFunc("POST /s/waiting", s.appeal)
 		}})
 }
 
@@ -407,7 +407,11 @@ func (s *Server) review(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	where, args := s.toJudge(u, level)
-	rows, err := s.r.Query(`select h.name, count(*) from held h where `+where+` group by h.name order by max(h.state='appealed') desc, exists(select 1 from standing where name=h.name and class='messy'), count(*), min(h.id) limit ?`, append(args, map[int]int{1: 5, 2: 200}[level])...)
+	most := map[int]int{1: 5, 2: 200}[level]
+	if inSection(r) {
+		most = 2
+	}
+	rows, err := s.r.Query(`select h.name, count(*) from held h where `+where+` group by h.name order by max(h.state='appealed') desc, exists(select 1 from standing where name=h.name and class='messy'), count(*), min(h.id) limit ?`, append(args, most)...)
 	if err != nil {
 		fail(w, err)
 		return
@@ -499,7 +503,7 @@ func (s *Server) judge(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	http.Redirect(w, r, "/s/todo/review", http.StatusSeeOther)
+	backTo(w, r, "/s/review")
 }
 
 func (s *Server) vote(u *User, level int, id int64, yes bool, why string) error {
@@ -602,7 +606,7 @@ func (s *Server) addAll(name string) error {
 func (s *Server) waiting(w http.ResponseWriter, r *http.Request) {
 	u := s.user(r)
 	if u == nil {
-		http.Redirect(w, r, "/s/login?next=/s/mine/waiting", http.StatusSeeOther)
+		http.Redirect(w, r, "/s/login?next=/s/waiting", http.StatusSeeOther)
 		return
 	}
 	l, err := s.heldEdits(`h.name=? order by h.time desc limit 200`, u.Name)
@@ -630,5 +634,5 @@ func (s *Server) appeal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "This edit can't be looked at again, or another one of yours is being looked at already.", http.StatusConflict)
 		return
 	}
-	http.Redirect(w, r, "/s/mine/waiting", http.StatusSeeOther)
+	backTo(w, r, "/s/waiting")
 }

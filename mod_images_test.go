@@ -90,7 +90,7 @@ func TestUpload(t *testing.T) {
 		}
 	}
 	form := "title=My+plough.jpg&do=delete"
-	do("POST", "/s/accounts/deleted", ad, form, "Content-Type", "application/x-www-form-urlencoded")
+	do("POST", "/s/deleted", ad, form, "Content-Type", "application/x-www-form-urlencoded")
 	if w, _ := do("GET", "/f/My%20plough.jpg?w=480", ed, ""); w.StatusCode != 404 {
 		t.Error("a deleted image is shown", w.StatusCode)
 	}
@@ -138,7 +138,7 @@ func TestSourceTexts(t *testing.T) {
 			t.Error(f, w.StatusCode)
 		}
 	}
-	do("POST", "/s/accounts/deleted", ad, "title=Vol+1.txt&do=delete", "Content-Type", "application/x-www-form-urlencoded")
+	do("POST", "/s/deleted", ad, "title=Vol+1.txt&do=delete", "Content-Type", "application/x-www-form-urlencoded")
 	if w, _ := do("GET", "/f/Vol_1.txt", "", ""); w.StatusCode != 404 {
 		t.Error("the file of a deleted page", w.StatusCode)
 	}

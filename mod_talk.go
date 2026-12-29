@@ -93,6 +93,9 @@ func talkData(s *Server, r *http.Request, u *User, page string, d map[string]any
 			return err
 		}
 	case "recent":
+		if d["Before"] == true {
+			return nil
+		}
 		rows, err := s.r.Query(`select p.title, t.author, t.lang, substr(t.text,1,400), t.time, '#note-'||n.id from talk_texts t join notes n on n.id=t.note join pages p on p.id=n.page
 			where t.model='' and t.hidden=0 and n.hidden=0 and p.deleted=0 order by t.id desc limit 100`)
 		if err != nil {

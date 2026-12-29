@@ -18,12 +18,13 @@ import (
 
 // ---- A first task for a new account
 //
-// A new account can edit at once. /s/mine/tasks offers it something to do first: look at three edits by
+// A new account can edit at once. /s/welcome offers it something to do first: look at three edits by
 // others, or at passages, and say what it thinks. The answers change nothing. After an hour
 // moderators see how they fit with what became of those edits.
 
 const (
-	tasks     = 3 // to look at
+	tasks     = 3  // to look at after joining
+	tasksADay = 50 // for those who ask for more
 	keepQuiet = time.Hour
 	keepTasks = 90 * 24 * time.Hour
 )
@@ -38,10 +39,10 @@ func init() {
 			return err
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /s/mine/tasks", s.welcome)
-			m.HandleFunc("POST /s/mine/tasks", s.welcome)
+			m.HandleFunc("GET /s/welcome", s.welcome)
+			m.HandleFunc("POST /s/welcome", s.welcome)
 		}})
-	afterJoin = func(next string) string { return "/s/mine/tasks?next=" + url.QueryEscape(next) }
+	afterJoin = func(next string) string { return "/s/welcome?next=" + url.QueryEscape(next) }
 	noted = (*Server).tasksOf
 }
 
@@ -66,17 +67,25 @@ func (s *Server) welcome(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
-	if _, fresh := accountState(s.r, u.Name); !fresh {
-		http.Redirect(w, r, next, http.StatusSeeOther)
-		return
+	// Newcomers get three to warm up with. Whoever asks for more, or has edited for longer, gets one after the other.
+	_, fresh := accountState(s.r, u.Name)
+	more := !fresh || r.Form.Has("more")
+	most := tasks
+	if inSection(r) {
+		more, next = true, "/s/tasks"
 	}
-	d := map[string]any{"Next": next}
-	if next != "/" {
+	if more {
+		most = tasksADay
+	}
+	d := map[string]any{"Next": next, "Fresh": fresh, "More": more}
+	if next == "/s/tasks" {
+		d["Back"] = "the open tasks"
+	} else if next != "/" {
 		d["Back"], _ = url.PathUnescape(strings.ReplaceAll(strings.TrimPrefix(next, "/w/"), "_", " "))
 	}
 	var n int
-	s.r.QueryRow(`select count(*) from tasks where name=?`, u.Name).Scan(&n)
-	if answer := r.PostFormValue("answer"); r.Method == "POST" && n < tasks && (answer == "good" || answer == "bad" || answer == "unsure") {
+	s.r.QueryRow(`select count(*) from tasks where name=? and time>?`, u.Name, time.Now().Add(-24*time.Hour).Unix()).Scan(&n)
+	if answer := r.PostFormValue("answer"); r.Method == "POST" && n < most && (answer == "good" || answer == "bad" || answer == "unsure") {
 		t := task{Shown: r.PostFormValue("shown")}
 		t.Rev, _ = strconv.ParseInt(r.PostFormValue("rev"), 10, 64)
 		t.Part, _ = strconv.Atoi(r.PostFormValue("part"))
@@ -92,7 +101,7 @@ func (s *Server) welcome(w http.ResponseWriter, r *http.Request) {
 			d["Said"] = s.became(t)
 		}
 	}
-	if n < tasks {
+	if n < most {
 		t, err := s.newTask(u.Name)
 		if err != nil {
 			fail(w, err)
@@ -120,7 +129,7 @@ func (s *Server) welcome(w http.ResponseWriter, r *http.Request) {
 		d["Mistakes"], d["Done"] = l, n
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	s.html(w, r, "welcome", "Welcome", d)
+	s.html(w, r, "welcome", "First tasks", d)
 }
 
 // newTask picks an edit that is at least an hour old, so that nobody is shown vandalism that has just come in.
@@ -275,7 +284,7 @@ func (s *Server) tasksOf(name string) string {
 			fit++
 		}
 	}
-	out := fmt.Sprintf("First task: %d of %d answered, %d seconds each", n, tasks, took/n)
+	out := fmt.Sprintf("First task: %d of %d answered, %d seconds each", n, max(n, tasks), took/n)
 	if len(l) > 0 {
 		out += fmt.Sprintf("; %d of %d answers on edits fit what became of them", fit, len(l))
 	}

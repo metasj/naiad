@@ -70,8 +70,8 @@ func init() {
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /s/report/{title...}", s.askReport)
 			m.HandleFunc("POST /s/report/{title...}", s.addReport)
-			m.HandleFunc("GET /s/todo/reports", s.listReports)
-			m.HandleFunc("POST /s/todo/reports", s.changeReport)
+			m.HandleFunc("GET /s/reports", s.listReports)
+			m.HandleFunc("POST /s/reports", s.changeReport)
 		},
 		Usage: `  reports [FILE]       write the open error reports to a .jsonl file; without a file, only count them
   close-reports FILE   close the reports that a .jsonl file names: id, state, fixed
@@ -216,7 +216,7 @@ func (s *Server) addReport(w http.ResponseWriter, r *http.Request) {
 	s.html(w, r, "report", "Report an error on "+p.Title, map[string]any{"For": p.Title, "Thanks": true})
 }
 
-// listReports shows the open reports to everyone, or gives them as lines of JSON: /s/todo/reports?json&after=ID.
+// listReports shows the open reports to everyone, or gives them as lines of JSON: /s/reports?json&after=ID.
 func (s *Server) listReports(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
@@ -232,7 +232,13 @@ func (s *Server) listReports(w http.ResponseWriter, r *http.Request) {
 	if t := q.Get("page"); t != "" {
 		where, args = where+` and p.title=?`, append(args, cleanTitle(t))
 	}
-	l, err := s.reports(where+` order by e.id limit `+strconv.Itoa(n), args...)
+	l, err := someRows(r, after, n, func() (m int64) {
+		s.r.QueryRow(`select coalesce(max(id),0) from reports where state='open'`).Scan(&m)
+		return
+	}, func(after int64, n int) ([]Report, error) {
+		args[0] = after
+		return s.reports(where+` order by e.id limit `+strconv.Itoa(n), args...)
+	})
 	if err != nil {
 		fail(w, err)
 		return
@@ -294,7 +300,7 @@ func (s *Server) changeReport(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	http.Redirect(w, r, "/s/todo/reports", http.StatusSeeOther)
+	backTo(w, r, "/s/reports")
 }
 
 func (s *Store) openReports(w io.Writer, after int64, limit int) (int, error) {

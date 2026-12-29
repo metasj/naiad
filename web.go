@@ -380,7 +380,7 @@ func from(r *http.Request) string {
 	return ip.String()
 }
 
-var specialPath = regexp.MustCompile(`^/(s/[a-z]*(/[a-z]+)?|[tdf]/)$`)
+var specialPath = regexp.MustCompile(`^/(s/[a-z]*|[tdf]/)$`)
 
 // nextPage gives the address to go to after signing in: a page of this wiki, or else the front page.
 // The address is written anew, because http.Redirect shortens /w/../\x to /\x, which browsers read as another site.
@@ -438,12 +438,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 // ---- Pages
 
 var funcs = template.FuncMap{"num": number, "bare": func(inside any, title string) string { p, _ := inside.(string); return strings.TrimPrefix(title, p) },
-	"url": pageURL, "inpath": inPath, "tabs": tabs, "has": hasModule, "esc": url.QueryEscape,
+	"url": pageURL, "inpath": inPath, "has": hasModule, "group": pagesIn, "older": olderThan, "esc": url.QueryEscape,
 	"date": func(t int64) string { return time.Unix(t, 0).UTC().Format("2006-01-02 15:04") },
 }
 
 func (s *Server) html(w http.ResponseWriter, r *http.Request, name, title string, data map[string]any) {
 	u := s.user(r)
+	data["Section"] = inSection(r)
 	data["Wiki"], data["Title"], data["User"], data["Path"] = s.name, title, u, r.URL.EscapedPath()
 	if p, _ := data["P"].(*Page); p != nil && data["Inside"] == nil {
 		data["Inside"] = insideOf(s.Store, p.Title)
@@ -787,7 +788,12 @@ type Change struct {
 }
 
 func (s *Server) recent(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.r.Query(`select p.title, r.author, r.comment, r.time, r.id from revisions r join pages p on p.id=r.page where p.deleted=0 and r.hidden=0 and r.author<>'import' order by r.id desc limit 100`)
+	d := map[string]any{}
+	before, err := strconv.ParseInt(r.FormValue("before"), 10, 64)
+	if d["Before"] = err == nil; err != nil {
+		before = 1<<63 - 1
+	}
+	rows, err := s.r.Query(`select p.title, r.author, r.comment, r.time, r.id from revisions r join pages p on p.id=r.page where r.id<? and p.deleted=0 and r.hidden=0 and r.author<>'import' order by r.id desc limit ?`, before, recentRows)
 	if err != nil {
 		fail(w, err)
 		return
@@ -799,7 +805,20 @@ func (s *Server) recent(w http.ResponseWriter, r *http.Request) {
 		l = append(l, x)
 	}
 	rows.Close()
-	s.html(w, r, "recent", "Recent changes", map[string]any{"Rows": l})
+	d["Rows"] = l
+	s.html(w, r, "recent", "Recent changes", d)
+}
+
+const recentRows = 100
+
+// olderThan gives the last edit of a full page of changes: older ones come before it.
+func olderThan(l []Change) int64 {
+	for i := len(l) - 1; i >= 0 && len(l) >= recentRows; i-- {
+		if l[i].Rev != 0 {
+			return l[i].Rev
+		}
+	}
+	return 0
 }
 
 func (s *Server) find_(w http.ResponseWriter, r *http.Request) {
@@ -986,7 +1005,7 @@ func (s *Server) handler() http.Handler {
 	m.HandleFunc("GET /s/list/{kind}/{key...}", s.list)
 	m.HandleFunc("GET /s/search", s.find_)
 	m.HandleFunc("GET /s/recent", s.recent)
-	m.HandleFunc("/s/accounts/deleted", s.admin)
+	m.HandleFunc("/s/deleted", s.admin)
 	m.HandleFunc("/s/login", s.login)
 	m.HandleFunc("POST /s/logout", func(w http.ResponseWriter, r *http.Request) {
 		if c, err := r.Cookie("naiad"); err == nil {

@@ -21,21 +21,21 @@ func TestChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	at, seen := "/s/recent/all", 0
+	at, seen := "/s/recent", 0
 	for pages := 0; at != "" && pages < 9; pages++ {
 		_, b := do("GET", at, "", "")
 		seen += strings.Count(b, "<td>ann</td>")
-		_, next, _ := strings.Cut(b, `<a href="/s/recent/all?before=`)
+		_, next, _ := strings.Cut(b, `<a href="/s/recent?before=`)
 		if at = ""; next != "" {
 			id, _, _ := strings.Cut(next, `"`)
-			at = "/s/recent/all?before=" + id
+			at = "/s/recent?before=" + id
 		}
 	}
 	if seen != 245 {
 		t.Error("edits: ", seen)
 	}
 	var l []LoggedEdit
-	_, b := do("GET", "/s/recent/all?json&after=200", "", "")
+	_, b := do("GET", "/s/changes?json&after=200", "", "")
 	if err := json.Unmarshal([]byte(b), &l); err != nil || len(l) < 40 || l[0].ID <= 200 || l[1].ID <= l[0].ID {
 		t.Error(err, b)
 	}

@@ -18,13 +18,13 @@ func TestDrafts(t *testing.T) {
 		w, _ := do("POST", "/s/note", ann, url.Values{"title": {"Plough"}, "kind": {"suggestion"}, "text": {text}}.Encode(), "Content-Type", "application/x-www-form-urlencoded")
 		return w.Header.Get("X-Note")
 	}
-	if w, _ := do("GET", "/s/drafts", ann, ""); w.StatusCode != 401 {
+	if w, _ := do("GET", "/s/batch", ann, ""); w.StatusCode != 401 {
 		t.Fatal("an ordinary token must not do", w.StatusCode)
 	}
 	if w, _ := do("PUT", "/w/Plough", "tok", "x"); w.StatusCode == 200 || w.StatusCode == 303 {
 		t.Fatal("the drafting token must not write", w.StatusCode)
 	}
-	if _, b := do("GET", "/s/drafts", "tok", ""); b != "" {
+	if _, b := do("GET", "/s/batch", "tok", ""); b != "" {
 		t.Fatal("nothing open", b)
 	}
 	answers := map[string][2]string{ // suggestion: model's answer, what the note then says
@@ -46,12 +46,12 @@ func TestDrafts(t *testing.T) {
 			back += "#" + ids[q] + a[0] + "\n"
 		}
 	}
-	_, b := do("GET", "/s/drafts", "tok", "")
+	_, b := do("GET", "/s/batch", "tok", "")
 	if !strings.HasPrefix(b, "Each item") || strings.Count(b, "ASK: ") != 9 || strings.Count(b, "PAGE Plough:\n") != 1 || strings.Count(b, "PAGE Plough: shown above") != 8 || strings.Contains(b, "tags: farm") {
 		t.Fatal(b)
 	}
 	skipped := leave("The horse waits for the next batch")
-	_, b = do("POST", "/s/drafts", "tok", back)
+	_, b = do("POST", "/s/batch", "tok", back)
 	if !strings.HasPrefix(b, "1 drafts ready for an editor, 9 left for an editor to write, 1 without an answer") || !strings.Contains(b, "horse waits for the next batch") || strings.Contains(b, "https://spam") {
 		t.Error(b)
 	}
@@ -61,7 +61,7 @@ func TestDrafts(t *testing.T) {
 			t.Errorf("%s: %+v", q, n)
 		}
 	}
-	if _, b := do("GET", "/s/drafts", "tok", ""); strings.Count(b, "ASK: ") != 1 || !strings.Contains(b, "#"+skipped+"\n") {
+	if _, b := do("GET", "/s/batch", "tok", ""); strings.Count(b, "ASK: ") != 1 || !strings.Contains(b, "#"+skipped+"\n") {
 		t.Error("only the unanswered one comes again", b)
 	}
 	if p, _ := s.load("Plough"); p.Text != farm {

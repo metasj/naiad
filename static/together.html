@@ -1,0 +1,1 @@
+{{template "head" .}}<h1>{{.Title}}</h1>{{if .Refresh}}<form action="/s/tasks" class="bar"><button>Refresh</button><span class="dim">shows other tasks</span></form>{{end}}{{range .L}}<section class="part">{{.}}</section>{{else}}<p>Nothing here.</p>{{end}}{{template "foot" .}}

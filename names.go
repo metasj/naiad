@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
+	"html/template"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
@@ -166,87 +170,132 @@ func with(path string, q url.Values, key, value string) string {
 }
 
 // ---- Special pages
+//
+// They are a flat set, each at /s/NAME. Two show others as sections: /s/tasks and /s/home.
 
-type part struct{ Module, Path, What, For string }
+type specialPage struct{ Module, Name, What, For string }
 
-// special lists the special pages that people open, and their parts. Keep them few: what one more list could
-// show belongs to a page that is here already, or editors can shape it with a block such as [!contents].
-var special = []struct {
-	Name, What string
-	Parts      []part
-}{
-	{"recent", "Recent changes", []part{{"", "recent", "Newest", ""}, {"changes", "recent/all", "All edits", ""}}},
-	{"search", "Search", []part{{"", "search", "Search", ""}}},
-	{"todo", "To do", []part{{"reports", "todo/reports", "Reported errors", ""}, {"notes", "todo/suggestions", "Corrections", ""},
-		{"hold", "todo/review", "Edits to review", "editors"}, {"tags", "todo/topics", "Articles without a topic", ""}}},
-	{"mine", "Yours", []part{{"drafts", "mine", "Drafts", "editors"}, {"notes", "mine/replies", "Replies", "editors"},
-		{"hold", "mine/waiting", "Waiting for review", "editors"}, {"welcome", "mine/tasks", "First tasks", "editors"}}},
-	{"accounts", "Accounts", []part{{"join", "accounts", "Accounts", "moderators"}, {"patrol", "accounts/patrol", "Patrol", "moderators"},
-		{"", "accounts/deleted", "Deleted pages", "moderators"}}},
+func (p specialPage) here(u *User) bool {
+	return (p.Module == "" || hasModule(p.Module)) && (p.For == "" || u != nil && (p.For == "editors" || u.Moderator))
 }
 
-// partsOf gives the parts of a special page that u can open here.
-func partsOf(name string, u *User) (l []part) {
+// special lists the special pages that people open, in groups. Keep them few: what one more list could show
+// belongs to a page that is here already, or editors can shape it with a block such as [!contents].
+var special = []struct {
+	Name, What string // the page that shows the others as sections, if there is one
+	Pages      []specialPage
+}{
+	{"", "", []specialPage{{"", "recent", "Recent changes", ""}, {"", "search", "Search", ""}}},
+	{"tasks", "Open tasks", []specialPage{{"welcome", "welcome", "First tasks", "editors"}, {"hold", "review", "Edits to review", "editors"},
+		{"notes", "suggestions", "Corrections and bug reports", ""}, {"reports", "reports", "Reported errors", ""}, {"tags", "orphans", "Articles without a topic", ""}}},
+	{"home", "Home", []specialPage{{"drafts", "drafts", "Your drafts", "editors"}, {"notes", "replies", "Replies to you", "editors"}, {"hold", "waiting", "Your edits that wait for a review", "editors"}}},
+	{"", "Moderators", []specialPage{{"join", "accounts", "Accounts", "moderators"}, {"patrol", "patrol", "Patrol", "moderators"}, {"", "deleted", "Deleted pages", "moderators"}}},
+}
+
+// pagesIn gives the pages of a group that u can open here.
+func pagesIn(name string, u *User) (l []specialPage) {
 	for _, x := range special {
-		if x.Name != name {
-			continue
-		}
-		for _, p := range x.Parts {
-			if (p.Module == "" || hasModule(p.Module)) && (p.For == "" || u != nil && (p.For == "editors" || u.Moderator)) {
-				l = append(l, p)
+		if x.Name == name {
+			for _, p := range x.Pages {
+				if p.here(u) {
+					l = append(l, p)
+				}
 			}
 		}
 	}
 	return l
 }
 
-// tabs gives the parts to show above a special page: none if it has only one, or if path is not one of them.
-func tabs(path string, u *User) []part {
-	path = strings.TrimPrefix(path, "/s/")
-	name, _, _ := strings.Cut(path, "/")
-	l := partsOf(name, u)
-	for _, p := range l {
-		if p.Path == path && len(l) > 1 {
-			return l
-		}
-	}
-	return nil
-}
-
 func (s *Server) specialPages(w http.ResponseWriter, r *http.Request) {
 	type row struct {
-		What  string
-		Parts []part
+		Name, What string
+		Pages      []specialPage
 	}
 	var l []row
 	for _, x := range special {
-		if p := partsOf(x.Name, s.user(r)); len(p) > 0 {
-			l = append(l, row{x.What, p})
+		y := row{x.Name, x.What, nil}
+		for _, p := range x.Pages {
+			if p.here(s.user(r)) {
+				y.Pages = append(y.Pages, p)
+			}
+		}
+		if y.Pages != nil {
+			l = append(l, y)
 		}
 	}
 	s.html(w, r, "special", "Special pages", map[string]any{"All": l})
 }
 
-// specialRoutes leads /s/todo, and other special pages without a list of their own, to their first part.
+type sectionKey struct{}
+
+// inSection says whether a page is being made as a section of another one. Then it shows only a few of its rows.
+func inSection(r *http.Request) bool { return r.Context().Value(sectionKey{}) != nil }
+
+const fewRows = 5
+
+// someRows asks for n rows after the number that r names. A section gets a few from anywhere, so that each look finds
+// others: rows after a random number, or the first ones where that gives too few.
+func someRows[T any](r *http.Request, after int64, n int, most func() int64, get func(after int64, n int) ([]T, error)) ([]T, error) {
+	if !inSection(r) {
+		return get(after, n)
+	}
+	l, err := get(rand.Int64N(max(most(), 0)+1), fewRows)
+	if err == nil && len(l) < fewRows {
+		return get(0, fewRows)
+	}
+	return l, err
+}
+
+// heldBack is an answer that stays here.
+type heldBack struct {
+	bytes.Buffer
+	head http.Header
+	code int
+}
+
+func (k *heldBack) Header() http.Header { return k.head }
+func (k *heldBack) WriteHeader(c int)   { k.code = c }
+
+// together shows special pages as the sections of one: each is made as it would be at its own address, by m.
+func (s *Server) together(m *http.ServeMux, name, title string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		u := s.user(r)
+		pages := pagesIn(name, u)
+		if u == nil && len(pages) == 0 {
+			http.Redirect(w, r, "/s/login?next=/s/"+name, http.StatusSeeOther)
+			return
+		}
+		var l []template.HTML
+		for _, p := range pages {
+			q := r.Clone(context.WithValue(r.Context(), sectionKey{}, true))
+			q.URL, q.RequestURI, q.Form = &url.URL{Path: "/s/" + p.Name}, "/s/"+p.Name, nil
+			k := &heldBack{head: http.Header{}, code: 200}
+			if m.ServeHTTP(k, q); k.code != 200 { // not for this account
+				continue
+			}
+			b := strings.NewReplacer("<h2", "<h3", "</h2>", "</h3>", "<h1>", `<h2><a href="/s/`+p.Name+`">`, "</h1>", "</a></h2>").Replace(k.String())
+			l = append(l, template.HTML(b))
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		s.html(w, r, "together", title, map[string]any{"L": l, "Refresh": name == "tasks"})
+	}
+}
+
 func (s *Server) specialRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /s/{$}", s.specialPages)
-next:
 	for _, x := range special {
-		for _, p := range x.Parts {
-			if p.Path == x.Name && (p.Module == "" || hasModule(p.Module)) {
-				continue next
-			}
+		if x.Name != "" {
+			m.HandleFunc("GET /s/"+x.Name, s.together(m, x.Name, x.What))
 		}
-		m.HandleFunc("GET /s/"+x.Name, func(w http.ResponseWriter, r *http.Request) {
-			if l := partsOf(x.Name, s.user(r)); len(l) > 0 {
-				http.Redirect(w, r, "/s/"+l[0].Path, http.StatusFound)
-			} else if s.user(r) == nil {
-				http.Redirect(w, r, "/s/login?next=/s/"+x.Name, http.StatusSeeOther)
-			} else {
-				http.NotFound(w, r)
-			}
-		})
 	}
+}
+
+// backTo leads to a special page after something was done on it, or to the page that shows it as a section if it was done there.
+func backTo(w http.ResponseWriter, r *http.Request, path string) {
+	if u, err := url.Parse(r.Referer()); err == nil && (u.Path == "/s/tasks" || u.Path == "/s/home") {
+		path = u.Path
+	}
+	http.Redirect(w, r, path, http.StatusSeeOther)
 }
 
 // ---- Older addresses
@@ -261,23 +310,22 @@ var oldWords = func() map[string]bool {
 	return m
 }()
 
-// joined says which part of a special page took over what had a page of its own.
-var joined = map[string]string{"admin": "accounts/deleted", "changes": "recent/all", "inbox": "mine/replies", "patrol": "accounts/patrol",
-	"reports": "todo/reports", "review": "todo/review", "suggestions": "todo/suggestions", "waiting": "mine/waiting", "welcome": "mine/tasks"}
+// newName gives the special pages that had another name before.
+var newName = map[string]string{"admin": "deleted", "drafts": "batch", "inbox": "replies", "mine": "home"}
 
 // newAddress says where something is that had an address of its own before /s/, such as /recent.
 func newAddress(path string) string {
 	rest := strings.TrimPrefix(path, "/")
 	first, more, _ := strings.Cut(rest, "/")
 	switch {
-	case joined[rest] != "":
-		return "/s/" + joined[rest]
+	case newName[rest] != "":
+		return "/s/" + newName[rest]
 	case oldWords[first]:
 		return "/s/" + rest
 	case rest == "tags":
 		return "/t/"
 	case rest == "tags/orphans":
-		return "/s/todo/topics"
+		return "/s/orphans"
 	case first == "subwikis" && strings.HasSuffix(more, "/map"):
 		return "/s/map/" + strings.TrimSuffix(more, "/map")
 	}

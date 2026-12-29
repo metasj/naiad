@@ -30,8 +30,8 @@ func init() {
 		Under: noteUnder,
 		View:  noteView,
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /s/todo/suggestions", s.suggestions)
-			m.HandleFunc("GET /s/mine/replies", s.inbox)
+			m.HandleFunc("GET /s/suggestions", s.suggestions)
+			m.HandleFunc("GET /s/replies", s.inbox)
 			m.HandleFunc("POST /s/note", s.addNote)
 			m.HandleFunc("POST /s/note/{id}", s.changeNote)
 		}})
@@ -98,6 +98,9 @@ func noteData(s *Server, r *http.Request, u *User, page string, d map[string]any
 			d["NoteMarks"] = marks
 		}
 	case "recent":
+		if d["Before"] == true {
+			return
+		}
 		rows, err := s.r.Query(`select p.title, n.author, substr(case when n.text='' then n.quote else n.text end,1,400), case when n.suggestion then 'correction' when n.bug then 'bug report' when n.parent then 'reply' else 'comment' end, n.time, '#note-'||n.id
 			from notes n join pages p on p.id=n.page where p.deleted=0 and n.hidden=0 order by n.id desc limit 100`)
 		if err != nil {
@@ -778,7 +781,12 @@ func (s *Server) suggestions(w http.ResponseWriter, r *http.Request) {
 	if bugs {
 		which, heading = `n.bug=1`, "Open bug reports"
 	}
-	l, err := s.notes(which+` and n.state='open' and n.hidden=0 and p.deleted=0 and n.id>? order by n.id limit ?`, after, n)
+	l, err := someRows(r, after, n, func() (m int64) {
+		s.r.QueryRow(`select coalesce(max(n.id),0) from notes n where ` + which + ` and n.state='open' and n.hidden=0`).Scan(&m)
+		return
+	}, func(after int64, n int) ([]*Note, error) {
+		return s.notes(which+` and n.state='open' and n.hidden=0 and p.deleted=0 and n.id>? order by n.id limit ?`, after, n)
+	})
 	if err != nil {
 		fail(w, err)
 		return
@@ -822,7 +830,7 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Sign in or pass ?user=NAME.", http.StatusBadRequest)
 			return
 		}
-		http.Redirect(w, r, "/s/login?next=/s/mine/replies", http.StatusSeeOther)
+		http.Redirect(w, r, "/s/login?next=/s/replies", http.StatusSeeOther)
 		return
 	}
 	before, _ := strconv.ParseInt(r.FormValue("before"), 10, 64)

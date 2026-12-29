@@ -26,7 +26,7 @@ func init() {
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /t/{$}", s.allTags)
-			m.HandleFunc("GET /s/todo/topics", s.orphans)
+			m.HandleFunc("GET /s/orphans", s.orphans)
 			m.HandleFunc("GET /s/list/tag/{key...}", func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, pageURL("t/"+r.PathValue("key")), http.StatusMovedPermanently)
 			})
@@ -190,11 +190,18 @@ func (s *Store) sortTags(tags []string) (shown, hidden []string, err error) {
 func (s *Server) orphans(w http.ResponseWriter, r *http.Request) {
 	after, _ := strconv.ParseInt(r.FormValue("after"), 10, 64)
 	const n = 300
-	rows, err := s.r.Query(`select p.id, p.title from pages p where p.id>? and p.deleted=0
+	var next int64
+	l, err := someRows(r, after, n, func() (m int64) {
+		s.r.QueryRow(`select coalesce(max(id),0) from pages`).Scan(&m)
+		return
+	}, func(after int64, n int) (l []string, err error) {
+		rows, err := s.r.Query(`select p.id, p.title from pages p where p.id>? and p.deleted=0
 		and p.title not like 't/%' and p.title not like 'd/%' and p.id not in (`+notArticles+`) and p.title not like '%.pdf/%'
 		and not exists(select 1 from tags t where t.page=p.id and (t.tag not in `+structuralTags+` or t.tag in `+noArticleTags+`))
 		order by p.id limit ?`, after, n)
-	l, next, err := scanTitles(rows, err)
+		l, next, err = scanTitles(rows, err)
+		return
+	})
 	if err != nil {
 		fail(w, err)
 		return

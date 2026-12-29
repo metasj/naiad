@@ -49,10 +49,10 @@ func TestMyDrafts(t *testing.T) {
 		now, _, _ = s.save("Plough", strings.Replace(text, "One", fmt.Sprint("One ", i), 1), "zoe", "", now.Rev)
 	}
 	_, b := do("GET", "/w/Plough?edit", ann, "")
-	if !strings.Contains(b, "My middle") || !strings.Contains(b, `name="base" value="`+base+`"`) || !strings.Contains(b, "changed 50 times") || !strings.Contains(b, "Your drafts (1)") {
+	if !strings.Contains(b, "My middle") || !strings.Contains(b, `name="base" value="`+base+`"`) || !strings.Contains(b, "changed 50 times") || !strings.Contains(b, "Drafts (1)") {
 		t.Error(b)
 	}
-	if _, b := do("GET", "/w/Plough?edit", bob, ""); strings.Contains(b, "My middle") || strings.Contains(b, "Your drafts") {
+	if _, b := do("GET", "/w/Plough?edit", bob, ""); strings.Contains(b, "My middle") || strings.Contains(b, "Drafts (") {
 		t.Error("bob edits ann's draft")
 	}
 	// Anyone can read it, but only where it is marked as a draft.
@@ -67,7 +67,7 @@ func TestMyDrafts(t *testing.T) {
 			t.Error("draft shown in", x)
 		}
 	}
-	if _, b := do("GET", "/s/mine", ann, ""); !strings.Contains(b, "50 changes to the page") {
+	if _, b := do("GET", "/s/drafts", ann, ""); !strings.Contains(b, "50 changes to the page") {
 		t.Error(b)
 	}
 	if p, merged, err := s.save("Plough", mine, "ann", "", p.Rev); err != nil || !merged || p.Text != "# Plough\n\nOne 49.\n\nMy middle.\n\nEnd.\n" {

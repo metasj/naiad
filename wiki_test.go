@@ -117,11 +117,11 @@ func TestEditing(t *testing.T) {
 		return v.Encode()
 	}
 	ct := []string{"Content-Type", "application/x-www-form-urlencoded"}
-	w, _ = do("POST", "/s/accounts/deleted", ed, form("title", "Plough", "do", "delete"), ct...)
+	w, _ = do("POST", "/s/deleted", ed, form("title", "Plough", "do", "delete"), ct...)
 	want(w, 403, "delete by an editor")
-	w, _ = do("POST", "/s/accounts/deleted", ad, form("title", "Plough", "do", "delete"), append(ct, "Sec-Fetch-Site", "cross-site")...)
+	w, _ = do("POST", "/s/deleted", ad, form("title", "Plough", "do", "delete"), append(ct, "Sec-Fetch-Site", "cross-site")...)
 	want(w, 403, "delete asked for by another site")
-	w, _ = do("POST", "/s/accounts/deleted", ad, form("title", "Plough", "do", "delete"), ct...)
+	w, _ = do("POST", "/s/deleted", ad, form("title", "Plough", "do", "delete"), ct...)
 	want(w, 303, "delete by an admin")
 	for _, path := range []string{"/w/Plough", "/w/Plough?raw", "/w/Plough?history", "/w/Plough?rev=1", "/s/search?q=three&all", "/s/suggest?q=plo", "/s/list/tag/farm", "/s/list/links/Wheat", "/s/recent"} {
 		if _, b = do("GET", path, ed, ""); strings.Contains(strings.ToLower(b), "three") && !strings.Contains(path, "search") || strings.Contains(b, ">Plough</a>") && !strings.Contains(path, "history") || strings.Contains(b, "ad</td>") && strings.Contains(path, "Plough") {
@@ -130,11 +130,11 @@ func TestEditing(t *testing.T) {
 	}
 	w, _ = do("PUT", "/w/Plough", ed, "again\n")
 	want(w, 400, "writing over a deleted page")
-	do("POST", "/s/accounts/deleted", ad, form("title", "Plough", "do", "restore"), ct...)
+	do("POST", "/s/deleted", ad, form("title", "Plough", "do", "restore"), ct...)
 	if _, b = do("GET", "/s/search?q=three&all", "", ""); !strings.Contains(b, "Plough") {
 		t.Error("restored page not found by search")
 	}
-	w, _ = do("POST", "/s/accounts/deleted", ad, form("title", "Plough", "do", "hide", "rev", "1"), ct...)
+	w, _ = do("POST", "/s/deleted", ad, form("title", "Plough", "do", "hide", "rev", "1"), ct...)
 	w, _ = do("GET", "/w/Plough?rev=1", ed, "")
 	want(w, 403, "reading a hidden version")
 	w, _ = do("GET", "/w/Plough?rev=1&raw", "", "")
@@ -444,7 +444,7 @@ func TestCapitals(t *testing.T) {
 	}
 	pages(1)
 
-	do("POST", "/s/accounts/deleted", ad, "title=Plough&do=delete", "Content-Type", "application/x-www-form-urlencoded")
+	do("POST", "/s/deleted", ad, "title=Plough&do=delete", "Content-Type", "application/x-www-form-urlencoded")
 	put("plough", "again\n", 400)
 	pages(1)
 
@@ -478,29 +478,29 @@ func TestDeleteAndRestore(t *testing.T) {
 	if _, b := do("GET", "/w/Plough", ad, ""); strings.Contains(strings.ToLower(b), "delete") {
 		t.Error("the page itself offers to delete it")
 	}
-	if _, b := do("GET", "/w/Plough?history", ed, ""); strings.Contains(b, "/s/accounts/deleted?delete") {
+	if _, b := do("GET", "/w/Plough?history", ed, ""); strings.Contains(b, "/s/deleted?delete") {
 		t.Error("an editor is offered to delete")
 	}
-	if _, b := do("GET", "/w/Plough?history", ad, ""); !strings.Contains(b, `href="/s/accounts/deleted?delete=Plough"`) {
+	if _, b := do("GET", "/w/Plough?history", ad, ""); !strings.Contains(b, `href="/s/deleted?delete=Plough"`) {
 		t.Error("the history does not lead to deleting")
 	}
-	if w, _ := do("GET", "/s/accounts/deleted?delete=Plough", ed, ""); w.StatusCode != 403 {
+	if w, _ := do("GET", "/s/deleted?delete=Plough", ed, ""); w.StatusCode != 403 {
 		t.Error("an editor sees the question", w.StatusCode)
 	}
-	if w, b := do("GET", "/s/accounts/deleted?delete=Plough", ad, ""); w.StatusCode != 200 || !strings.Contains(b, `value="delete"`) {
+	if w, b := do("GET", "/s/deleted?delete=Plough", ad, ""); w.StatusCode != 200 || !strings.Contains(b, `value="delete"`) {
 		t.Error("no question before deleting", w.StatusCode)
 	}
 	if w, _ := do("GET", "/w/Plough", "", ""); w.StatusCode != 200 {
 		t.Error("asking has deleted the page")
 	}
-	do("POST", "/s/accounts/deleted", ad, "title=Plough&do=delete", form...)
+	do("POST", "/s/deleted", ad, "title=Plough&do=delete", form...)
 	if _, b := do("GET", "/w/Plough?raw", "", ""); strings.Contains(b, "one") {
 		t.Error("a deleted page can be read")
 	}
 	if _, b := do("GET", "/w/Plough", ad, ""); !strings.Contains(b, `value="restore"`) {
 		t.Error("an admin can't restore it")
 	}
-	do("POST", "/s/accounts/deleted", ad, "title=Plough&do=restore", form...)
+	do("POST", "/s/deleted", ad, "title=Plough&do=restore", form...)
 	if _, b := do("GET", "/w/Plough?raw", "", ""); b != "one\n" {
 		t.Errorf("restored: %q", b)
 	}

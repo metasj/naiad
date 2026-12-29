@@ -3,14 +3,13 @@ body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.55 Georgia,serif}
 nav,footer,form,.dim,table.list{font:14px/1.5 system-ui,sans-serif}
 nav{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;padding:5px 16px;border-bottom:1px solid var(--line)}
 nav input{width:min(16em,50vw);font:inherit;padding:2px 8px}nav .sp{flex:1}
-.tabs{font:14px/1.5 system-ui,sans-serif;display:flex;flex-wrap:wrap;gap:4px 16px;margin:0 0 12px}
 main{max-width:44rem;margin:0 auto;padding:4px 16px 40px;overflow-wrap:break-word}main.wide{max-width:64rem}
 h1{font-size:1.6em;line-height:1.2;margin:.5em 0 .3em}h2{font-size:1.25em;margin:1.3em 0 .3em}h3{font-size:1.08em}
 a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}a.new{color:var(--red)}
 img{max-width:100%;height:auto}table{border-collapse:collapse;display:block;overflow-x:auto}td,th{border:1px solid var(--line);padding:3px 8px;vertical-align:top}
 footer{display:flex;flex-wrap:wrap;gap:0 18px;border-top:1px solid var(--line);margin-top:1.2em;padding-top:4px;font-size:13px;color:var(--dim)}.dim{color:var(--dim)}blockquote{border-left:3px solid var(--line);margin-left:0;padding-left:1em}
 textarea{width:100%;box-sizing:border-box;height:62vh;border:1px solid var(--line);font-size:15px}.bar{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0;align-items:center}
-.bar input[name=comment]{flex:1;min-width:10em}ins{background:light-dark(#d6f2dc,#1d4527)}del{background:light-dark(#fbdcd8,#5a2722)}pre{white-space:pre-wrap}
+.bar input[name=comment]{flex:1;min-width:10em}.part{border-top:1px solid var(--line);margin-top:1.2em}ins{background:light-dark(#d6f2dc,#1d4527)}del{background:light-dark(#fbdcd8,#5a2722)}pre{white-space:pre-wrap}
 
 /* Each paragraph, heading and cell starts on the side its first letters do. */
 p,h1,h2,h3,h4,h5,h6,li,td,th{unicode-bidi:plaintext}
