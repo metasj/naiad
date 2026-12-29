@@ -102,6 +102,17 @@ func (l linkRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 
 var imageRe = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|webp)$`)
 
+func imageWidth(opts string) int {
+	for opt := range strings.SplitSeq(opts, "|") {
+		opt = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(opt), `\`))
+		opt = strings.TrimSuffix(strings.ToLower(opt), "px")
+		if px, err := strconv.Atoi(opt); err == nil && px > 0 {
+			return px
+		}
+	}
+	return 0
+}
+
 func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter bool) (ast.WalkStatus, error) {
 	n := node.(*wikilink.Node)
 	target := string(n.Target)
@@ -144,31 +155,15 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 	return ast.WalkContinue, nil
 }
 
-// basicImage writes an image. The label is its width.
+// basicImage writes an image. The label may carry width and placement options.
 func basicImage(_ *Server, w util.BufWriter, target, label string, _ bool) {
 	size := ""
-	label, _, _ = strings.Cut(label, "|") // what follows the width is for programs that know more
-	label = strings.TrimSuffix(label, `\`)
-	if px, err := strconv.Atoi(label); err == nil && px > 0 {
+	if px := imageWidth(label); px > 0 {
 		size = fmt.Sprintf(` width="%d"`, px)
 	}
 	fmt.Fprintf(w, `<a href="%s"><img loading="lazy" alt="%s" src="/f/%s"%s></a>`, template.HTMLEscapeString(pageURL(target)),
 		template.HTMLEscapeString(target), template.HTMLEscapeString(url.PathEscape(target)), size)
 }
-
-// fixedPrefixes lists page prefixes whose titles are referenced by other pages and cannot be renamed.
-var fixedPrefixes = []string{"tag:", "source:", "captions:", "data:"}
-
-func hasFixedPrefix(t string) bool {
-	f := fold(t)
-	for _, p := range fixedPrefixes {
-		if strings.HasPrefix(f, p) {
-			return true
-		}
-	}
-	return false
-}
-
 func slug(s string) string {
 	return strings.ReplaceAll(url.PathEscape(strings.ReplaceAll(cleanTitle(s), " ", "_")), "%2C", ",")
 }
@@ -259,42 +254,31 @@ func tables(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-// basicBoxes shows a block that another version of Naiad gives a form, :::infobox to :::, as its plain lines.
+// basicBoxes shows Obsidian-style callouts (> [!infobox], > [!navbox]) as plain lines.
 func basicBoxes(s string) string { return boxes(s, true) }
 
-// boxes handles :::kind ... ::: blocks outside code fences: either showing their plain lines
-// (keepLines=true, for rendering) or omitting them (keepLines=false, for brief summaries).
+// boxes handles Obsidian-style callout blocks (> [!infobox], > [!navbox], etc.) outside code fences:
+// either showing their plain lines (keepLines=true, for rendering) or omitting them (keepLines=false, for brief summaries).
 func boxes(s string, keepLines bool) string {
-	if !strings.Contains(s, ":::") {
-		return s
-	}
-	lines, open, changed := strings.Split(s, "\n"), -1, false
-	var f fence
-	for i, l := range lines {
-		if f.step(l) {
-			continue
+	return transformCallouts(s, func(kind string) bool {
+		if keepLines {
+			return kind == "infobox" || kind == "navbox"
 		}
-		switch t := strings.TrimSpace(l); {
-		case open < 0 && boxMark.MatchString(t):
-			open = i
-		case open >= 0 && t == ":::":
-			for k := open + 1; k < i; k++ {
-				if keepLines {
-					lines[k] = strings.TrimRight(lines[k], " ") + "  " // two spaces keep the line
-				} else {
-					lines[k] = ""
-				}
-			}
-			lines[open], lines[i], open, changed = "", "", -1, true
+		return kind == "infobox" || kind == "navbox" || kind == "map" || kind == "contents"
+	}, func(c Callout) string {
+		if !keepLines {
+			return ""
 		}
-	}
-	if !changed {
-		return s
-	}
-	return strings.Join(lines, "\n")
+		var out []string
+		if c.Title != "" {
+			out = append(out, c.Title+"  ")
+		}
+		for _, l := range c.Lines {
+			out = append(out, strings.TrimRight(l, " ")+"  ") // two spaces keep the line
+		}
+		return strings.Join(out, "\n") + "\n"
+	})
 }
-
-var boxMark = regexp.MustCompile(`^:::\s*[a-z]`)
 
 // render turns Markdown into HTML. More options can be given, made from the text and what goldmark gets to read.
 func (s *Server) render(text string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
@@ -636,15 +620,11 @@ func around(body string, words []string) string {
 	return strings.ToValidUTF8(body[at:min(len(body), at+4096)], "")
 }
 
-var sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
-
 // brief gives the first line of a page's own text, passing over notes in italics, pictures, tables and boxes, and its source:
 // the line "source:" at its top, or a line about a publication that comes before the text.
 func brief(text string) (first, source string) {
 	head, body := split(text)
-	if m := sourceLine.FindStringSubmatch(head); m != nil {
-		source = m[1]
-	}
+	source = parseFrontmatter(head).Get("source")
 	for _, p := range strings.Split(unseen.ReplaceAllString(boxes(body, false), ""), "\n\n") {
 		p = strings.TrimSpace(p)
 		for strings.HasPrefix(p, "#") {

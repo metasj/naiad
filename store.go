@@ -223,10 +223,21 @@ var (
 )
 
 func split(text string) (head, body string) {
-	if strings.HasPrefix(text, "---\n") {
-		if i := strings.Index(text[3:], "\n---\n"); i >= 0 {
-			return text[4 : 4+i], text[3+i+5:]
+	s := strings.TrimPrefix(text, "\uFEFF")
+	first, rest, ok := strings.Cut(s, "\n")
+	if !ok || strings.TrimRight(first, " \t") != "---" {
+		return "", text
+	}
+	for pos := 0; pos < len(rest); {
+		nl := strings.IndexByte(rest[pos:], '\n')
+		if nl < 0 {
+			break
 		}
+		end := pos + nl
+		if strings.TrimRight(rest[pos:end], " \t") == "---" {
+			return strings.TrimSuffix(rest[:pos], "\n"), rest[end+1:]
+		}
+		pos = end + 1
 	}
 	return "", text
 }
@@ -484,9 +495,10 @@ func indexWith(tx *sql.Tx, id int64, title string, d prepared, lookup func(*sql.
 	return nil
 }
 
-// tidy gives a text the form that every stored text has: valid UTF-8, lines that end with \n, and one at the end.
+// tidy gives a text the form that every stored text has: valid UTF-8 without BOM, lines that end with \n, and one at the end.
 func tidy(text string) string {
-	text = strings.ReplaceAll(strings.ToValidUTF8(text, "\uFFFD"), "\r\n", "\n")
+	text = strings.TrimPrefix(strings.ToValidUTF8(text, "\uFFFD"), "\uFEFF")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}

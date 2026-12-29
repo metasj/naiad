@@ -194,3 +194,17 @@ func TestCLIValidationAndImportExport(t *testing.T) {
 		t.Fatal("backup missing:", err)
 	}
 }
+
+func TestFrontmatterAndCalloutHelpers(t *testing.T) {
+	head, body := split("\uFEFF--- \nkind: table\nsource: \"EB3\"\ncolumns:\n  Year: year\n  Cost: = Price * Quarters\n---\nBody.\n")
+	if body != "Body.\n" {
+		t.Fatalf("split body = %q, want Body.\\n", body)
+	}
+	fm := parseFrontmatter(head)
+	if fm.Get("kind") != "table" || fm.Get("source") != "EB3" {
+		t.Errorf("frontmatter scalars = %+v", fm.Fields)
+	}
+	if cols := fm.Sections["columns"]; len(cols) != 2 || cols[0].Key != "Year" || cols[1].Val != "= Price * Quarters" {
+		t.Errorf("frontmatter columns = %+v", cols)
+	}
+}

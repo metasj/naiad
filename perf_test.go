@@ -219,10 +219,10 @@ func TestTablesAndBoxesZeroCopy(t *testing.T) {
 	if got := tables(noTable); got != noTable {
 		t.Fatalf("tables mutated non-table text: %q", got)
 	}
-	// Unclosed ::: block: boxes() should return unchanged.
-	unclosedBox := ":::infobox\nno closing fence\n"
-	if got := boxes(unclosedBox, true); got != unclosedBox {
-		t.Fatalf("boxes mutated unclosed box: %q", got)
+	// Obsidian callouts (> [!note]) and callouts inside code fences stay untouched.
+	noteAndFence := "> [!note] Keep\n> unchanged\n\n```md\n> [!infobox] Demo\n> k: v\n```\n"
+	if got := boxes(noteAndFence, true); got != noteAndFence {
+		t.Fatalf("boxes mutated note or fenced callout: %q", got)
 	}
 }
 
