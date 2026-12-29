@@ -3,8 +3,14 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"fmt"
 	"math/rand"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -289,5 +295,344 @@ func TestHighlightGazetteerSimilarEntries(t *testing.T) {
 	ax = advanceAnchor(ax, dtm, dnsh, dnat, 2, nil)
 	if ax.Status != "edited" {
 		t.Errorf("ambiguous tie got status %q, want edited", ax.Status)
+	}
+}
+
+func gzipLen(s string) int {
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	gw.Write([]byte(s))
+	gw.Close()
+	return buf.Len()
+}
+
+func medianDur(ds []time.Duration) (median, p95 time.Duration) {
+	cp := append([]time.Duration(nil), ds...)
+	sort.Slice(cp, func(i, j int) bool { return cp[i] < cp[j] })
+	median = cp[len(cp)/2]
+	p95 = cp[(len(cp)*95)/100]
+	return
+}
+
+// TestNotes1000DiskSize measures added SQLite on-disk size (via VACUUM INTO) for
+// 1,000 Hypothesis-style annotations (varying quote lengths, 32-rune prefix/suffix
+// context, 1-3 sentence discussion bodies, mix of anchored roots and replies).
+func TestNotes1000DiskSize(t *testing.T) {
+	s, _ := setup(t)
+	var b strings.Builder
+	b.WriteString("# Scottish Agricultural Implements\n\n")
+	topics := []string{
+		"The old Scotch plough required heavy wooden beams and an iron coulter forged by the parish smith for clay ridges.",
+		"Teams of eight to twelve oxen pulled the timber frame across stiff Lothian soils before two-horse swing ploughs arrived.",
+		"James Small of Berwickshire redesigned the mouldboard with a curved cast-iron surface that reduced draught resistance.",
+		"Farmers cut drainage furrows along sloping pastures using spadework, stone conduits, and later baked clay tiles.",
+		"Harvest workers gathered oats and barley with serrated sickles before the heavy scythe became standard across lowland estates.",
+		"Threshing mills driven by water wheels or horse gins separated grain rapidly and reshaped autumn barn labour.",
+		"Liming acidic moorland improved clover and turnip rotations, supporting winter livestock without exhausting arable rigs.",
+		"Carts with iron-shod spoked wheels replaced sledges and creels once turnpike roads linked rural parishes to market towns.",
+	}
+	for i := range 125 {
+		fmt.Fprintf(&b, "## Section %d\n\n%s In parish record %d, local observers noted how soil texture, timber supply, and seasonal rainfall shaped estate practice.\n\n",
+			i+1, topics[i%len(topics)], i+1)
+	}
+	doc := b.String()
+	p, _, err := s.save("Scottish Agricultural Implements", doc, "ann", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tmpDir := t.TempDir()
+	vacuumSize := func(name string) int64 {
+		dst := filepath.Join(tmpDir, name)
+		if _, err := s.w.Exec(`vacuum into ?`, dst); err != nil {
+			t.Fatalf("vacuum into %s: %v", name, err)
+		}
+		fi, err := os.Stat(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Size()
+	}
+
+	beforeBytes := vacuumSize("before.db")
+
+	// Realistic Hypothesis-style sample: 700 anchored root annotations + 300 threaded replies
+	// with realistic quote lengths (18-95 chars), 32-rune prefix/suffix, and 120-260 byte bodies.
+	quotes := []string{
+		"heavy wooden beams and an iron coulter",
+		"Teams of eight to twelve oxen",
+		"curved cast-iron surface that reduced draught resistance",
+		"drainage furrows along sloping pastures",
+		"serrated sickles before the heavy scythe became standard",
+		"Threshing mills driven by water wheels or horse gins",
+		"clover and turnip rotations",
+		"iron-shod spoked wheels replaced sledges and creels",
+	}
+	bodies := []string{
+		"Alexander Fenton (Scottish Country Life, 1976, pp. 34-37) documents 12-ox teams on the heaviest clay in East Lothian, though smaller upland farms used six or eight.",
+		"Worth cross-checking the 1794 Statistical Account for Berwickshire here—Small's workshop at Blackadder Mount sold cast mouldboards well beyond the Borders.",
+		"Does this phrasing distinguish between open stone drains and tile drains? Tile kilns only became common in Ayrshire after the 1820s, so the timeline could be clearer.",
+		"Good catch on terminology: contemporary leases also mention 'fanners' alongside water-powered threshers. Could link directly to [[Winnowing]] or cite Sinclair's survey.",
+		"Agreed with the earlier note; adding the exact parish citation from the Old Statistical Account would make this claim verifiable without lengthening the paragraph.",
+	}
+	authors := []string{"ann", "ed", "mara", "calum", "fiona", "rory"}
+
+	st, sat := shown(doc)
+	occ := map[string][]int{}
+	tx, err := s.w.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nStmt, err := tx.Prepare(`insert into notes(page,parent,time,author,suggestion,text,quote,nth,rev) values(?,?,?,?,0,?,?,?,?)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aStmt, err := tx.Prepare(`insert into note_anchors(note,page,rev,from_pos,to_pos,nth,prefix,suffix,exact,status,was_rev) values(?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var rootIDs []int64
+	baseTime := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC).Unix()
+	for i := range 700 {
+		q := quotes[i%len(quotes)]
+		nth := (i / len(quotes)) % 15
+		body := fmt.Sprintf("%s (ref #%d)", bodies[i%len(bodies)], i+1)
+		r, err := nStmt.Exec(p.ID, 0, baseTime+int64(i*60), authors[i%len(authors)], body, q, nth, p.Rev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := r.LastInsertId()
+		rootIDs = append(rootIDs, id)
+		a := anchorFromShown(id, p.ID, p.Rev, st, sat, q, nth, "", "", occ)
+		if _, err := aStmt.Exec(a.Note, a.Page, a.Rev, a.FromPos, a.ToPos, a.Nth, a.Prefix, a.Suffix, a.Exact, a.Status, a.WasRev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 300 {
+		parent := rootIDs[i%len(rootIDs)]
+		body := fmt.Sprintf("%s (reply #%d)", bodies[(i+2)%len(bodies)], i+1)
+		if _, err := nStmt.Exec(p.ID, parent, baseTime+int64((700+i)*60), authors[(i+1)%len(authors)], body, "", 0, p.Rev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nStmt.Close()
+	aStmt.Close()
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	afterMixed := vacuumSize("after_1000_mixed.db")
+	deltaMixed := afterMixed - beforeBytes
+
+	// Also measure 1,000 ALL-anchored roots (upper bound where every comment has a note_anchors row).
+	tx2, err := s.w.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nStmt2, _ := tx2.Prepare(`insert into notes(page,parent,time,author,suggestion,text,quote,nth,rev) values(?,0,?,?,0,?,?,?,?)`)
+	aStmt2, _ := tx2.Prepare(`insert into note_anchors(note,page,rev,from_pos,to_pos,nth,prefix,suffix,exact,status,was_rev) values(?,?,?,?,?,?,?,?,?,?,?)`)
+	for i := range 300 {
+		q := quotes[i%len(quotes)]
+		nth := (i / len(quotes)) % 15
+		body := fmt.Sprintf("%s (extra root #%d)", bodies[i%len(bodies)], i+1)
+		r, err := nStmt2.Exec(p.ID, baseTime+int64((1000+i)*60), authors[i%len(authors)], body, q, nth, p.Rev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := r.LastInsertId()
+		a := anchorFromShown(id, p.ID, p.Rev, st, sat, q, nth, "", "", occ)
+		if _, err := aStmt2.Exec(a.Note, a.Page, a.Rev, a.FromPos, a.ToPos, a.Nth, a.Prefix, a.Suffix, a.Exact, a.Status, a.WasRev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nStmt2.Close()
+	aStmt2.Close()
+	if err := tx2.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	// Delete the 300 replies so DB holds exactly 1,000 anchored root comments + anchors.
+	if _, err := s.w.Exec(`delete from notes where page=? and parent!=0`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	afterAllRoots := vacuumSize("after_1000_roots.db")
+	deltaAllRoots := afterAllRoots - beforeBytes
+
+	t.Logf("1,000 Hypothesis-style comments (700 anchored roots + 300 replies): +%d bytes (%.1f KB, %.1f B/comment) [before=%d, after=%d]",
+		deltaMixed, float64(deltaMixed)/1024, float64(deltaMixed)/1000, beforeBytes, afterMixed)
+	t.Logf("1,000 all-anchored root comments (worst case, 1,000 note_anchors rows): +%d bytes (%.1f KB, %.1f B/comment) [after=%d]",
+		deltaAllRoots, float64(deltaAllRoots)/1024, float64(deltaAllRoots)/1000, afterAllRoots)
+
+	if deltaAllRoots > 2*1024*1024 {
+		t.Errorf("1,000 anchored comments added %d bytes (> 2 MB)", deltaAllRoots)
+	}
+}
+
+// TestNotes50ReplyThreadRender measures server render latency and HTML size for a
+// page containing a single discussion thread with 50 comments (1 root + 49 replies).
+func TestNotes50ReplyThreadRender(t *testing.T) {
+	s, req := setup(t)
+	doc := "# Old Scotch Plough\n\n" +
+		"Before the 1760s, teams of eight to twelve oxen pulled the heavy timber plough across stiff clay ridges in East Lothian.\n\n" +
+		"James Small introduced a curved cast-iron mouldboard that cut draught resistance roughly in half and enabled two-horse ploughing.\n"
+	p, _, err := s.save("Old Scotch Plough", doc, "ann", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, sat := shown(doc)
+	baseTime := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC).Unix()
+	authors := []string{"ann", "ed", "mara", "calum", "fiona"}
+	tx, err := s.w.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := tx.Exec(`insert into notes(page,parent,time,author,suggestion,text,quote,nth,rev) values(?,0,?,'ann',0,?,?,0,?)`,
+		p.ID, baseTime, "Did teams really reach twelve oxen in Lothian, or was eight the upper limit in practice?", "teams of eight to twelve oxen", p.Rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootID, _ := res.LastInsertId()
+	a := anchorFromShown(rootID, p.ID, p.Rev, st, sat, "teams of eight to twelve oxen", 0, "", "", nil)
+	if _, err := tx.Exec(`insert into note_anchors(note,page,rev,from_pos,to_pos,nth,prefix,suffix,exact,status,was_rev) values(?,?,?,?,?,?,?,?,?,?,?)`,
+		a.Note, a.Page, a.Rev, a.FromPos, a.ToPos, a.Nth, a.Prefix, a.Suffix, a.Exact, a.Status, a.WasRev); err != nil {
+		t.Fatal(err)
+	}
+	stmt, err := tx.Prepare(`insert into notes(page,parent,time,author,suggestion,text,quote,nth,rev) values(?,?,?,?,0,?,'',0,?)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < 50; i++ {
+		body := fmt.Sprintf("Reply #%d: Alexander Fenton and the 1794 Statistical Account both cite twelve-ox teams on heavy clay, with a gadsman guiding the front yoke.", i)
+		if _, err := stmt.Exec(p.ID, rootID, baseTime+int64(i*300), authors[i%len(authors)], body, p.Rev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stmt.Close()
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Warmup
+	var htmlBody string
+	for range 3 {
+		resp, body := req(http.MethodGet, "/w/Old_Scotch_Plough", "", "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status=%d", resp.StatusCode)
+		}
+		htmlBody = body
+	}
+	if !strings.Contains(htmlBody, "Reply #49:") {
+		t.Fatalf("expected 50th comment (Reply #49) in rendered HTML")
+	}
+
+	const runs = 25
+	durs := make([]time.Duration, runs)
+	for i := range runs {
+		start := time.Now()
+		resp, _ := req(http.MethodGet, "/w/Old_Scotch_Plough", "", "")
+		durs[i] = time.Since(start)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status=%d", resp.StatusCode)
+		}
+	}
+	med, p95 := medianDur(durs)
+	t.Logf("50-comment single thread GET /w/Old_Scotch_Plough: median=%v p95=%v html=%d bytes (%.1f KB raw, %.1f KB gz)",
+		med, p95, len(htmlBody), float64(len(htmlBody))/1024, float64(gzipLen(htmlBody))/1024)
+	if med > 100*time.Millisecond {
+		t.Errorf("50-comment thread render median %v > 100ms", med)
+	}
+}
+
+// TestNotes200PageLoad measures server render latency and payload size for a long
+// article with 200 anchored comments (HTML view and W3C JSON-LD export).
+func TestNotes200PageLoad(t *testing.T) {
+	s, req := setup(t)
+	var b strings.Builder
+	b.WriteString("# Gazetteer of Lowland Farming\n\n")
+	for i := range 200 {
+		if i%10 == 0 {
+			fmt.Fprintf(&b, "## District %d\n\n", i/10+1)
+		}
+		fmt.Fprintf(&b, "Parish %d records the use of the iron plough, stone drains, and lime kilns along the river terrace near settlement %d.\n\n", i+1, i+1)
+	}
+	doc := b.String()
+	p, _, err := s.save("Gazetteer of Lowland Farming", doc, "ann", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, sat := shown(doc)
+	occ := map[string][]int{}
+	baseTime := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC).Unix()
+	authors := []string{"ann", "ed", "mara", "calum", "fiona"}
+	tx, err := s.w.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nStmt, _ := tx.Prepare(`insert into notes(page,parent,time,author,suggestion,text,quote,nth,rev) values(?,0,?,?,?,?,?,?,?)`)
+	aStmt, _ := tx.Prepare(`insert into note_anchors(note,page,rev,from_pos,to_pos,nth,prefix,suffix,exact,status,was_rev) values(?,?,?,?,?,?,?,?,?,?,?)`)
+	for i := range 200 {
+		sugg := 0
+		body := fmt.Sprintf("Comment %d: verify parish %d dates against the 1794 Statistical Account.", i+1, i+1)
+		if i%10 == 0 {
+			sugg = 1
+			body = "Tighten wording:\n\n~~~diff\n- iron plough\n+ cast-iron swing plough\n~~~"
+		}
+		r, err := nStmt.Exec(p.ID, baseTime+int64(i*120), authors[i%len(authors)], sugg, body, "iron plough", i, p.Rev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := r.LastInsertId()
+		a := anchorFromShown(id, p.ID, p.Rev, st, sat, "iron plough", i, "", "", occ)
+		if _, err := aStmt.Exec(a.Note, a.Page, a.Rev, a.FromPos, a.ToPos, a.Nth, a.Prefix, a.Suffix, a.Exact, a.Status, a.WasRev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nStmt.Close()
+	aStmt.Close()
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	var htmlBody, w3cBody string
+	for range 3 {
+		resp, body := req(http.MethodGet, "/w/Gazetteer_of_Lowland_Farming", "", "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("html status=%d", resp.StatusCode)
+		}
+		htmlBody = body
+		resp2, body2 := req(http.MethodGet, "/w/Gazetteer_of_Lowland_Farming?format=w3c", "", "")
+		if resp2.StatusCode != http.StatusOK {
+			t.Fatalf("w3c status=%d", resp2.StatusCode)
+		}
+		w3cBody = body2
+	}
+
+	const runs = 25
+	htmlDurs := make([]time.Duration, runs)
+	w3cDurs := make([]time.Duration, runs)
+	for i := range runs {
+		start := time.Now()
+		resp, _ := req(http.MethodGet, "/w/Gazetteer_of_Lowland_Farming", "", "")
+		htmlDurs[i] = time.Since(start)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("html status=%d", resp.StatusCode)
+		}
+		start2 := time.Now()
+		resp2, _ := req(http.MethodGet, "/w/Gazetteer_of_Lowland_Farming?format=w3c", "", "")
+		w3cDurs[i] = time.Since(start2)
+		if resp2.StatusCode != http.StatusOK {
+			t.Fatalf("w3c status=%d", resp2.StatusCode)
+		}
+	}
+	hMed, hP95 := medianDur(htmlDurs)
+	wMed, wP95 := medianDur(w3cDurs)
+	t.Logf("200-comment page GET /w/Gazetteer_of_Lowland_Farming: median=%v p95=%v html=%d bytes (%.1f KB raw, %.1f KB gz)",
+		hMed, hP95, len(htmlBody), float64(len(htmlBody))/1024, float64(gzipLen(htmlBody))/1024)
+	t.Logf("200-comment page GET ?format=w3c: median=%v p95=%v json=%d bytes (%.1f KB raw, %.1f KB gz)",
+		wMed, wP95, len(w3cBody), float64(len(w3cBody))/1024, float64(gzipLen(w3cBody))/1024)
+	if hMed > 250*time.Millisecond {
+		t.Errorf("200-comment page load median %v > 250ms", hMed)
 	}
 }
