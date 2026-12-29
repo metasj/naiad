@@ -5,6 +5,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"html"
 	"html/template"
 	"log"
 	"net/http"
@@ -423,6 +424,7 @@ func (s *Server) shortHit(d map[string]any, all []Subwiki) error {
 var (
 	otherLine = regexp.MustCompile(`(?m)^[-* \t]*\p{Lu}\p{L}+:[ \t]*(\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\])[ \t]*(?:\n|$)`)
 	emptySee  = regexp.MustCompile(`\n#+ See also\s*$`)
+	endSee    = regexp.MustCompile(`\n#+ See also[ \t]*((?:\n[ \t]*|\n[-* \t]*\p{Lu}[\p{L} ]+:[ \t]*\[\[[^\]\n]+\]\][ \t]*)+)$`)
 )
 
 // withoutLinks takes out the lines like "French: [[fr/Curule|Curule]]" whose page is shown already, and
@@ -534,13 +536,39 @@ func (s *Store) shortTexts(ids []int64, edition string) (map[int64]*shortText, e
 	return out, rows.Err()
 }
 
-// shortBody lays out one entry, with its headword as the link to its own address.
+// shortBody lays out one entry, with its headword as the link to its own address. Lines such as
+// "English: [[Liquorice]]" under a last heading "See also" become one small line.
 func (s *Server) shortBody(x *shortText, row shortRow) (template.HTML, error) {
-	h, err := s.on(x.title).render(x.body)
+	body, also := x.body, ""
+	if m := endSee.FindStringSubmatchIndex(body); m != nil {
+		for l := range strings.Lines(body[m[2]:]) {
+			if l = strings.Trim(l, "-* \t\r\n"); l != "" {
+				h, err := s.on(x.title).oneLine(l)
+				if err != nil {
+					return "", err
+				}
+				also += "<span>" + string(h) + "</span> "
+			}
+		}
+		body = body[:m[0]]
+	}
+	h, err := s.on(x.title).render(body)
 	if err != nil {
 		return "", err
 	}
-	t := headingId.ReplaceAllString(string(h), "$1")
+	out := s.shortWord(string(h), x, row)
+	if also != "" {
+		out += `<p class="also">` + also + "</p>"
+	}
+	return template.HTML(out), nil
+}
+
+var boldWord = regexp.MustCompile(`^<strong>([^<]+)</strong>`)
+
+// shortWord makes the headword of an entry the link to its address: the word in capitals or in bold
+// that the text begins with, or else the title, put before it.
+func (s *Server) shortWord(h string, x *shortText, row shortRow) string {
+	t := headingId.ReplaceAllString(h, "$1")
 	to := pageURL(x.title)
 	if row.At != "" {
 		to += "?at=" + url.QueryEscape(row.At)
@@ -551,11 +579,14 @@ func (s *Server) shortBody(x *shortText, row shortRow) (template.HTML, error) {
 	}
 	at := firstPara.FindStringIndex(t)
 	if at == nil {
-		return template.HTML("<p>" + link(row.Name) + "</p>" + t), nil
+		return "<p>" + link(row.Name) + "</p>" + t
 	}
 	rest := t[at[1]:]
 	if e := template.HTMLEscapeString(name); name != "" && strings.HasPrefix(rest, e) {
-		return template.HTML(t[:at[1]] + link(name) + rest[len(e):]), nil
+		return t[:at[1]] + link(name) + rest[len(e):]
 	}
-	return template.HTML(t[:at[1]] + link(row.Name) + ". " + rest), nil
+	if m := boldWord.FindStringSubmatch(rest); m != nil {
+		return t[:at[1]] + link(html.UnescapeString(m[1])) + rest[len(m[0]):]
+	}
+	return t[:at[1]] + link(row.Name) + ". " + rest
 }
