@@ -101,6 +101,24 @@ func (pictures) Transform(doc *ast.Document, _ text.Reader, _ parser.Context) {
 	})
 }
 
+// lineBreak whitelists exact <br>, <br/>, and <br /> as a safe HardLineBreak without enabling raw HTML.
+type lineBreak struct{}
+
+var brRe = regexp.MustCompile(`^(?i)<br\s*/?>`)
+
+func (lineBreak) Trigger() []byte { return []byte{'<'} }
+func (lineBreak) Parse(_ ast.Node, block text.Reader, _ parser.Context) ast.Node {
+	line, seg := block.PeekLine()
+	loc := brRe.FindIndex(line)
+	if loc == nil {
+		return nil
+	}
+	block.Advance(loc[1])
+	t := ast.NewTextSegment(text.NewSegment(seg.Start, seg.Start))
+	t.SetHardLineBreak(true)
+	return t
+}
+
 type linkRenderer struct {
 	s     *Server
 	exist map[string]bool
@@ -120,7 +138,7 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 	target := string(n.Target)
 	if n.Embed && imageRe.MatchString(target) {
 		if enter {
-			label := string(n.Text(src))
+			label := strings.ReplaceAll(string(n.Text(src)), `\|`, `|`)
 			if label == target {
 				label = ""
 			}
@@ -205,14 +223,27 @@ func (h *headingIDs) Generate(v []byte, _ ast.NodeKind) []byte {
 }
 func (h *headingIDs) Put([]byte) {}
 
-// In a table row the | inside [[Page|words]] must not end the cell.
-var rowLink = regexp.MustCompile(`(\[\[[^\[\]|\n]*[^\[\\\]|\n])\|([^\[\]\n]*\]\])`)
+// In a table row any unescaped | inside [[Page|words]] or ![[img.jpg|120|right]] must not end the cell.
+var rowLink = regexp.MustCompile(`\[\[[^\[\]\n]+\]\]`)
 
 func tables(s string) string {
 	lines := strings.Split(s, "\n")
 	for i, l := range lines {
 		if strings.HasPrefix(strings.TrimSpace(l), "|") && strings.Contains(l, "[[") {
-			lines[i] = rowLink.ReplaceAllString(l, `$1\|$2`)
+			lines[i] = rowLink.ReplaceAllStringFunc(l, func(m string) string {
+				if !strings.Contains(m, "|") {
+					return m
+				}
+				var b strings.Builder
+				b.Grow(len(m) + 4)
+				for j := 0; j < len(m); j++ {
+					if m[j] == '|' && (j == 0 || m[j-1] != '\\') {
+						b.WriteByte('\\')
+					}
+					b.WriteByte(m[j])
+				}
+				return b.String()
+			})
 		}
 	}
 	return strings.Join(lines, "\n")
@@ -260,15 +291,17 @@ func (s *Server) renderInside(text string) (template.HTML, error) {
 	return s.layOut(text)
 }
 
+var headKey = parser.NewContextKey()
+
 func (s *Server) layOut(text string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
-	_, body := split(text)
+	head, body := split(text)
 	names := linksOf(body)
 	exist, to, err := leadOn(s, names)
 	if err != nil {
 		return "", err
 	}
 	opts := []goldmark.Option{goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.Footnote, extension.TaskList),
-		goldmark.WithParserOptions(parser.WithAutoHeadingID(), parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199)), parser.WithASTTransformers(util.Prioritized(pictures{}, 100))),
+		goldmark.WithParserOptions(parser.WithAutoHeadingID(), parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199), util.Prioritized(lineBreak{}, 250)), parser.WithASTTransformers(util.Prioritized(pictures{}, 100))),
 		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{s, exist, to}, 199)))}
 	for _, m := range modules {
 		if m.Markdown != nil {
@@ -283,8 +316,10 @@ func (s *Server) layOut(text string, more ...func(body, src string) goldmark.Opt
 	for _, f := range more {
 		opts = append(opts, f(body, src))
 	}
+	pc := parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))
+	pc.Set(headKey, head)
 	var b bytes.Buffer
-	err = goldmark.New(opts...).Convert([]byte(src), &b, parser.WithContext(parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))))
+	err = goldmark.New(opts...).Convert([]byte(src), &b, parser.WithContext(pc))
 	return template.HTML(b.String()), err // raw HTML in a page is dropped by goldmark
 }
 
