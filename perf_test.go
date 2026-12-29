@@ -201,7 +201,7 @@ func TestTablesAndBoxesZeroCopy(t *testing.T) {
 	}
 	// Unclosed ::: block: boxes() should return unchanged.
 	unclosedBox := ":::infobox\nno closing fence\n"
-	if got := boxes(unclosedBox); got != unclosedBox {
+	if got := boxes(unclosedBox, true); got != unclosedBox {
 		t.Fatalf("boxes mutated unclosed box: %q", got)
 	}
 }

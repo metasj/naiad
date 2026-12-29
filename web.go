@@ -218,8 +218,9 @@ func tables(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-// boxes shows a block that another version of Naiad gives a form, :::infobox to :::, as its plain lines.
-func boxes(s string) string {
+// boxes handles :::kind ... ::: blocks outside code fences: either showing their plain lines
+// (keepLines=true, for rendering) or omitting them (keepLines=false, for brief summaries).
+func boxes(s string, keepLines bool) string {
 	if !strings.Contains(s, ":::") {
 		return s
 	}
@@ -234,7 +235,11 @@ func boxes(s string) string {
 			open = i
 		case open >= 0 && t == ":::":
 			for k := open + 1; k < i; k++ {
-				lines[k] = strings.TrimRight(lines[k], " ") + "  " // two spaces keep the line
+				if keepLines {
+					lines[k] = strings.TrimRight(lines[k], " ") + "  " // two spaces keep the line
+				} else {
+					lines[k] = ""
+				}
 			}
 			lines[open], lines[i], open, changed = "", "", -1, true
 		}
@@ -268,7 +273,7 @@ var md = goldmark.New(
 
 func (s *Server) layOut(srcText string) (template.HTML, error) {
 	_, body := split(srcText)
-	src := []byte(tables(boxes(body)))
+	src := []byte(tables(boxes(body, true)))
 	pc := parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))
 	doc := md.Parser().Parse(text.NewReader(src), parser.WithContext(pc))
 	type linkRef struct {
@@ -641,7 +646,6 @@ func snippetWindow(body string, words []string) string {
 
 var (
 	sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
-	boxBlock   = regexp.MustCompile(`(?ms)^:::\w.*?^:::[ \t]*$`)
 )
 
 // brief gives the first line of a page's own text, passing over notes in italics, pictures, tables and boxes, and its source:
@@ -651,7 +655,7 @@ func brief(text string) (first, source string) {
 	if m := sourceLine.FindStringSubmatch(head); m != nil {
 		source = m[1]
 	}
-	for _, p := range strings.Split(unseen.ReplaceAllString(boxBlock.ReplaceAllString(body, ""), ""), "\n\n") {
+	for _, p := range strings.Split(unseen.ReplaceAllString(boxes(body, false), ""), "\n\n") {
 		p = strings.TrimSpace(p)
 		for strings.HasPrefix(p, "#") {
 			_, p, _ = strings.Cut(p, "\n")
