@@ -31,7 +31,7 @@ Four marks say how far a rule is: **in use**; **next**, which is agreed and buil
 - `/v/KEY` (**in use**) — one version of a page, whatever the page is called now.
 - `/Title` (**next**) — not a page, but an overview of that title wherever it stands.
 
-In a link, `t:` and `d:` mean a tag and an item. The letter is a small one, with a colon. Every other link is a page: `[[t/grain]]` is the page at `/w/t/grain` (**next**). A single letter can't be the `X` of pages under pages, described below (**next**).
+In a link, `t:` and `d:` mean a tag and an item. The letter is a small one, with a colon. Every other link is a page: `[[t/grain]]` is the page at `/w/t/grain` (**next**). A page named with a single letter is best not used as the `X` of pages under pages, described below: nothing prevents it, but a longer name is clearer.
 
 Image files (`*.jpg`, `*.png`, `*.gif`, `*.webp`) and tags can't be renamed (**in use**), nor can `.txt` files and pages that have others under them (**next**).
 

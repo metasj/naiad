@@ -216,7 +216,7 @@ func (w Subwiki) Charter() string { return w.Name }
 // before it has pages under it.
 func charterText(title, text string) bool {
 	head, _ := split(text)
-	return !strings.Contains(title, "/") && len(title) > 1 && charterRe.MatchString(head)
+	return !strings.Contains(title, "/") && charterRe.MatchString(head)
 }
 
 var workSetting = regexp.MustCompile(`(?m)^(?:kind|title|language|curators|draws|draws on|before):.*$`)
@@ -608,9 +608,9 @@ func indexTopic(tx *sql.Tx, page int64, title, text string) error {
 	return nil
 }
 
-// canHold tells whether pages can stand under this one. A single letter would look like the beginning of an address. The folders of languages, such as fr/, are no subwikis.
+// canHold tells whether pages can stand under this one. The folders of languages, such as fr/, are no subwikis.
 func canHold(title string) bool {
-	return len(title) > 1 && !hasShort(title) && !strings.Contains(title, "/") && fold(title) != "index" && languageNamed(fold(title)) == ""
+	return !hasShort(title) && !strings.Contains(title, "/") && fold(title) != "index" && languageNamed(fold(title)) == ""
 }
 
 // newParent is told of a page that has others under it since now. The module languages needs that.
@@ -630,6 +630,12 @@ func noteParent(tx *sql.Tx, title string) error {
 		return newParent(tx, fold(first))
 	}
 	return nil
+}
+
+// isParent tells whether pages stand under this one.
+func isParent(s *Server, title string) bool {
+	all, err := s.subwikis()
+	return err == nil && named(all, title) != nil
 }
 
 func ownLanguage(text string) string {
@@ -984,6 +990,11 @@ func (s *Store) years(page int64) (l []string, err error) {
 // subwikiData names the subwiki of a page and where else its topic has a page.
 func subwikiData(s *Server, r *http.Request, u *User, page string, d map[string]any) error {
 	p, _ := d["P"].(*Page)
+	if p != nil && u != nil {
+		if first, _, under := strings.Cut(p.Title, "/"); len(first) == 1 && (under && page != "view" || !under && isParent(s, first)) {
+			d["OneLetter"] = first
+		}
+	}
 	if p == nil {
 		if in, _ := d["In"].(string); in != "" {
 			if all, err := s.subwikis(); err == nil {

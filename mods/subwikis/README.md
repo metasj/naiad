@@ -29,6 +29,8 @@ Any page can have others under it. `Britannica/Wheat` is a page under `Britannic
 - `title` is the full name, shown to readers, for a page with a shorter name. `language` is the default language of the pages; titles then need no folder such as `fr/`. A single page can name another one with its own `language:` line, so that it does not count as the same word; the lists by language do not read that line yet.
 - `curators` lets only these editors and the moderators correct; without that line every editor can. Comments stay open.
 
+A page named with a single letter can have others under it too, but editors see a warning: `T/Grain` is easy to confuse with the tag at `/t/grain`, and a longer name is clearer.
+
 **Views.** `kind: view` with `draws: Britannica, Encyclopedie` and `before: 1800` is a look at other works: only texts from before that year. It has no pages of its own. `/w/Before_1800/Wheat` shows what they say about wheat, and the module map shows them all in one picture.
 
 **Topic overviews.** No page lives at an address without `/w/`. `/Wheat` gives an overview, made from the pages with that title and kept until one of them changes:

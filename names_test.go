@@ -440,7 +440,20 @@ func TestFreeNames(t *testing.T) {
 	if !hasModule("subwikis") {
 		return
 	}
-	if all, _ := s.subwikis(); len(all) != 0 {
-		t.Error("a single letter became a subwiki", all)
+	do("PUT", "/w/Q", bob, "The letter.\n") // a single letter can have pages under it, with a warning for editors
+	do("PUT", "/w/Q/Deep", bob, "A page under it.\n")
+	if all, _ := s.subwikis(); named(all, "Q") == nil {
+		t.Error("a single letter can't have pages under it", all)
+	}
+	for _, at := range []string{"/w/Q", "/w/Q/Deep?edit", "/w/Q/New?edit"} {
+		if _, b := do("GET", at, bob, ""); !strings.Contains(b, "easy to confuse") {
+			t.Error("no warning at", at)
+		}
+	}
+	if _, b := do("GET", "/w/Q", "", ""); strings.Contains(b, "easy to confuse") {
+		t.Error("readers see the warning")
+	}
+	if _, b := do("GET", "/w/D:Ream", bob, ""); strings.Contains(b, "easy to confuse") {
+		t.Error("a warning without cause")
 	}
 }
