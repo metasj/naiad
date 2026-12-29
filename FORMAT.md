@@ -2,7 +2,7 @@
 
 Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as categories, infoboxes, drafts, comments, rich media, spreadsheets and more. These rules let any of them open what another wrote. Any module that introduces a new first part of an address, embed option or block kind enters it here first.
 
-Three marks say how far a rule is: **in use**; **next**, which is agreed and built on the branch `feat/one-prefix`, but not in a released program yet; and **planned**, which nobody has built. Write new code for the rules marked **next**. Until they are released, programs still write the older forms, which stay readable.
+Four marks say how far a rule is: **in use**; **next**, which is agreed and built on the branch `feat/one-prefix`, but not in a released program yet; **planned**, which nobody has built; and **proposed**, a planned rule that may still change. Write new code for the rules marked **next**. Until they are released, programs still write the older forms, which stay readable.
 
 **Pages** are Markdown. Lines between `---` at the top hold tags and other details. Links are `[[Page|words]]`, references `[^name]`, and embeds `![[target|...]]` (or `![words](name.jpg)` for plain Markdown images) with an italic caption on the line below.
 
@@ -61,7 +61,52 @@ These were planned, and are dropped: `data:Q42` is `d/wikidata/Q42`, `sheet:pric
 - `:::infobox` and `:::navbox`, up to a line `:::`, are the older form (**in use**). They stay readable, but are no longer written.
 - Leave Obsidian's own kinds, such as `note`, `tip` and `quote`, their meaning, and don't use `div`, `include`, `code` or `video`.
 
-**Tables and templates** are open. How a table in `/d/` writes its columns, types and formulas, and how templates work, is being worked out, and will be entered here. Don't build on `sheet:`, `:::table` or `:::template`. Short tables in a page are Markdown tables (**in use**).
+**Tables** (**proposed**, except that plain Markdown tables are **in use**). Don't build on `sheet:` or `:::table`.
+
+A short table stands in the text of a page:
+
+```
+| Year | Price | Quarters | Cost |
+| --- | --: | --: | --: |
+| 1790 | 54 | 10 | =Price*Quarters |
+| 1791 | 48 | 12 | =Price*Quarters |
+| Total | | =SUM(Quarters) | =SUM(Cost) |
+```
+
+- A cell that begins with `=` is a formula. It names columns, not cells such as `B2`; a name with spaces stands in brackets, `=[Unit price]*Quarters`. `Price` is the value in the same row, and `SUM(Cost)` adds the rows above.
+- A page keeps the formula, never the result.
+- A cell `^` is joined to the one above it, and `<` to the one on its left.
+
+A table with described columns is a page of its own, such as `/d/prices`, with the rows below as a Markdown table:
+
+```
+---
+columns:
+  Year: year
+  Price: number, shillings
+  Quarters: number
+  Cost: = Price * Quarters
+  Market: page
+---
+```
+
+- The types are `text`, `number`, `year`, `date`, `page` (the title of a page) and `item` (a Q-id, an item of `d/wikidata`). A unit can follow after a comma. A column that isn't described is `text`.
+- A column described by a formula is calculated, and doesn't appear in the rows.
+- `![[d/prices]]` shows the table on another page. Options show a part of it: `![[d/prices|columns=Year, Price|where=Year > 1790|sort=-Price|rows=10]]`; `-` sorts downwards.
+- Still open: how short tables, Q-ids, details at the top of pages and long files of data fit together. `columns:` is meant to serve them all.
+
+**Templates** (**proposed**). A template is a page that says how one kind of box looks. Don't build on `:::template`. The box `> [!crop] Wheat` is shown as the page `d/template/crop` says:
+
+```
+> [!infobox] {title}
+> Family: {Family}
+> Sown: {Sown}
+```
+
+- `{Family}` stands for the value on the line `Family:` of the box, and `{title}` for its title. A line whose value is missing is left out.
+- There are no conditions or loops, and no templates inside values. What needs a program is a module, such as `> [!contents]`.
+- Without its template a box shows its lines as they are.
+- `![[d/template/Name]]` shows a text without blanks on many pages. A text to start a new page from is copied once, and later changes to it don't touch that page.
 
 **Notes and sources.** `[^name]` is a Markdown footnote (**in use**). `[@eb3, 4:308]` (**next**) cites a source that is described once, on the page `d/source/eb3`, and adds only the volume and page; `;` stands between sources and `,` between places. It is the notation of Pandoc. As the first line of an article it says where the article comes from. The top of a source's page can name the page about the work, `work: "Britannica/Encyclopædia Britannica, third edition"`, and a table there says where the page images are. A program that doesn't know citations shows them as they are written.
 
