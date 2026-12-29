@@ -1,6 +1,7 @@
 package sheetcalc
 
 import (
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -44,9 +45,19 @@ func (m ColumnMap) Lookup(name string) (int, bool) {
 	return c, true
 }
 
-// isRangeArg reports whether argument argIdx (0-based) of fn expects a column range
-// ("rows above") when given a standalone column name.
-func isRangeArg(fn string, argIdx int) bool {
+// ResolveCtx supplies row and table-section bounds for column-name resolution.
+// Row 0 is the header row; data rows are 1..DataEnd; footer rows (InFooter=true)
+// live below DataEnd and are excluded from all(...).
+type ResolveCtx struct {
+	Row          int  // 0-based row of the formula cell
+	DataEnd      int  // 0-based last data row (0 if no data rows)
+	SectionStart int  // 0-based first data row for above(...) (default 1)
+	InFooter     bool // true inside tfoot / totals: rows (enables aggregate shorthand)
+}
+
+// isFooterRangeArg reports whether argument argIdx (0-based) of fn takes a column
+// range shorthand in summary footer rows (e.g. SUM(Cost) -> SUM(D2:D3)).
+func isFooterRangeArg(fn string, argIdx int) bool {
 	switch fn {
 	case "SUM", "AVERAGE", "COUNT", "COUNTA", "MIN", "MAX", "MEDIAN", "PRODUCT":
 		return true
@@ -58,12 +69,6 @@ func isRangeArg(fn string, argIdx int) bool {
 		return argIdx%2 == 0
 	case "SUMIFS":
 		return argIdx == 0 || argIdx%2 == 1
-	case "INDEX":
-		return argIdx == 0
-	case "MATCH":
-		return argIdx == 1
-	case "XLOOKUP":
-		return argIdx == 1 || argIdx == 2
 	case "TEXTJOIN":
 		return argIdx >= 2
 	}
@@ -75,21 +80,21 @@ type callFrame struct {
 	argIdx int
 }
 
-// ResolveColumns rewrites a column-named formula (such as "=Price*Quarters",
-// "=[Unit price]*Quarters", or "=SUM(Cost)") into A1 cell/range addresses for
-// the given headers and 0-based row (row 0 is the header row; data starts at row 1).
-//
-// In scalar context a column name resolves to the cell in the same row (e.g. B2).
-// As a standalone argument to a range-accepting function (e.g. SUM(Cost)) it
-// resolves to the rows above in that column (D2:D{row}), or #REF! if row < 2.
-// Unknown or ambiguous column names (including bare A1 addresses like B2 that do
-// not match a header) resolve to #NAME?.
-func ResolveColumns(formula string, headers []string, row int) string {
-	return NewColumnMap(headers).Resolve(formula, row)
+// ResolveColumns rewrites a column-named formula into A1 cell/range addresses
+// using ctx. See ColumnMap.ResolveAt for exact rules.
+func ResolveColumns(formula string, headers []string, ctx ResolveCtx) string {
+	return NewColumnMap(headers).ResolveAt(formula, ctx)
 }
 
-// Resolve rewrites formula into A1 addresses for 0-based row using this ColumnMap.
-func (m ColumnMap) Resolve(formula string, row int) string {
+// ResolveAt rewrites formula into A1 addresses for ctx:
+//   - Bare/bracketed column names (Price, [Unit price]) resolve to the same row,
+//     except inside footer rows where standalone args to aggregate functions
+//     shorthand to all(Col).
+//   - all(Col) resolves to all data rows (1..DataEnd).
+//   - above(Col) resolves to data rows above Row since SectionStart (SectionStart..Row-1).
+//   - prev(Col) or prev(Col, k) resolves to Row-k (data rows only).
+//   - Unknown/ambiguous column names (including bare A1 like B2) resolve to #NAME?.
+func (m ColumnMap) ResolveAt(formula string, ctx ResolveCtx) string {
 	if !strings.HasPrefix(formula, "=") {
 		return formula
 	}
@@ -99,7 +104,7 @@ func (m ColumnMap) Resolve(formula string, row int) string {
 	out.WriteByte('=')
 
 	var stack []callFrame
-	prev := byte(0) // previous non-whitespace punctuation/token marker
+	prevTok := byte(0)
 
 	emitCol := func(name string, afterPos int) {
 		col, ok := m.Lookup(name)
@@ -107,32 +112,32 @@ func (m ColumnMap) Resolve(formula string, row int) string {
 			out.WriteString(ErrName)
 			return
 		}
-		if row < 1 {
+		if ctx.Row < 1 {
 			out.WriteString(ErrRef)
 			return
 		}
-		// Standalone argument to a range-accepting function -> rows above (1 .. row-1).
-		next := nextNonSpace(src, afterPos)
-		if len(stack) > 0 && (prev == '(' || prev == ',') && (next == ',' || next == ')') {
-			top := stack[len(stack)-1]
-			if isRangeArg(top.fn, top.argIdx) {
-				if row < 2 {
-					out.WriteString(ErrRef)
+		if ctx.InFooter && len(stack) > 0 && (prevTok == '(' || prevTok == ',') {
+			next := nextNonSpace(src, afterPos)
+			if next == ',' || next == ')' {
+				top := stack[len(stack)-1]
+				if isFooterRangeArg(top.fn, top.argIdx) {
+					if ctx.DataEnd < 1 {
+						out.WriteString(ErrRef)
+						return
+					}
+					out.WriteString(FormatA1(CellRef{Col: col, Row: 1}))
+					out.WriteByte(':')
+					out.WriteString(FormatA1(CellRef{Col: col, Row: ctx.DataEnd}))
 					return
 				}
-				out.WriteString(FormatA1(CellRef{Col: col, Row: 1}))
-				out.WriteByte(':')
-				out.WriteString(FormatA1(CellRef{Col: col, Row: row - 1}))
-				return
 			}
 		}
-		out.WriteString(FormatA1(CellRef{Col: col, Row: row}))
+		out.WriteString(FormatA1(CellRef{Col: col, Row: ctx.Row}))
 	}
 
 	i := 0
 	for i < len(src) {
 		c := src[i]
-		// Preserve whitespace.
 		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
 			out.WriteByte(c)
 			i++
@@ -155,7 +160,7 @@ func (m ColumnMap) Resolve(formula string, row int) string {
 				}
 				i++
 			}
-			prev = '"'
+			prevTok = '"'
 			continue
 		}
 		// Error literal (#REF!, #N/A, etc.): preserve verbatim.
@@ -170,37 +175,22 @@ func (m ColumnMap) Resolve(formula string, row int) string {
 				}
 			}
 			out.WriteString(src[start:i])
-			prev = '#'
+			prevTok = '#'
 			continue
 		}
 		// Bracketed column name: [Unit price] (escaped ]] becomes ]).
 		if c == '[' {
-			i++
-			var name strings.Builder
-			closed := false
-			for i < len(src) {
-				if src[i] == ']' {
-					if i+1 < len(src) && src[i+1] == ']' {
-						name.WriteByte(']')
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				name.WriteByte(src[i])
-				i++
-			}
-			if !closed {
+			name, end, ok := readBracketName(src, i)
+			if !ok {
 				out.WriteString(ErrValue)
 				return out.String()
 			}
-			emitCol(name.String(), i)
-			prev = 'x'
+			i = end
+			emitCol(name, i)
+			prevTok = 'x'
 			continue
 		}
-		// Numbers (including scientific notation like 1e5 or 2.5e-3): preserve verbatim.
+		// Numbers (including scientific notation).
 		if (c >= '0' && c <= '9') || (c == '.' && i+1 < len(src) && src[i+1] >= '0' && src[i+1] <= '9') {
 			start := i
 			for i < len(src) && ((src[i] >= '0' && src[i] <= '9') || src[i] == '.') {
@@ -216,7 +206,7 @@ func (m ColumnMap) Resolve(formula string, row int) string {
 				}
 			}
 			out.WriteString(src[start:i])
-			prev = '0'
+			prevTok = '0'
 			continue
 		}
 		// Bare identifier (Unicode letters / '_') or $-prefixed A1 attempt.
@@ -233,29 +223,41 @@ func (m ColumnMap) Resolve(formula string, row int) string {
 				}
 			}
 			tok := src[start:i]
-			// Function call if immediately followed by '(' (ignoring spaces).
 			if nextNonSpace(src, i) == '(' {
+				up := strings.ToUpper(tok)
+				// Column selectors: all(Col), above(Col), prev(Col[, k]).
+				if up == "ALL" || up == "ABOVE" || up == "PREV" {
+					j := i
+					for j < len(src) && (src[j] == ' ' || src[j] == '\t') {
+						j++
+					}
+					if rep, end, ok := m.resolveSelector(up, src, j, ctx); ok {
+						out.WriteString(rep)
+						i = end
+						prevTok = 'x'
+						continue
+					}
+				}
 				out.WriteString(tok)
 				for i < len(src) && (src[i] == ' ' || src[i] == '\t') {
 					out.WriteByte(src[i])
 					i++
 				}
 				out.WriteByte('(')
-				i++ // consume '('
-				stack = append(stack, callFrame{fn: strings.ToUpper(tok), argIdx: 0})
-				prev = '('
+				i++
+				stack = append(stack, callFrame{fn: up, argIdx: 0})
+				prevTok = '('
 				continue
 			}
 			if strings.EqualFold(tok, "TRUE") || strings.EqualFold(tok, "FALSE") {
 				out.WriteString(tok)
-				prev = 'x'
+				prevTok = 'x'
 				continue
 			}
 			emitCol(tok, i)
-			prev = 'x'
+			prevTok = 'x'
 			continue
 		}
-		// Parentheses and commas update call stack.
 		switch c {
 		case '(':
 			stack = append(stack, callFrame{fn: "", argIdx: 0})
@@ -269,43 +271,170 @@ func (m ColumnMap) Resolve(formula string, row int) string {
 			}
 		}
 		out.WriteByte(c)
-		prev = c
+		prevTok = c
 		i++
 	}
 	return out.String()
 }
 
-func nextNonSpace(s string, i int) byte {
-	for i < len(s) {
-		c := s[i]
-		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
-			return c
+// resolveSelector parses all(Col), above(Col), or prev(Col[, k]) starting at '('.
+func (m ColumnMap) resolveSelector(kind, src string, lparen int, ctx ResolveCtx) (string, int, bool) {
+	if lparen >= len(src) || src[lparen] != '(' {
+		return "", lparen, false
+	}
+	i := skipSpaces(src, lparen+1)
+	if i >= len(src) {
+		return ErrValue, i, true
+	}
+	var colName string
+	if src[i] == '[' {
+		var ok bool
+		colName, i, ok = readBracketName(src, i)
+		if !ok {
+			return ErrValue, len(src), true
 		}
+	} else {
+		r, sz := utf8.DecodeRuneInString(src[i:])
+		if !unicode.IsLetter(r) && r != '_' {
+			return ErrValue, lparen, false
+		}
+		start := i
+		i += sz
+		for i < len(src) {
+			r2, sz2 := utf8.DecodeRuneInString(src[i:])
+			if r2 == '_' || r2 == '.' || unicode.IsLetter(r2) || unicode.IsDigit(r2) {
+				i += sz2
+			} else {
+				break
+			}
+		}
+		colName = src[start:i]
+	}
+
+	i = skipSpaces(src, i)
+	offset := 1
+	if kind == "PREV" && i < len(src) && src[i] == ',' {
+		i = skipSpaces(src, i+1)
+		start := i
+		for i < len(src) && src[i] >= '0' && src[i] <= '9' {
+			i++
+		}
+		if i == start {
+			return ErrValue, i, true
+		}
+		n, err := strconv.Atoi(src[start:i])
+		if err != nil || n < 1 {
+			return ErrValue, i, true
+		}
+		offset = n
+		i = skipSpaces(src, i)
+	}
+	if i >= len(src) || src[i] != ')' {
+		return ErrValue, i, true
+	}
+	end := i + 1
+
+	col, ok := m.Lookup(colName)
+	if !ok {
+		return ErrName, end, true
+	}
+	switch kind {
+	case "ALL":
+		if ctx.DataEnd < 1 {
+			return ErrRef, end, true
+		}
+		return FormatA1(CellRef{Col: col, Row: 1}) + ":" + FormatA1(CellRef{Col: col, Row: ctx.DataEnd}), end, true
+	case "ABOVE":
+		sec := max(1, ctx.SectionStart)
+		hi := ctx.Row - 1
+		if ctx.InFooter && ctx.DataEnd < hi {
+			hi = ctx.DataEnd
+		}
+		if hi < sec {
+			return ErrRef, end, true
+		}
+		return FormatA1(CellRef{Col: col, Row: sec}) + ":" + FormatA1(CellRef{Col: col, Row: hi}), end, true
+	case "PREV":
+		if ctx.InFooter || ctx.Row-offset < 1 {
+			return ErrRef, end, true
+		}
+		return FormatA1(CellRef{Col: col, Row: ctx.Row - offset}), end, true
+	}
+	return ErrValue, end, true
+}
+
+func readBracketName(src string, start int) (string, int, bool) {
+	i := start + 1
+	var name strings.Builder
+	for i < len(src) {
+		if src[i] == ']' {
+			if i+1 < len(src) && src[i+1] == ']' {
+				name.WriteByte(']')
+				i += 2
+				continue
+			}
+			return name.String(), i + 1, true
+		}
+		name.WriteByte(src[i])
 		i++
+	}
+	return "", i, false
+}
+
+func skipSpaces(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+func nextNonSpace(s string, i int) byte {
+	i = skipSpaces(s, i)
+	if i < len(s) {
+		return s[i]
 	}
 	return 0
 }
 
-// EvalTable evaluates a 2D table whose row 0 is column headers and whose formula
-// cells name columns (per FORMAT.md). It resolves each formula via ColumnMap.Resolve
-// into A1 addresses, evaluates the sheet, and returns the evaluated grid, column count,
-// and formula count.
+// EvalTable evaluates a 2D table (row 0 = headers, rows 1.. = data) with column-named formulas.
 func EvalTable(rows [][]string) (vals [][]Val, cols int, formulaCount int) {
+	_, vals, cols, formulaCount = EvalTableFooter(rows, len(rows))
+	return vals, cols, formulaCount
+}
+
+// EvalTableFooter evaluates a 2D table whose data rows are 1..footerStart-1 and
+// whose summary footer rows are footerStart..len(rows)-1. Display span markers
+// ("^", "<") evaluate as empty so aggregates never double-count.
+func EvalTableFooter(rows [][]string, footerStart int) (sc *Sheet, vals [][]Val, cols int, formulaCount int) {
 	for _, r := range rows {
 		if len(r) > cols {
 			cols = len(r)
 		}
 	}
+	sc = NewSheet()
 	if len(rows) == 0 {
-		return nil, 0, 0
+		return sc, nil, 0, 0
 	}
+	if footerStart <= 0 || footerStart > len(rows) {
+		footerStart = len(rows)
+	}
+	dataEnd := footerStart - 1
 	cm := NewColumnMap(rows[0])
-	sc := NewSheet()
 	for r, row := range rows {
+		inFooter := r >= footerStart
 		for c, cell := range row {
-			if r > 0 && strings.HasPrefix(cell, "=") {
-				formulaCount++
-				cell = cm.Resolve(cell, r)
+			if r > 0 {
+				if cell == "^" || cell == "<" {
+					cell = ""
+				} else if strings.HasPrefix(cell, "=") {
+					formulaCount++
+					cell = cm.ResolveAt(cell, ResolveCtx{
+						Row:          r,
+						DataEnd:      dataEnd,
+						SectionStart: 1,
+						InFooter:     inFooter,
+					})
+				}
 			}
 			sc.Set(c, r, cell)
 		}
@@ -318,5 +447,31 @@ func EvalTable(rows [][]string) (vals [][]Val, cols int, formulaCount int) {
 			vals[r][c] = sc.Eval(c, r)
 		}
 	}
-	return vals, cols, formulaCount
+	return sc, vals, cols, formulaCount
+}
+
+// EvalWhere evaluates a column-named boolean filter expression (such as
+// "Year > 1790" or `AND(Year > 1790, Cost >= 500)`) against row (1..dataEnd)
+// of an already-populated Sheet.
+func (m ColumnMap) EvalWhere(sc *Sheet, expr string, row, dataEnd int) bool {
+	expr = strings.TrimSpace(expr)
+	if expr == "" {
+		return true
+	}
+	formula := expr
+	if !strings.HasPrefix(formula, "=") {
+		formula = "=" + formula
+	}
+	resolved := m.ResolveAt(formula, ResolveCtx{
+		Row:          row,
+		DataEnd:      dataEnd,
+		SectionStart: 1,
+		InFooter:     false,
+	})
+	v := sc.EvalFormula(resolved)
+	if v.IsErr() {
+		return false
+	}
+	b, ec := v.AsBool()
+	return ec == "" && b
 }

@@ -66,16 +66,18 @@ These were planned, and are dropped: `data:Q42` is `d/wikidata/Q42`, `sheet:pric
 A short table stands in the text of a page:
 
 ```
-| Year | Price | Quarters | Cost |
-| --- | --: | --: | --: |
-| 1790 | 54 | 10 | =Price*Quarters |
-| 1791 | 48 | 12 | =Price*Quarters |
-| Total | | =SUM(Quarters) | =SUM(Cost) |
+| Year | Price | Quarters | Cost | Share |
+| --- | --: | --: | --: | --: |
+| 1790 | 54 | 10 | `=Price*Quarters` | `=ROUND(Cost/SUM(all(Cost))*100, 1)` |
+| 1791 | 48 | 12 | `=Price*Quarters` | `=ROUND(Cost/SUM(all(Cost))*100, 1)` |
+| --- | --- | --- | --- | --- |
+| Total | | `=SUM(Quarters)` | `=SUM(Cost)` | `=SUM(Share)` |
 ```
 
-- A cell that begins with `=` is a formula. It names columns, not cells such as `B2`; a name with spaces stands in brackets, `=[Unit price]*Quarters`. `Price` is the value in the same row, and `SUM(Cost)` adds the rows above.
-- A page keeps the formula, never the result.
-- A cell `^` is joined to the one above it, and `<` to the one on its left.
+- A formula cell is a code span that begins with `=`, such as `` `=Price*Quarters` ``, so `*`, `_`, `<`, `>` and `[...](...)` stay intact in plain Markdown readers and literal `=` cells need no escaping. A page keeps the formula, never the result.
+- Formulas name columns, not cells such as `B2`; a name with spaces stands in brackets, `` `=[Unit price]*Quarters` ``. In a data row, a bare column name is always the value in that row; `all(Cost)` is every data row of `Cost`, `above(Cost)` is the data rows above since the last subtotal, and `prev(Price)` is the previous data row (or `prev(Price, k)`).
+- A second divider row `| --- | ... |` starts a summary footer (`<tfoot>`), excluded from sorting and from `all(...)`. Inside a footer, bare column names in aggregates shorthand to `all(...)`, so `` `=SUM(Cost)` `` adds every data row.
+- A cell `^` is joined to the one above it, and `<` to the one on its left (escape with `\^` or `\<`). Joined cells are for display: they disable sorting, evaluate as empty in formulas, and invalid non-rectangular joins stay literal.
 
 A table with described columns is a page of its own, such as `/d/prices`, with the rows below as a Markdown table:
 
@@ -87,13 +89,16 @@ columns:
   Quarters: number
   Cost: = Price * Quarters
   Market: page
+totals:
+  Quarters: = SUM(Quarters)
+  Cost: = SUM(Cost)
 ---
 ```
 
-- The types are `text`, `number`, `year`, `date`, `page` (the title of a page) and `item` (a Q-id, an item of `d/wikidata`). A unit can follow after a comma. A column that isn't described is `text`.
-- A column described by a formula is calculated, and doesn't appear in the rows.
-- `![[d/prices]]` shows the table on another page. Options show a part of it: `![[d/prices|columns=Year, Price|where=Year > 1790|sort=-Price|rows=10]]`; `-` sorts downwards.
-- Still open: how short tables, Q-ids, details at the top of pages and long files of data fit together. `columns:` is meant to serve them all.
+- The types are `text`, `number`, `year`, `date`, `page` (the title of a page) and `item` (a Q-id, an item of `d/wikidata`). A unit can follow after a comma; cells store plain numbers (commas allowed) and the unit is shown from the column description. A column that isn't described is `text`.
+- Columns appear in the order of `columns:`, followed by any extra columns in the table. A column described by a formula is calculated for every data row and doesn't appear in the stored rows. Optional `totals:` builds a summary footer that recomputes over filtered views.
+- `![[d/prices]]` shows the table on another page. Options show a part of it: `![[d/prices|columns=Year, Price, Cost|where=Year > 1790|sort=-Price|rows=10]]`; `-` sorts downwards, and `where=` uses the same column-named formula expressions.
+- A `/d/` page may declare `kind:` (such as `kind: sheet` for a future freeform A1 grid) so renderers and security checks can inspect what a `/d/` page or `/f/` file holds before choosing how to handle it. Still open: how short tables, Q-ids, details at the top of pages and long files of data fit together. `columns:` is meant to serve them all.
 
 **Templates** (**proposed**). A template is a page that says how one kind of box looks. Don't build on `:::template`. The box `> [!crop] Wheat` is shown as the page `d/template/crop` says:
 

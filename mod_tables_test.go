@@ -136,3 +136,20 @@ func TestTableCellJoins(t *testing.T) {
 		}
 	}
 }
+
+func TestPlainTableFooterDivider(t *testing.T) {
+	s, req := setup(t)
+	md := "| Crop | Yield |\n| --- | --: |\n| Wheat | 54 |\n| Barley | 48 |\n| --- | --- |\n| Total | 102 |\n"
+	if _, _, err := s.save("Plain Footer", md, "ann", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	resp, html := req(http.MethodGet, "/w/Plain_Footer", "", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d", resp.StatusCode)
+	}
+	for _, want := range []string{"</tbody>\n<tfoot>", "<td>Total</td>", "</tfoot>"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("missing expected footer HTML %q:\n%s", want, html)
+		}
+	}
+}

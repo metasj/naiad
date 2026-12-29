@@ -271,8 +271,10 @@ func (s *Server) renderInside(text string) (template.HTML, error) {
 	return s.layOut(text)
 }
 
+var headKey = parser.NewContextKey()
+
 func (s *Server) layOut(text string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
-	_, body := split(text)
+	head, body := split(text)
 	names := linksOf(body)
 	exist, to, err := leadOn(s, names)
 	if err != nil {
@@ -294,8 +296,10 @@ func (s *Server) layOut(text string, more ...func(body, src string) goldmark.Opt
 	for _, f := range more {
 		opts = append(opts, f(body, src))
 	}
+	pc := parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))
+	pc.Set(headKey, head)
 	var b bytes.Buffer
-	err = goldmark.New(opts...).Convert([]byte(src), &b, parser.WithContext(parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))))
+	err = goldmark.New(opts...).Convert([]byte(src), &b, parser.WithContext(pc))
 	return template.HTML(b.String()), err // raw HTML in a page is dropped by goldmark
 }
 

@@ -59,7 +59,7 @@ export const src=f=>"/f/"+encodeURIComponent(f)
 const INLINE=/\\([!-/:-@[-`{-~])|!\[\[([^\]|]+\.(?:jpe?g|png|gif|webp))(?:\\?\|(\d+)?[^\]]*)?\]\]|!\[([^\]\n]*)\]\(([^)\s]+)\)|\[\^([^\]\s]+)\]|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|~~(.+?)~~|`([^`]+)`|(<br\s*\/?>)|\[([^\]]+)\]\(([^)\s]+)\)/.source
 const HOOK_START=16
 export function inline(raw,into){
-  if(raw.startsWith("=")){into.append(el("code","cm-formula",raw));return}
+  const fm=raw.match(/^`(=[^`]+)`$/); if(fm){into.append(el("code","cm-formula",fm[1]));return}
   const re=new RegExp([INLINE,...hooks.inline.map(h=>h.re)].join("|"),"gi")
   let at=0
   for(const m of raw.matchAll(re)){

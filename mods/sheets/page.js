@@ -1,6 +1,6 @@
-// Interactive spreadsheet view for Markdown tables containing "=" formulas.
-// Supports formula inspection, fx formula toggle, safe CSV export, and live
-// what-if cell editing backed by server-side sheetcalc (POST /sheets/eval).
+// Interactive view for Level 1 Markdown formula tables and Level 2 /d/ data tables.
+// Supports formula inspection, fx toggle, safe CSV export, and live what-if editing
+// (including <tfoot> summary rows) backed by server-side sheetcalc (POST /sheets/eval).
 (() => {
   function csvCell(s) {
     // Guard against spreadsheet formula injection on computed text exports.
@@ -22,15 +22,19 @@
     if (!table || !bar) return;
 
     const origSummary = fxStatus.textContent;
+    const readOnly = table.dataset.readonly === "1";
+    const footerStart = Number(table.dataset.footerStart) || 0;
     let showFx = false;
     let dirty = false;
     let selectedTd = null;
 
-    // Snapshot original grid indexed by original (r, c) so sorting never breaks coordinates.
-    const headers = Array.from(table.tHead.rows[0].cells).map((th) => th.textContent.replace(/[↕▲▼]/g, "").trim());
+    // Snapshot original grid across tbody + tfoot indexed by original (r, c).
+    const headers = Array.from(table.tHead.rows[0].cells).map(
+      (th) => th.dataset.col || th.textContent.replace(/[↕▲▼]/g, "").trim()
+    );
     const cellMap = new Map(); // "r:c" -> { td, origRaw, origVal, origHTML, raw, val, edited }
     let maxR = 0;
-    for (const td of table.tBodies[0].querySelectorAll("td[data-r]")) {
+    for (const td of table.querySelectorAll("tbody td[data-r], tfoot td[data-r]")) {
       const r = Number(td.dataset.r), c = Number(td.dataset.c);
       if (r > maxR) maxR = r;
       cellMap.set(`${r}:${c}`, {
@@ -55,7 +59,8 @@
       const entry = cellMap.get(`${td.dataset.r}:${td.dataset.c}`);
       if (!entry) return;
       const colName = headers[entry.c] || td.dataset.a1 || "";
-      const label = colName ? `${colName} (row ${entry.r})` : (td.dataset.a1 || "");
+      const rowTag = footerStart > 0 && entry.r >= footerStart ? "total" : `row ${entry.r}`;
+      const label = colName ? `${colName} (${rowTag})` : (td.dataset.a1 || "");
       if (entry.raw.startsWith("=")) {
         fxStatus.textContent = `${label}: ${entry.raw}  →  ${entry.val}`;
       } else {
@@ -86,7 +91,7 @@
       const res = await fetch("/sheets/eval", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rows }),
+        body: JSON.stringify({ rows, footerStart }),
       });
       if (!res.ok) return;
       const data = await res.json();
@@ -114,6 +119,7 @@
     }
 
     function beginEdit(td) {
+      if (readOnly) return;
       const entry = cellMap.get(`${td.dataset.r}:${td.dataset.c}`);
       if (!entry || td.querySelector("input.sheet-edit")) return;
       selectCell(td);
@@ -151,12 +157,12 @@
       inp.addEventListener("blur", () => commit(true));
     }
 
-    table.tBodies[0].addEventListener("click", (e) => {
-      const td = e.target.closest("td[data-r]");
+    table.addEventListener("click", (e) => {
+      const td = e.target.closest("tbody td[data-r], tfoot td[data-r]");
       if (td) selectCell(td);
     });
-    table.tBodies[0].addEventListener("dblclick", (e) => {
-      const td = e.target.closest("td[data-r]");
+    table.addEventListener("dblclick", (e) => {
+      const td = e.target.closest("tbody td[data-r], tfoot td[data-r]");
       if (td) beginEdit(td);
     });
 
@@ -183,15 +189,20 @@
 
     csvBtn?.addEventListener("click", () => {
       const lines = [headers.map(csvCell).join(",")];
-      for (const tr of table.tBodies[0].rows) {
-        if (tr.hidden) continue;
-        const row = Array.from(tr.cells).map((td) => csvCell(td.dataset.val ?? td.textContent.trim()));
-        lines.push(row.join(","));
-      }
+      const emitSection = (sec) => {
+        if (!sec) return;
+        for (const tr of sec.rows) {
+          if (tr.hidden) continue;
+          const row = Array.from(tr.cells).map((td) => csvCell(td.dataset.val ?? td.textContent.trim()));
+          lines.push(row.join(","));
+        }
+      };
+      emitSection(table.tBodies[0]);
+      emitSection(table.tFoot);
       const blob = new Blob([lines.join("\n") + "\n"], { type: "text/csv;charset=utf-8" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      const name = (document.title || "table")
+      const name = (bar.querySelector(".sheet-title")?.textContent || document.title || "table")
         .replace(/[^a-z0-9_-]+/gi, "_").replace(/^_|_$/g, "").toLowerCase();
       a.download = (name || "table") + ".csv";
       a.click();

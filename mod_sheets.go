@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -26,11 +27,16 @@ import (
 func init() {
 	register(Module{
 		Name: "sheets",
-		Markdown: func(_ *Server, _ map[string]bool) []goldmark.Option {
+		Markdown: func(s *Server, _ map[string]bool) []goldmark.Option {
 			return []goldmark.Option{
-				// Run before tableSpansTransformer (200) so formula evaluation sees the full rectangular grid.
-				goldmark.WithParserOptions(parser.WithASTTransformers(util.Prioritized(sheetTableTransformer{}, 150))),
-				goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(sheetBoxRenderer{}, 198))),
+				// Data embeds (140) and formula/data tables (150) run before tableSpansTransformer (200).
+				goldmark.WithParserOptions(parser.WithASTTransformers(
+					util.Prioritized(dataEmbedTransformer{s: s}, 140),
+					util.Prioritized(sheetTableTransformer{s: s}, 150),
+				)),
+				goldmark.WithRendererOptions(renderer.WithNodeRenderers(
+					util.Prioritized(sheetBoxRenderer{}, 198),
+				)),
 			}
 		},
 		Routes: func(_ *Server, m *http.ServeMux) {
@@ -39,7 +45,13 @@ func init() {
 	})
 }
 
-var sheetBoxKind = ast.NewNodeKind("SheetBox")
+var (
+	sheetBoxKind       = ast.NewNodeKind("SheetBox")
+	sheetFooterKind    = ast.NewNodeKind("SheetFooter")
+	sheetFooterRowKind = ast.NewNodeKind("SheetFooterRow")
+	dataTableKind      = ast.NewNodeKind("DataTable")
+	sheetDivCellRe     = regexp.MustCompile(`^:?-+:?$`)
+)
 
 type sheetBoxNode struct {
 	ast.BaseBlock
@@ -51,10 +63,31 @@ type sheetBoxNode struct {
 func (*sheetBoxNode) Kind() ast.NodeKind { return sheetBoxKind }
 func (*sheetBoxNode) Dump([]byte, int)   {}
 
+type sheetFooterNode struct{ ast.BaseBlock }
+
+func (*sheetFooterNode) Kind() ast.NodeKind { return sheetFooterKind }
+func (*sheetFooterNode) Dump([]byte, int)   {}
+
+type sheetFooterRowNode struct{ ast.BaseBlock }
+
+func (*sheetFooterRowNode) Kind() ast.NodeKind { return sheetFooterRowKind }
+func (*sheetFooterRowNode) Dump([]byte, int)   {}
+
+type dataTableNode struct {
+	ast.BaseBlock
+	html string
+}
+
+func (*dataTableNode) Kind() ast.NodeKind { return dataTableKind }
+func (*dataTableNode) Dump([]byte, int)   {}
+
 type sheetBoxRenderer struct{}
 
 func (sheetBoxRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 	r.Register(sheetBoxKind, renderSheetBox)
+	r.Register(sheetFooterKind, renderSheetFooter)
+	r.Register(sheetFooterRowKind, renderSheetFooterRow)
+	r.Register(dataTableKind, renderDataTableNode)
 }
 
 func renderSheetBox(w util.BufWriter, _ []byte, node ast.Node, enter bool) (ast.WalkStatus, error) {
@@ -68,12 +101,40 @@ func renderSheetBox(w util.BufWriter, _ []byte, node ast.Node, enter bool) (ast.
 	return ast.WalkContinue, nil
 }
 
-type sheetTableTransformer struct{}
+func renderSheetFooter(w util.BufWriter, _ []byte, _ ast.Node, enter bool) (ast.WalkStatus, error) {
+	if enter {
+		_, _ = w.WriteString("</tbody>\n<tfoot>\n")
+	} else {
+		_, _ = w.WriteString("</tfoot>\n")
+	}
+	return ast.WalkContinue, nil
+}
 
-// Transform evaluates "=" formulas inside standard Markdown tables using column names
-// per FORMAT.md, leaving plain Markdown tables without formulas untouched.
-func (sheetTableTransformer) Transform(doc *ast.Document, reader text.Reader, _ parser.Context) {
+func renderSheetFooterRow(w util.BufWriter, _ []byte, _ ast.Node, enter bool) (ast.WalkStatus, error) {
+	if enter {
+		_, _ = w.WriteString("<tr>\n")
+	} else {
+		_, _ = w.WriteString("</tr>\n")
+	}
+	return ast.WalkContinue, nil
+}
+
+func renderDataTableNode(w util.BufWriter, _ []byte, node ast.Node, enter bool) (ast.WalkStatus, error) {
+	if enter {
+		_, _ = w.WriteString(node.(*dataTableNode).html)
+	}
+	return ast.WalkSkipChildren, nil
+}
+
+type sheetTableTransformer struct{ s *Server }
+
+// Transform evaluates Level 2 typed data pages (frontmatter columns:) and Level 1
+// inline Markdown tables containing `=...` formula cells.
+func (t sheetTableTransformer) Transform(doc *ast.Document, reader text.Reader, pc parser.Context) {
 	src := reader.Source()
+	head, _ := pc.Get(headKey).(string)
+	schema := parseTableSchema(head)
+
 	var tables []*extast.Table
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if entering {
@@ -84,7 +145,15 @@ func (sheetTableTransformer) Transform(doc *ast.Document, reader text.Reader, _ 
 		}
 		return ast.WalkContinue, nil
 	})
-	for _, tbl := range tables {
+	for i, tbl := range tables {
+		if i == 0 && schema != nil && schema.Kind != "sheet" {
+			if html := t.s.renderSchemaTable(schema, tbl, src, embedOpts{}, ""); html != "" {
+				if parent := tbl.Parent(); parent != nil {
+					parent.ReplaceChild(parent, tbl, &dataTableNode{html: html})
+				}
+				continue
+			}
+		}
 		evalMarkdownTable(tbl, src)
 	}
 }
@@ -99,6 +168,53 @@ func sheetRawCell(cell *extast.TableCell, src []byte) string {
 	return strings.ReplaceAll(strings.TrimSpace(b.String()), `\|`, `|`)
 }
 
+// formulaCodeSpan extracts a Level 1 formula from a cell whose sole child is a
+// code span starting with '=' (e.g. `=Price*Quarters`). A leading space like
+// ` =literal` stays a literal code span.
+func formulaCodeSpan(cell *extast.TableCell, src []byte) (string, bool) {
+	if cell.ChildCount() != 1 {
+		return "", false
+	}
+	cs, ok := cell.FirstChild().(*ast.CodeSpan)
+	if !ok {
+		return "", false
+	}
+	var b strings.Builder
+	for c := cs.FirstChild(); c != nil; c = c.NextSibling() {
+		if t, ok := c.(*ast.Text); ok {
+			b.Write(t.Segment.Value(src))
+		}
+	}
+	s := strings.TrimRight(b.String(), " \t")
+	if !strings.HasPrefix(s, "=") {
+		return "", false
+	}
+	return s, true
+}
+
+func isSheetDividerRow(row *extast.TableRow, src []byte) bool {
+	hasDash := false
+	cells := 0
+	for c := row.FirstChild(); c != nil; c = c.NextSibling() {
+		cell, ok := c.(*extast.TableCell)
+		if !ok {
+			continue
+		}
+		cells++
+		raw := sheetRawCell(cell, src)
+		if raw == "" {
+			continue
+		}
+		if !sheetDivCellRe.MatchString(raw) {
+			return false
+		}
+		if strings.Contains(raw, "---") {
+			hasDash = true
+		}
+	}
+	return cells > 0 && hasDash
+}
+
 func sheetPlainCell(cell ast.Node, src []byte) string {
 	var b strings.Builder
 	_ = ast.Walk(cell, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -106,6 +222,8 @@ func sheetPlainCell(cell ast.Node, src []byte) string {
 			return ast.WalkContinue, nil
 		}
 		switch x := n.(type) {
+		case *extast.FootnoteLink:
+			return ast.WalkSkipChildren, nil
 		case *ast.Text:
 			b.Write(x.Segment.Value(src))
 		case *ast.String:
@@ -137,45 +255,81 @@ func evalMarkdownTable(tbl *extast.Table, src []byte) {
 	}
 
 	var headers []string
+	var headerCells []*extast.TableCell
 	for c := header.FirstChild(); c != nil; c = c.NextSibling() {
 		if cell, ok := c.(*extast.TableCell); ok {
-			headers = append(headers, sheetPlainCell(cell, src))
+			h := sheetPlainCell(cell, src)
+			headers = append(headers, h)
+			headerCells = append(headerCells, cell)
 		}
 	}
 
-	rows := make([][]string, 0, len(body)+1)
+	// Split at an optional second divider row (| --- | ... |) separating tbody and tfoot.
+	dividerIdx := -1
+	for i, r := range body {
+		if isSheetDividerRow(r, src) {
+			dividerIdx = i
+			break
+		}
+	}
+	var dataAST, footAST []*extast.TableRow
+	if dividerIdx >= 0 {
+		dataAST = body[:dividerIdx]
+		footAST = body[dividerIdx+1:]
+	} else {
+		dataAST = body
+	}
+	allRowsAST := make([]*extast.TableRow, 0, len(dataAST)+len(footAST))
+	allRowsAST = append(allRowsAST, dataAST...)
+	allRowsAST = append(allRowsAST, footAST...)
+	if len(allRowsAST) == 0 {
+		return
+	}
+
+	rows := make([][]string, 0, len(allRowsAST)+1)
 	rows = append(rows, headers)
-	cellGrid := make([][]*extast.TableCell, len(body))
+	cellGrid := make([][]*extast.TableCell, len(allRowsAST))
+	isFormulaGrid := make([][]bool, len(allRowsAST))
 	hasFormula := false
 
-	for r, row := range body {
+	for r, row := range allRowsAST {
 		var rawRow []string
+		var fRow []bool
 		for c := row.FirstChild(); c != nil; c = c.NextSibling() {
 			cell, ok := c.(*extast.TableCell)
 			if !ok {
 				continue
 			}
-			raw := sheetRawCell(cell, src)
-			if strings.HasPrefix(raw, "=") {
+			if formula, ok := formulaCodeSpan(cell, src); ok {
 				hasFormula = true
+				rawRow = append(rawRow, formula)
+				fRow = append(fRow, true)
+			} else {
+				rawRow = append(rawRow, sheetRawCell(cell, src))
+				fRow = append(fRow, false)
 			}
-			rawRow = append(rawRow, raw)
 			cellGrid[r] = append(cellGrid[r], cell)
 		}
 		rows = append(rows, rawRow)
+		isFormulaGrid[r] = fRow
 	}
 	if !hasFormula {
 		return
 	}
+	for i, cell := range headerCells {
+		cell.SetAttributeString("data-col", headers[i])
+	}
 
-	vals, cols, fcount := sheetcalc.EvalTable(rows)
+	footerStart := 1 + len(dataAST)
+	_, vals, cols, fcount := sheetcalc.EvalTableFooter(rows, footerStart)
+
 	for r, cells := range cellGrid {
 		rowIdx := r + 1
 		for c, cell := range cells {
 			raw := rows[rowIdx][c]
+			isFormula := isFormulaGrid[r][c]
 			v := vals[rowIdx][c]
 			a1 := sheetcalc.FormatA1(sheetcalc.CellRef{Col: c, Row: rowIdx})
-			isFormula := strings.HasPrefix(raw, "=")
 
 			var disp string
 			if isFormula {
@@ -215,9 +369,30 @@ func evalMarkdownTable(tbl *extast.Table, src []byte) {
 		}
 	}
 
+	// Convert divider + footer rows into a real <tfoot> node.
+	if dividerIdx >= 0 {
+		tbl.RemoveChild(tbl, body[dividerIdx])
+		if len(footAST) > 0 {
+			foot := &sheetFooterNode{}
+			for _, r := range footAST {
+				tbl.RemoveChild(tbl, r)
+				fr := &sheetFooterRowNode{}
+				for c := r.FirstChild(); c != nil; {
+					next := c.NextSibling()
+					r.RemoveChild(r, c)
+					fr.AppendChild(fr, c)
+					c = next
+				}
+				foot.AppendChild(foot, fr)
+			}
+			tbl.AppendChild(tbl, foot)
+			tbl.SetAttributeString("data-footer-start", strconv.Itoa(footerStart))
+		}
+	}
+
 	tbl.SetAttributeString("class", "sheet-table")
 	if parent := tbl.Parent(); parent != nil {
-		box := &sheetBoxNode{rows: len(body), cols: cols, formulas: fcount}
+		box := &sheetBoxNode{rows: len(dataAST), cols: cols, formulas: fcount}
 		parent.ReplaceChild(parent, tbl, box)
 		box.AppendChild(box, tbl)
 	}
@@ -283,15 +458,16 @@ func formatNumber(n float64) string {
 	return out
 }
 
-// POST /sheets/eval evaluates a JSON table {rows: [[headers...], [row1...], ...]}
-// with column-named formulas via sheetcalc.EvalTable for live what-if editing.
+// POST /sheets/eval evaluates a JSON table {rows: [[headers...], ...], footerStart?: N}
+// with column-named formulas via sheetcalc.EvalTableFooter for live what-if editing.
 func handleSheetEval(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	var req struct {
-		Rows [][]string `json:"rows"`
+		Rows        [][]string `json:"rows"`
+		FooterStart int        `json:"footerStart"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -301,7 +477,7 @@ func handleSheetEval(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many rows (max 2000)", http.StatusRequestEntityTooLarge)
 		return
 	}
-	vals, cols, _ := sheetcalc.EvalTable(req.Rows)
+	_, vals, cols, _ := sheetcalc.EvalTableFooter(req.Rows, req.FooterStart)
 	if cols > 50 {
 		http.Error(w, "too many columns (max 50)", http.StatusRequestEntityTooLarge)
 		return

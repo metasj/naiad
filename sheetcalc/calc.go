@@ -89,7 +89,7 @@ func (v Val) AsNum() (float64, string) {
 		if s == "" {
 			return 0, ""
 		}
-		if f, err := strconv.ParseFloat(s, 64); err == nil {
+		if f, ok := parseNumLiteral(s); ok {
 			return f, ""
 		}
 		return 0, ErrValue
@@ -97,6 +97,45 @@ func (v Val) AsNum() (float64, string) {
 		return 0, v.Str
 	}
 	return 0, ErrValue
+}
+
+// parseNumLiteral parses plain numbers and strict thousands-grouped numbers
+// (e.g. 1,234 or -1,234,567.89 or Unicode minus −5).
+func parseNumLiteral(s string) (float64, bool) {
+	if strings.HasPrefix(s, "−") { // U+2212 Unicode minus
+		s = "-" + strings.TrimPrefix(s, "−")
+	}
+	if !strings.ContainsRune(s, ',') {
+		f, err := strconv.ParseFloat(s, 64)
+		return f, err == nil
+	}
+	// Strip optional sign, verify strict 1..3 leading digits followed by ,ddd groups.
+	sign := ""
+	body := s
+	if len(body) > 0 && (body[0] == '+' || body[0] == '-') {
+		sign, body = body[:1], body[1:]
+	}
+	intPart, fracPart, hasFrac := strings.Cut(body, ".")
+	parts := strings.Split(intPart, ",")
+	if len(parts) < 2 || len(parts[0]) < 1 || len(parts[0]) > 3 {
+		return 0, false
+	}
+	for i, p := range parts {
+		if i > 0 && len(p) != 3 {
+			return 0, false
+		}
+		for j := range len(p) {
+			if p[j] < '0' || p[j] > '9' {
+				return 0, false
+			}
+		}
+	}
+	clean := sign + strings.Join(parts, "")
+	if hasFrac {
+		clean += "." + fracPart
+	}
+	f, err := strconv.ParseFloat(clean, 64)
+	return f, err == nil
 }
 
 func (v Val) AsBool() (bool, string) {
@@ -271,7 +310,7 @@ func parseRawCell(input string) parsedCell {
 			return parsedCell{literal: ErrVal(strings.ToUpper(t))}
 		}
 	}
-	if f, err := strconv.ParseFloat(t, 64); err == nil {
+	if f, ok := parseNumLiteral(t); ok {
 		return parsedCell{literal: NumVal(f)}
 	}
 	return parsedCell{literal: StrVal(input)}

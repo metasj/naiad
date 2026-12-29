@@ -59,6 +59,11 @@ table.sheet-table td.sheet-formula {
   background: light-dark(#f7fbff, #16222c);
 }
 
+table.sheet-table tfoot td {
+  border-top: 2px solid var(--line);
+  font-weight: 600;
+}
+
 table.sheet-table td.sheet-err {
   color: var(--red);
   font-weight: 600;
