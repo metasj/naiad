@@ -26,9 +26,9 @@ func TestListed(t *testing.T) {
 		case "json":
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			json.NewEncoder(w).Encode(map[string]any{"query": map[string]any{"pages": map[string]any{"7": map[string]any{"title": r.URL.Query().Get("t"), "extract": answer}}}})
-		case "html":
-			w.Header().Set("Content-Type", "text/html")
-			w.Write([]byte("<p>" + answer))
+		case "file":
+			w.Header().Set("Content-Type", "application/pdf")
+			w.Write([]byte("%PDF" + answer))
 		case "away":
 			http.Redirect(w, r, "https://elsewhere.invalid/", http.StatusFound)
 		}
@@ -108,7 +108,7 @@ func TestListed(t *testing.T) {
 	if c, _ := ask("", "POST", "/listed/take", take); c != 403 {
 		t.Error(c)
 	}
-	for _, kind = range []string{"html", "away"} {
+	for _, kind = range []string{"file", "away"} {
 		if c, b := ask("ann", "POST", "/listed/take", take); c != 502 {
 			t.Error(kind, c, b)
 		}
@@ -167,4 +167,27 @@ func hasModule(name string) bool {
 		}
 	}
 	return false
+}
+
+func TestTextOfPage(t *testing.T) {
+	for page, want := range map[string]string{
+		"<!DOCTYPE html><html><head><title>No</title><style>p{a<b}</style></head><body><p>One<br>two</p><script>if(a<b){}</script></body></html>":                                          "One\\\ntwo",
+		`<div class="ws-noexport noprint"><a href="/x">Next <b>page</b></a></div><p><b>ALUM,</b> of the formula M<sub>2</sub>SO<sub>4</sub>, &amp;c. <a href="/y">See <i>Salt</i></a></p>`: "**ALUM,** of the formula M₂SO₄, &c. See *Salt*",
+		`<h3>Use</h3><ul><li>dye</li><li>paper</li></ul><ol><li>a</li><li>b</li></ol>`:                                                                                                     "### Use\n\n- dye\n- paper\n\n1. a\n2. b",
+		`<table><tr><th>Heat</th><th>Parts</th></tr><tr><td><p>0</p></td><td>&nbsp;2·62</td></tr></table>`:                                                                                 "| Heat | Parts |\n| --- | --- |\n| 0 | 2·62 |",
+		`<p>Word<sup class="reference"><a href="#cite_note-1">[1]</a></sup>.</p><ol class="references"><li id="cite_note-1"><span class="mw-cite-backlink">^</span> The note.</li></ol>`:   "Word[^1].\n\n[^1]: The note.",
+		`<p>1. not a list, *nor* [[this]] &lt;b&gt;</p><p># no</p>`:                                                                                                                        "1\\. not a list, \\*nor\\* \\[\\[this\\]\\] \\<b>\n\n\\# no",
+		`<p>Not closed <i>at all`: "Not closed *at all*",
+	} {
+		if got, err := textOfPage(page); err != nil || got != want {
+			t.Errorf("%q, not %q %v", got, want, err)
+		}
+	}
+	for _, p := range []string{strings.Repeat("<div>", 200000), strings.Repeat("<b", 100000), strings.Repeat("<sup>", 400), "<p>\x02\x01"} {
+		start := time.Now()
+		textOfPage(p)
+		if d := time.Since(start); d > 2*time.Second {
+			t.Error("slow", d)
+		}
+	}
 }

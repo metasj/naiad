@@ -16,6 +16,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -29,7 +30,7 @@ import (
 // top of the source's page d/source/KEY:
 //
 //	article: https://en.wikisource.org/wiki/1911_Encyclopædia_Britannica/{}
-//	text: https://en.wikisource.org/w/api.php?action=query&prop=extracts&explaintext=1&format=json&titles=1911_Encyclopædia_Britannica/{}
+//	text: https://en.wikisource.org/w/api.php?action=parse&prop=text&format=json&formatversion=2&redirects=1&page=1911_Encyclopædia_Britannica/{}
 //	copy: no
 //
 // A title is in one of four states. Listed: it is in the contents, in links and in the search box. Opened: its
@@ -373,7 +374,7 @@ var (
 	wikiHeading = regexp.MustCompile(`(?m)^(={2,6}) *(.+?) *={2,6}$`)
 )
 
-// fetchText reads one text: plain text, Markdown, or JSON with a field text, extract or content.
+// fetchText reads one text: plain text, Markdown, a web page, or JSON with one of them in a field text, extract or content.
 func fetchText(r *http.Request, from string) (string, error) {
 	select {
 	case fetching <- true:
@@ -390,6 +391,16 @@ func fetchText(r *http.Request, from string) (string, error) {
 	if err != nil {
 		return "", errors.New("it can't be reached")
 	}
+	if n, _ := strconv.Atoi(a.Header.Get("Retry-After")); a.StatusCode == http.StatusTooManyRequests {
+		a.Body.Close()
+		if n < 1 || n > 5 {
+			return "", fmt.Errorf("it is busy and asks to wait %d seconds", map[bool]int{true: n, false: 60}[n > 0])
+		}
+		time.Sleep(time.Duration(n) * time.Second)
+		if a, err = fetcher.Do(q); err != nil {
+			return "", errors.New("it can't be reached")
+		}
+	}
 	defer a.Body.Close()
 	if a.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("it answered %d", a.StatusCode)
@@ -404,17 +415,27 @@ func fetchText(r *http.Request, from string) (string, error) {
 	kind, _, _ := strings.Cut(a.Header.Get("Content-Type"), ";")
 	text := string(b)
 	switch kind = strings.TrimSpace(kind); {
+	case kind == "text/html" || kind == "application/xhtml+xml":
+		if text, err = textOfPage(text); err != nil {
+			return "", errors.New("its page can't be read")
+		}
 	case kind == "application/json" || strings.HasSuffix(kind, "+json"):
 		var v any
 		if json.Unmarshal(b, &v) != nil {
 			return "", errors.New("its answer can't be read")
 		}
-		text = wikiHeading.ReplaceAllStringFunc(textIn(v, 0), func(h string) string {
+		if text = textIn(v, 0); strings.HasPrefix(strings.TrimSpace(text), "<") {
+			if text, err = textOfPage(text); err != nil {
+				return "", errors.New("its page can't be read")
+			}
+			break
+		}
+		text = wikiHeading.ReplaceAllStringFunc(text, func(h string) string {
 			m := wikiHeading.FindStringSubmatch(h)
 			return strings.Repeat("#", len(m[1])) + " " + m[2]
 		})
-	case !strings.HasPrefix(kind, "text/") || kind == "text/html":
-		return "", errors.New("it sends a web page, not a text")
+	case !strings.HasPrefix(kind, "text/"):
+		return "", errors.New("it sends a file that is not a text")
 	}
 	if text = strings.TrimSpace(text); text == "" || !utf8.ValidString(text) {
 		return "", errors.New("it has no text there")

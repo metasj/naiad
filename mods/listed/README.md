@@ -15,13 +15,13 @@ A title is in one of four states:
     work: "X"
     label: 11th Ed.
     article: https://en.wikisource.org/wiki/1911_Encyclopædia_Britannica/{}
-    text: https://en.wikisource.org/w/api.php?action=query&prop=extracts&explaintext=1&format=json&titles=1911_Encyclopædia_Britannica/{}
+    text: https://en.wikisource.org/w/api.php?action=parse&prop=text&format=json&formatversion=2&redirects=1&page=1911_Encyclopædia_Britannica/{}
     copy: no
     ---
 
 - `work` names the page X that has the list, and `label` is how the line above its articles calls the work (module `sources`).
 - `article` is the address for readers, with `{}` for the end that differs.
-- `text` is where a program gets the text: plain text, Markdown, or JSON with a field `text`, `extract` or `content`. Without it, editors copy the text by hand. A web page is refused.
+- `text` is where a program gets the text: plain text, Markdown, a web page, or JSON with one of them in a field `text`, `extract` or `content`. A web page becomes Markdown: headings, lists, tables, emphasis and notes stay, links and pictures go. Without this line, editors copy the text by hand.
 - `copy: no` goes in only where it holds.
 
 **The list** is a file with one title in a line: the title, the place in the source (`3:405`), and the end of the address if it isn't the title, with tabs between. Write the page X first.
