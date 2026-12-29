@@ -67,36 +67,6 @@ func inPath(title string) string {
 
 // ---- Markdown
 
-var existKey = parser.NewContextKey()
-
-// wikiAST rewrites local ![words](name.jpg) images to /f/, trims table-escaped backslashes
-// on wikilinks, and marks links to pages that do not exist yet — all in a single AST walk.
-type wikiAST struct{}
-
-func (wikiAST) Transform(doc *ast.Document, _ text.Reader, pc parser.Context) {
-	exist, _ := pc.Get(existKey).(map[string]bool)
-	ast.Walk(doc, func(node ast.Node, enter bool) (ast.WalkStatus, error) {
-		if !enter {
-			return ast.WalkContinue, nil
-		}
-		switch n := node.(type) {
-		case *ast.Image:
-			d := string(n.Destination)
-			if u, err := url.Parse(d); err == nil && u.Scheme == "" && u.Host == "" && !strings.HasPrefix(d, "/") && imageRe.MatchString(u.Path) {
-				n.Destination = []byte("/f/" + url.PathEscape(path.Base(u.Path)))
-			}
-		case *wikilink.Node:
-			// In a table the bar inside a link is written \|, and the backslash stays with the target.
-			n.Target, n.Fragment = bytes.TrimSuffix(n.Target, []byte(`\`)), bytes.TrimSuffix(n.Fragment, []byte(`\`))
-			target := string(n.Target)
-			if !(n.Embed && imageRe.MatchString(target)) && target != "" && !exist[fold(target)] {
-				n.SetAttributeString("missing", true)
-			}
-		}
-		return ast.WalkContinue, nil
-	})
-}
-
 type linkRenderer struct{}
 
 func (l linkRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
@@ -212,10 +182,10 @@ func escapeRowLinks(line string) string {
 }
 
 func tables(s string) string {
-	if !strings.Contains(s, "[[") || !strings.Contains(s, "|") {
+	if !strings.Contains(s, "[[") || !strings.Contains(s, "|") || !strings.Contains(s, "-") {
 		return s
 	}
-	lines := strings.Split(s, "\n")
+	lines, changed := strings.Split(s, "\n"), false
 	var f fence
 	for i := 0; i < len(lines); i++ {
 		if f.step(lines[i]) {
@@ -228,25 +198,33 @@ func tables(s string) string {
 		if d := lines[i+1]; !strings.Contains(d, "|") || !tableDelim.MatchString(d) {
 			continue
 		}
-		lines[i] = escapeRowLinks(l)
+		if e := escapeRowLinks(l); e != l {
+			lines[i], changed = e, true
+		}
 		k := i + 2
 		for ; k < len(lines); k++ {
 			if strings.TrimSpace(lines[k]) == "" || tableStop.MatchString(lines[k]) {
 				break
 			}
-			lines[k] = escapeRowLinks(lines[k])
+			if e := escapeRowLinks(lines[k]); e != lines[k] {
+				lines[k], changed = e, true
+			}
 		}
 		i = k - 1
+	}
+	if !changed {
+		return s
 	}
 	return strings.Join(lines, "\n")
 }
 
-// boxes shows a block that another version of Naiad gives a form, :::infobox to :::, as its plain lines.
-func boxes(s string) string {
+// boxes handles :::kind ... ::: blocks outside code fences: either showing their plain lines
+// (keepLines=true, for rendering) or omitting them (keepLines=false, for brief summaries).
+func boxes(s string, keepLines bool) string {
 	if !strings.Contains(s, ":::") {
 		return s
 	}
-	lines, open := strings.Split(s, "\n"), -1
+	lines, open, changed := strings.Split(s, "\n"), -1, false
 	var f fence
 	for i, l := range lines {
 		if f.step(l) {
@@ -257,10 +235,17 @@ func boxes(s string) string {
 			open = i
 		case open >= 0 && t == ":::":
 			for k := open + 1; k < i; k++ {
-				lines[k] = strings.TrimRight(lines[k], " ") + "  " // two spaces keep the line
+				if keepLines {
+					lines[k] = strings.TrimRight(lines[k], " ") + "  " // two spaces keep the line
+				} else {
+					lines[k] = ""
+				}
 			}
-			lines[open], lines[i], open = "", "", -1
+			lines[open], lines[i], open, changed = "", "", -1, true
 		}
+	}
+	if !changed {
+		return s
 	}
 	return strings.Join(lines, "\n")
 }
@@ -282,21 +267,60 @@ var md = goldmark.New(
 	goldmark.WithParserOptions(
 		parser.WithAutoHeadingID(),
 		parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199)),
-		parser.WithASTTransformers(util.Prioritized(wikiAST{}, 500)),
 	),
 	goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{}, 199))),
 )
 
-func (s *Server) layOut(text string) (template.HTML, error) {
-	_, body := split(text)
-	exist, err := s.exist(linksIn(body)) // all of them: stripCode and goldmark may differ on what is code
-	if err != nil {
-		return "", err
-	}
+func (s *Server) layOut(srcText string) (template.HTML, error) {
+	_, body := split(srcText)
+	src := []byte(tables(boxes(body, true)))
 	pc := parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))
-	pc.Set(existKey, exist)
+	doc := md.Parser().Parse(text.NewReader(src), parser.WithContext(pc))
+	type linkRef struct {
+		node *wikilink.Node
+		name string
+	}
+	var refs []linkRef
+	var names []string
+	seen := map[string]bool{}
+	ast.Walk(doc, func(node ast.Node, enter bool) (ast.WalkStatus, error) {
+		if !enter {
+			return ast.WalkContinue, nil
+		}
+		switch n := node.(type) {
+		case *ast.Image:
+			d := string(n.Destination)
+			if u, err := url.Parse(d); err == nil && u.Scheme == "" && u.Host == "" && !strings.HasPrefix(d, "/") && imageRe.MatchString(u.Path) {
+				n.Destination = []byte("/f/" + url.PathEscape(path.Base(u.Path)))
+			}
+		case *wikilink.Node:
+			// In a table the bar inside a link is written \|, and the backslash stays with the target.
+			n.Target, n.Fragment = bytes.TrimSuffix(n.Target, []byte(`\`)), bytes.TrimSuffix(n.Fragment, []byte(`\`))
+			target := string(n.Target)
+			if !(n.Embed && imageRe.MatchString(target)) && target != "" {
+				f := fold(target)
+				refs = append(refs, linkRef{n, f})
+				if !seen[f] {
+					seen[f] = true
+					names = append(names, f)
+				}
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	if len(names) > 0 {
+		exist, err := s.exist(names)
+		if err != nil {
+			return "", err
+		}
+		for _, ref := range refs {
+			if !exist[ref.name] {
+				ref.node.SetAttributeString("missing", true)
+			}
+		}
+	}
 	var b bytes.Buffer
-	err = md.Convert([]byte(tables(boxes(body))), &b, parser.WithContext(pc))
+	err := md.Renderer().Render(&b, src, doc)
 	return template.HTML(b.String()), err // raw HTML in a page is dropped by goldmark
 }
 
@@ -473,11 +497,16 @@ var unspace = strings.NewReplacer(" ,", ",", " .", ".", " )", ")")
 var unseen = regexp.MustCompile(`(?s)<!--.*?-->`)
 
 func snippet(text, q string) string {
-	t := unspace.Replace(strings.Join(strings.Fields(plain(unseen.ReplaceAllString(text, " "))), " "))
+	_, body := split(text)
+	words := strings.Fields(strings.ToLower(strings.NewReplacer(`"`, "", "*", "").Replace(q)))
+	if len(body) > 4096 {
+		body = around(body, words)
+	}
+	t := unspace.Replace(strings.Join(strings.Fields(markup.ReplaceAllString(unseen.ReplaceAllString(body, " "), " ")), " "))
 	low := strings.ToLower(t)
 	at := 0
 	if len(low) == len(t) {
-		for _, w := range strings.Fields(strings.ToLower(strings.NewReplacer(`"`, "", "*", "").Replace(q))) {
+		for _, w := range words {
 			if i := strings.Index(low, w); i > 80 {
 				if sp := strings.IndexByte(low[i-80:i], ' '); sp >= 0 {
 					at = i - 80 + sp + 1
@@ -495,10 +524,22 @@ func snippet(text, q string) string {
 	return string(x[:min(len(x), 240)])
 }
 
-var (
-	sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
-	boxBlock   = regexp.MustCompile(`(?ms)^:::\w.*?^:::[ \t]*$`)
-)
+// around cuts a long text down to the part near the first searched word it holds, or to its beginning.
+func around(body string, words []string) string {
+	body = unseen.ReplaceAllString(body, " ")
+	low, at := strings.ToLower(body), 0
+	if len(low) == len(body) {
+		for _, w := range words {
+			if i := strings.Index(low, w); i >= 0 {
+				at = max(0, i-512)
+				break
+			}
+		}
+	}
+	return strings.ToValidUTF8(body[at:min(len(body), at+4096)], "")
+}
+
+var sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
 
 // brief gives the first line of a page's own text, passing over notes in italics, pictures, tables and boxes, and its source:
 // the line "source:" at its top, or a line about a publication that comes before the text.
@@ -507,7 +548,7 @@ func brief(text string) (first, source string) {
 	if m := sourceLine.FindStringSubmatch(head); m != nil {
 		source = m[1]
 	}
-	for _, p := range strings.Split(unseen.ReplaceAllString(boxBlock.ReplaceAllString(body, ""), ""), "\n\n") {
+	for _, p := range strings.Split(unseen.ReplaceAllString(boxes(body, false), ""), "\n\n") {
 		p = strings.TrimSpace(p)
 		for strings.HasPrefix(p, "#") {
 			_, p, _ = strings.Cut(p, "\n")
@@ -555,6 +596,22 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 	if n, err := strconv.ParseInt(q.Get("rev"), 10, 64); err == nil && !missing {
 		if s.r.QueryRow(`select id from revisions where id=? and page=?`, n, p.ID).Scan(&rev) != nil {
 			http.NotFound(w, r)
+			return
+		}
+	}
+	if q.Has("raw") && !missing {
+		if etag := fmt.Sprintf(`"%d"`, rev); r.Header.Get("If-None-Match") == etag {
+			var hidden bool
+			if err := s.r.QueryRow(`select hidden from revisions where id=?`, rev).Scan(&hidden); err != nil {
+				fail(w, err)
+				return
+			}
+			if hidden && (u == nil || !u.Admin) {
+				http.Error(w, "An admin has hidden this version.", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNotModified)
 			return
 		}
 	}

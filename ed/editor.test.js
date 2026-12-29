@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import {EditorState, EditorSelection, Text} from "@codemirror/state"
-import {cells, barePipe, find, IMAGE, blocksField, cellWriteChange, delcolChanges, inline} from "./blocks.js"
+import {cells, barePipe, find, IMAGE, INLINE_RE, INLINE_GROUPS, blocksField, cellWriteChange, delcolChanges, inline} from "./blocks.js"
 import {cut, tagSummary, wrapChange, lineChanges} from "./format.js"
 import {exists, findLabelled, labelled, _resetLinkCache} from "./links.js"
 
@@ -118,6 +118,11 @@ test("incremental blocksField scanning matches full find() across randomized edi
   const rnd = n => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed % n }
   const snippets = ["x", "\n", "\n\n", "| a | b |\n| - | - |\n| 1 | 2 |\n", "|", "![[a.png]]\n", "```\n", "~~~\n", "--- | ---\n", "# H\n"]
 
+  const ranges = set => {
+    const out = []
+    for (let it = set.iter(); it.value; it.next()) out.push([it.from, it.to, it.value.spec?.widget?.constructor?.name ?? "mark"])
+    return out
+  }
   for (let i = 0; i < 120; i++) {
     const len = s.doc.length
     const from = rnd(len + 1)
@@ -125,7 +130,37 @@ test("incremental blocksField scanning matches full find() across randomized edi
     const insert = rnd(3) == 0 ? "" : snippets[rnd(snippets.length)]
     s = s.update({changes: {from, to, insert}}).state
     assert.deepEqual(s.field(blocksField).list, find(s.doc), `mismatch after edit #${i}`)
+    const fresh = EditorState.create({doc: s.doc, selection: s.selection, extensions: [blocksField]}).field(blocksField)
+    assert.deepEqual(ranges(s.field(blocksField).deco), ranges(fresh.deco), `deco mismatch after edit #${i}`)
+    assert.deepEqual(ranges(s.field(blocksField).atomic), ranges(fresh.atomic), `atomic mismatch after edit #${i}`)
   }
+})
+
+test("blocksField maps decorations in place on prose edits outside blocks", () => {
+  const doc = "intro paragraph\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n![[pic.jpg|200]]\n\ntrailing words"
+  let s = EditorState.create({doc, extensions: [blocksField]})
+  const widgets = set => {
+    const out = []
+    for (let it = set.iter(); it.value; it.next()) out.push([it.from, it.to, it.value.spec.widget])
+    return out
+  }
+  const w0 = widgets(s.field(blocksField).deco)
+  assert.equal(w0.length, 2)
+
+  // Typing in prose before the table shifts decoration ranges without rebuilding widget instances.
+  s = s.update({changes: {from: 5, insert: " hello"}}).state
+  const w1 = widgets(s.field(blocksField).deco)
+  assert.equal(w1.length, 2)
+  assert.strictEqual(w1[0][2], w0[0][2], "table widget should be reused via deco.map")
+  assert.strictEqual(w1[1][2], w0[1][2], "image widget should be reused via deco.map")
+  assert.equal(w1[0][0], w0[0][0] + 6)
+  assert.equal(w1[1][0], w0[1][0] + 6)
+
+  // Editing inside the table rebuilds its widget with the updated text.
+  const cellPos = s.doc.toString().indexOf("| 1 |") + 2
+  s = s.update({changes: {from: cellPos, to: cellPos + 1, insert: "99"}}).state
+  const w2 = widgets(s.field(blocksField).deco)
+  assert.notStrictEqual(w2[0][2], w1[0][2], "edited table must rebuild its widget")
 })
 
 // ---- blocks.js: inline preview parity
@@ -165,12 +200,19 @@ test("inline renders strikethrough, plain markdown images, footnotes, and missin
 
 // ---- format.js: tagSummary, wrapChange, lineChanges
 
-test("tagSummary parses inline, quoted, and multi-line YAML tags", () => {
+test("tagSummary parses inline, quoted, commented, and multi-line YAML tags", () => {
   assert.equal(tagSummary("tags: [farm, Old_tools]"), "farm, Old_tools")
+  assert.equal(tagSummary("tags: [farm, tools] # keep"), "farm, tools")
   assert.equal(tagSummary("tags:\n  - farmer's tools\n  - a - b\n  - \"c, d\""), "farmer's tools, a - b, c, d")
   assert.equal(tagSummary("id: 7\ntags: redirect\n"), "redirect")
   assert.equal(tagSummary("id: 7\n"), "")
   assert.deepEqual(cut("---\ntags: a\n---\nbody"), ["---\ntags: a\n---\n", "body"])
+})
+
+test("INLINE_GROUPS matches INLINE_RE capture group count", () => {
+  const m = "[a](https://example.org)".match(new RegExp(INLINE_RE.source, "i"))
+  assert.ok(m)
+  assert.equal(m.length - 1, INLINE_GROUPS)
 })
 
 test("wrapChange clamps bounds at doc edges and unwraps selections containing markers", () => {

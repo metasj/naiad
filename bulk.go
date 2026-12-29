@@ -8,14 +8,38 @@ import (
 // Bulk adds many pages in large transactions. A page whose text has not
 // changed is left alone, so a folder can be imported again after an edit.
 type Bulk struct {
-	s  *Store
-	tx *sql.Tx
-	n  int
+	s     *Store
+	tx    *sql.Tx
+	n     int
+	names map[string]int64
 }
 
 func (s *Store) bulk() *Bulk {
 	s.w.Exec(`pragma cache_size=-32768`) // nobody reads meanwhile, and the indexes grow much faster
-	return &Bulk{s: s}
+	return &Bulk{s: s, names: map[string]int64{}}
+}
+
+func (b *Bulk) nameID(tx *sql.Tx, name string) (int64, error) {
+	if id, ok := b.names[name]; ok {
+		return id, nil
+	}
+	id, err := nameID(tx, name)
+	if err == nil {
+		if len(b.names) >= 200000 {
+			clear(b.names)
+		}
+		b.names[name] = id
+	}
+	return id, err
+}
+
+func (b *Bulk) abort(err error) error {
+	if b.tx != nil {
+		b.tx.Rollback()
+		b.tx = nil
+		clear(b.names)
+	}
+	return err
 }
 
 // add keeps to the rules of save. A page that breaks one is not added: the error is then ErrTitle or
@@ -49,30 +73,31 @@ func (b *Bulk) add(title, text string) error {
 			return nil
 		}
 		if err = unindex(b.tx, id); err != nil {
-			return err
+			return b.abort(err)
 		}
 	} else if err == sql.ErrNoRows {
-		if name, err = nameID(b.tx, fold(title)); err != nil {
-			return err
+		if name, err = b.nameID(b.tx, fold(title)); err != nil {
+			return b.abort(err)
 		}
 		r, err := b.tx.Exec(`insert into pages(title,name,rev) values(?,?,0)`, title, name)
 		if err != nil {
-			return err
+			return b.abort(err)
 		}
 		id, _ = r.LastInsertId()
 	} else {
-		return err
+		return b.abort(err)
 	}
-	r, err := b.tx.Exec(`insert into revisions(page,time,author,comment,size,text) values(?,?,'import','',?,?)`, id, time.Now().Unix(), len(text), pack(text))
+	d := prepare(text)
+	r, err := b.tx.Exec(`insert into revisions(page,time,author,comment,size,text) values(?,?,'import','',?,?)`, id, time.Now().Unix(), len(d.text), d.blob)
 	if err != nil {
-		return err
+		return b.abort(err)
 	}
 	rev, _ := r.LastInsertId()
 	if _, err = b.tx.Exec(`update pages set rev=?, deleted=0 where id=?`, rev, id); err != nil {
-		return err
+		return b.abort(err)
 	}
-	if err = index(b.tx, id, title, text); err != nil {
-		return err
+	if err = indexWith(b.tx, id, title, d, b.nameID); err != nil {
+		return b.abort(err)
 	}
 	if b.n++; b.n%20000 == 0 {
 		return b.done()
@@ -86,5 +111,9 @@ func (b *Bulk) done() error {
 	}
 	tx := b.tx
 	b.tx = nil
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		clear(b.names)
+		return err
+	}
+	return nil
 }

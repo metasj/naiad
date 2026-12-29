@@ -67,15 +67,16 @@ func heavy(text string) bool {
 				marks++
 			}
 		}
-		l := strings.TrimLeft(line, " \t>*+0123456789.)")
 		if strings.Contains(line, "]:") { // each use of a reference repeats its address
 			target = max(target, len(line))
 		}
 		switch {
 		case strings.TrimSpace(line) == "":
 			width = 0
-		case strings.Contains(l, "-") && strings.Trim(l, "|-: \t\r\n") == "": // every row of a table is filled up to its width
-			width = max(width, strings.Count(l, "|")+1)
+		case strings.ContainsRune(line, '-'):
+			if l := strings.TrimLeft(line, " \t>*+0123456789.)"); strings.Trim(l, "|-: \t\r\n") == "" {
+				width = max(width, strings.Count(l, "|")+1)
+			}
 		}
 		cells += width
 	}
@@ -88,6 +89,62 @@ var (
 	failed     sync.Map             // for an hour, the hashes of texts that were too heavy
 )
 
+type asideKey struct {
+	hash  [32]byte
+	pages string
+}
+
+// pageSet changes whenever a page is made, deleted or brought back, by this program or by an import beside it.
+func (s *Store) pageSet() (x string, err error) {
+	err = s.r.QueryRow(`select (select ifnull(max(id),0) from pages)||' '||(select count(*)||' '||total(id) from pages where deleted=1)`).Scan(&x)
+	return
+}
+
+// renderCache keeps rendered HTML of heavy pages so repeat views don't re-spawn a subprocess.
+// Keyed by the text and the set of pages, on which the links to missing pages depend.
+type renderCache struct {
+	sync.Mutex
+	m     map[asideKey]template.HTML
+	order []asideKey
+	bytes int
+}
+
+const (
+	asideMaxEntries = 64
+	asideMaxBytes   = 16 << 20
+	asideMaxItem    = 4 << 20
+)
+
+func (c *renderCache) get(k asideKey) (template.HTML, bool) {
+	c.Lock()
+	defer c.Unlock()
+	h, ok := c.m[k]
+	return h, ok
+}
+
+func (c *renderCache) put(k asideKey, h template.HTML) {
+	if len(h) > asideMaxItem {
+		return
+	}
+	c.Lock()
+	defer c.Unlock()
+	if c.m == nil {
+		c.m = map[asideKey]template.HTML{}
+	}
+	if _, exists := c.m[k]; exists {
+		return
+	}
+	for len(c.order) >= asideMaxEntries || (len(c.order) > 0 && c.bytes+len(h) > asideMaxBytes) {
+		old := c.order[0]
+		c.order = c.order[1:]
+		c.bytes -= len(c.m[old])
+		delete(c.m, old)
+	}
+	c.m[k] = h
+	c.order = append(c.order, k)
+	c.bytes += len(h)
+}
+
 const (
 	tooHeavy = `<p class="dim">This page is too heavy to show with its layout. <a href="?raw">Read its plain text</a>.</p>`
 	tooBusy  = `<p class="dim">The server is busy with other long pages. Please load this one again in a moment.</p>`
@@ -99,6 +156,14 @@ func (s *Server) aside(text string) (template.HTML, error) {
 	if _, ok := failed.Load(key); ok {
 		return tooHeavy, nil
 	}
+	set, err := s.pageSet()
+	if err != nil {
+		return "", err
+	}
+	ck := asideKey{key, set}
+	if h, ok := s.asideCache.get(ck); ok {
+		return h, nil
+	}
 	ctx, stop := context.WithTimeout(context.Background(), layoutWait)
 	defer stop()
 	select {
@@ -106,6 +171,9 @@ func (s *Server) aside(text string) (template.HTML, error) {
 		defer func() { <-oneLayout }()
 	case <-ctx.Done():
 		return tooBusy, nil
+	}
+	if h, ok := s.asideCache.get(ck); ok {
+		return h, nil
 	}
 	var db string
 	if err := s.r.QueryRow(`select file from pragma_database_list where name='main'`).Scan(&db); err != nil {
@@ -120,7 +188,11 @@ func (s *Server) aside(text string) (template.HTML, error) {
 	c.Stdin = strings.NewReader(text)
 	out, err := c.Output()
 	if err == nil {
-		return template.HTML(out), nil
+		h := template.HTML(out)
+		if now, _ := s.pageSet(); now == set {
+			s.asideCache.put(ck, h)
+		}
+		return h, nil
 	}
 	log.Print("a page could not be laid out: ", err)
 	if ctx.Err() != nil {

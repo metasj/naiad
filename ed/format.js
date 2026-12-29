@@ -8,7 +8,8 @@ export function tagSummary(yaml){
   const m=yaml.match(/^tags:[ \t]*(.*(?:\n[ \t]*- .*)*)/m)
   if(!m) return ""
   const unq=s=>s.replace(/^(["'])(.*)\1$/,"$2")
-  const [first,...rest]=m[1].split("\n"), head=first.trim().replace(/^\[|\]$/g,"")
+  const [first,...rest]=m[1].split("\n")
+  const head=first.trim().replace(/^\[(.*?)\]\s*#.*$/,"$1").replace(/^\[|\]$/g,"")
   const items=head?[...head.matchAll(/(?:^|,)[ \t]*(?:"([^"]*)"(?=[ \t]*(?:,|$))|'([^']*)'(?=[ \t]*(?:,|$))|([^,]+))/g)]
     .map(x=>(x[1]??x[2]??unq(x[3].trim())).trim()):[]
   for(const l of rest) items.push(unq(l.replace(/^\s*-\s*/,"").trim()))
