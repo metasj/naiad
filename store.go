@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -24,6 +25,7 @@ create table if not exists names(id integer primary key, name text not null uniq
 create table if not exists pages(id integer primary key, title text not null unique, name integer not null,
   rev integer not null, deleted integer not null default 0);
 create index if not exists pages_name on pages(name);
+create index if not exists pages_deleted on pages(id) where deleted=1;
 create table if not exists revisions(id integer primary key, page integer not null, time integer not null,
   author text not null, comment text not null, size integer not null, text blob not null, hidden integer not null default 0);
 create index if not exists revisions_page on revisions(page, id);
@@ -35,9 +37,14 @@ create index if not exists tags_page on tags(page);
 create virtual table if not exists search using fts5(title, body, content='', contentless_delete=1, tokenize="unicode61 remove_diacritics 2");
 create table if not exists users(name text primary key, hash text not null, admin integer not null default 0);
 create table if not exists sessions(token text primary key, user text not null, expires integer not null);
+create index if not exists sessions_expires on sessions(expires);
 `
 
-type Store struct{ r, w *sql.DB }
+type Store struct {
+	r, w       *sql.DB
+	again      sync.Mutex // held by a save that has to start over
+	asideCache renderCache
+}
 
 type Page struct {
 	ID, Name, Rev int64
@@ -65,7 +72,7 @@ const readers = 8 // connections that read at the same time
 // open opens the wiki file. The cache is for all connections together, so that many readers at once
 // do not need more memory than one.
 func open(path string, cacheMB int) (*Store, error) {
-	w, err := sql.Open("sqlite3", dsn(path, "&_txlock=immediate", max(2, cacheMB/4)))
+	w, err := sql.Open("sqlite3", dsn(path, "&_txlock=immediate&_stmt_cache_size=40", max(2, cacheMB/4)))
 	if err != nil {
 		return nil, err
 	}
@@ -78,13 +85,17 @@ func open(path string, cacheMB int) (*Store, error) {
 			return nil, err
 		}
 		if m.Start != nil {
-			if err = m.Start(&Store{w, w}); err != nil {
+			if err = m.Start(&Store{r: w, w: w}); err != nil {
 				return nil, err
 			}
 		}
 	}
 	r, err := openReaders(path, cacheMB*3/4, readers)
-	return &Store{r, w}, err
+	return &Store{r: r, w: w}, err
+}
+
+func (s *Store) Close() error {
+	return errors.Join(s.r.Close(), s.w.Close())
 }
 
 func dsn(path, extra string, cache int) string {
@@ -100,8 +111,25 @@ func openReaders(path string, cacheMB, n int) (*sql.DB, error) {
 	return r, err
 }
 
-func fold(t string) string { return strings.ToLower(cleanTitle(t)) }
+func fold(t string) string {
+	t = cleanTitle(t)
+	for i := 0; i < len(t); i++ {
+		if (t[i] >= 'A' && t[i] <= 'Z') || t[i] >= 0x80 {
+			return strings.ToLower(t)
+		}
+	}
+	return t
+}
 func cleanTitle(t string) string {
+	clean := len(t) > 0 && t[0] > ' ' && t[len(t)-1] > ' '
+	for i := 0; clean && i < len(t); i++ {
+		if c := t[i]; c == '_' || c >= 0x80 || c < ' ' || (c == ' ' && t[i-1] == ' ') {
+			clean = false
+		}
+	}
+	if clean {
+		return t
+	}
 	return strings.Join(strings.Fields(strings.ReplaceAll(t, "_", " ")), " ")
 }
 func validTitle(t string) bool {
@@ -145,16 +173,16 @@ func (s *Store) load(title string) (*Page, error) {
 	return p, err
 }
 
-// listed gives the marks and values for "in (...)". It repeats the last name to reach 8, 16, 32 and so on,
+// listed gives the marks and values for "in (...)". It repeats the last value to reach 8, 16, 32 and so on,
 // so that there are only a few different queries, which the connections keep.
-func listed(names []string) (string, []any) {
+func listed[T any](vals []T) (string, []any) {
 	n := 8
-	for n < len(names) {
+	for n < len(vals) {
 		n *= 2
 	}
 	args := make([]any, n)
 	for i := range args {
-		args[i] = names[min(i, len(names)-1)]
+		args[i] = vals[min(i, len(vals)-1)]
 	}
 	return "?" + strings.Repeat(",?", n-1), args
 }
@@ -189,7 +217,7 @@ func (s *Store) exist(names []string, but ...string) (map[string]bool, error) {
 }
 
 var (
-	linkRe  = regexp.MustCompile(`\[\[([^\]|#\n\\]+)`)
+	linkRe  = regexp.MustCompile(`\[\[([^\[\]|#\n\\]+)(?:\\?#[^|\n]*?)?(?:\\?\|[^\n]*?)?\]\]`)
 	tagLine = regexp.MustCompile(`(?m)^tags:[ \t]*(.*(?:\n[ \t]*- .*)*)`)
 	markup  = regexp.MustCompile(`\[\[[^\[\]|\n]*\||[\[\]*_#|]+`)
 )
@@ -202,6 +230,46 @@ func split(text string) (head, body string) {
 	}
 	return "", text
 }
+
+func unquoteTag(s string) string {
+	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
+func splitTags(s string) (out []string) {
+	for i, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if i > 0 {
+			if line = strings.TrimSpace(strings.TrimPrefix(line, "-")); line != "" {
+				out = append(out, unquoteTag(line))
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			line, _, _ = strings.Cut(line[1:], "] #") // what follows is a comment
+			line = strings.TrimSuffix(line, "]")
+		}
+		for line != "" {
+			if line = strings.TrimSpace(line); line == "" {
+				break
+			}
+			if q := line[0]; q == '"' || q == '\'' {
+				if end := strings.IndexByte(line[1:], q); end >= 0 {
+					out = append(out, line[1:1+end])
+					_, line, _ = strings.Cut(line[2+end:], ",")
+					continue
+				}
+			}
+			var item string
+			item, line, _ = strings.Cut(line, ",")
+			out = append(out, unquoteTag(strings.TrimSpace(item)))
+		}
+	}
+	return
+}
+
 func tagsOf(text string) (out []string) {
 	head, _ := split(text)
 	m := tagLine.FindStringSubmatch(head)
@@ -209,7 +277,7 @@ func tagsOf(text string) (out []string) {
 		return
 	}
 	seen := map[string]bool{}
-	for _, t := range strings.FieldsFunc(strings.ReplaceAll(m[1], "- ", ","), func(r rune) bool { return strings.ContainsRune("[],\n\"'", r) }) {
+	for _, t := range splitTags(m[1]) {
 		if t = cleanTitle(t); t != "" && !seen[t] {
 			seen[t] = true
 			out = append(out, t)
@@ -217,7 +285,116 @@ func tagsOf(text string) (out []string) {
 	}
 	return
 }
+
+// fence tracks an open Markdown fenced code block across lines.
+type fence struct {
+	ch byte
+	n  int
+}
+
+func (f *fence) step(line string) bool {
+	s := line
+	for range 3 {
+		if !strings.HasPrefix(s, " ") {
+			break
+		}
+		s = s[1:]
+	}
+	if len(s) >= 3 && (s[0] == '`' || s[0] == '~') {
+		c, k := s[0], runLen(s, 0, s[0])
+		if rest := s[k:]; k >= 3 {
+			if f.ch == 0 && (c == '~' || !strings.ContainsRune(rest, '`')) {
+				f.ch, f.n = c, k
+				return true
+			}
+			if c == f.ch && k >= f.n && strings.TrimSpace(rest) == "" {
+				*f = fence{}
+				return true
+			}
+		}
+	}
+	return f.ch != 0
+}
+
+func runLen(s string, i int, c byte) int {
+	k := 0
+	for i+k < len(s) && s[i+k] == c {
+		k++
+	}
+	return k
+}
+
+// stripCode removes fenced code blocks and inline code spans so non-prose text is not indexed as links.
+func stripCode(body string) string {
+	if !strings.ContainsAny(body, "`~") {
+		return body
+	}
+	var b strings.Builder
+	b.Grow(len(body))
+	var f fence
+	for line := range strings.Lines(body) {
+		if !f.step(line) {
+			b.WriteString(line)
+		} else {
+			b.WriteByte('\n')
+		}
+	}
+	s := b.String()
+	if !strings.ContainsRune(s, '`') {
+		return s
+	}
+	b.Reset()
+	for _, para := range strings.Split(s, "\n\n") {
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		failed := map[int]bool{}
+		for i := 0; i < len(para); {
+			if para[i] != '`' {
+				b.WriteByte(para[i])
+				i++
+				continue
+			}
+			k := runLen(para, i, '`')
+			end := -1
+			if !failed[k] {
+				for p := i + k; p < len(para); {
+					if para[p] != '`' {
+						p++
+						continue
+					}
+					if m := runLen(para, p, '`'); m == k {
+						end = p + m
+						break
+					} else {
+						p += m
+					}
+				}
+			}
+			if end >= 0 {
+				b.WriteByte(' ')
+				i = end
+			} else {
+				failed[k] = true
+				b.WriteString(para[i : i+k])
+				i += k
+			}
+		}
+	}
+	return b.String()
+}
+
 func linksOf(text string) (out []string) {
+	if !strings.Contains(text, "[[") {
+		return nil
+	}
+	// Picture pages name their work, plate and article in the properties at the top.
+	head, body := split(text)
+	return linksIn(head + "\n" + stripCode(body))
+}
+
+// linksIn lists the pages that a text names in [[ ]], also inside code.
+func linksIn(text string) (out []string) {
 	seen := map[string]bool{}
 	for _, m := range linkRe.FindAllStringSubmatch(text, -1) {
 		if n := fold(m[1]); n != "" && len(n) <= 250 && !seen[n] {
@@ -232,6 +409,19 @@ func plain(text string) string {
 	return markup.ReplaceAllString(b, " ")
 }
 
+func scanTitles(rows *sql.Rows, err error) (out []string, last int64, e error) {
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t string
+		rows.Scan(&last, &t)
+		out = append(out, t)
+	}
+	return out, last, rows.Err()
+}
+
 func nameID(tx *sql.Tx, name string) (id int64, err error) {
 	err = tx.QueryRow(`select id from names where name=?`, name).Scan(&id)
 	if err == sql.ErrNoRows {
@@ -243,6 +433,17 @@ func nameID(tx *sql.Tx, name string) (id int64, err error) {
 	return
 }
 
+type prepared struct {
+	text        string
+	blob        []byte
+	links, tags []string
+	body        string
+}
+
+func prepare(text string) prepared {
+	return prepared{text, pack(text), linksOf(text), tagsOf(text), plain(text)}
+}
+
 func unindex(tx *sql.Tx, id int64) error {
 	for _, q := range []string{`delete from links where page=?`, `delete from tags where page=?`, `delete from search where rowid=?`} {
 		if _, err := tx.Exec(q, id); err != nil {
@@ -252,8 +453,12 @@ func unindex(tx *sql.Tx, id int64) error {
 	return nil
 }
 func index(tx *sql.Tx, id int64, title, text string) error {
-	for _, l := range linksOf(text) {
-		n, err := nameID(tx, l)
+	return indexWith(tx, id, title, prepared{links: linksOf(text), tags: tagsOf(text), body: plain(text)}, nameID)
+}
+
+func indexWith(tx *sql.Tx, id int64, title string, d prepared, lookup func(*sql.Tx, string) (int64, error)) error {
+	for _, l := range d.links {
+		n, err := lookup(tx, l)
 		if err != nil {
 			return err
 		}
@@ -261,17 +466,17 @@ func index(tx *sql.Tx, id int64, title, text string) error {
 			return err
 		}
 	}
-	for _, t := range tagsOf(text) {
+	for _, t := range d.tags {
 		if _, err := tx.Exec(`insert or ignore into tags values(?,?)`, fold(t), id); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`insert into search(rowid,title,body) values(?,?,?)`, id, title, plain(text)); err != nil {
+	if _, err := tx.Exec(`insert into search(rowid,title,body) values(?,?,?)`, id, title, d.body); err != nil {
 		return err
 	}
 	for _, m := range modules {
 		if m.Index != nil {
-			if err := m.Index(tx, id, title, text); err != nil {
+			if err := m.Index(tx, id, title, d.text); err != nil {
 				return err
 			}
 		}
@@ -288,6 +493,15 @@ func tidy(text string) string {
 	return text
 }
 
+func (s *Store) baseText(pageID, curRev, rev int64) (string, error) {
+	var b []byte
+	// Not a hidden version: whether a merge with it succeeds would tell what is in it.
+	if err := s.r.QueryRow(`select text from revisions where id=? and page=? and (hidden=0 or id=?)`, rev, pageID, curRev).Scan(&b); err != nil {
+		return "", err
+	}
+	return unpack(b)
+}
+
 // save stores a new revision. base is the revision the author started from
 // (0 for a new page). If the page moved on since then, the changes are merged.
 // A title that differs only in capitals from a page's is that page, as in find.
@@ -297,19 +511,71 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 	if !validTitle(title) {
 		return nil, false, ErrTitle
 	}
-	text = tidy(text)
-	if err := tooLarge(text); err != nil {
+	orig := tidy(text)
+	if err := tooLarge(orig); err != nil {
 		return nil, false, err
 	}
+	for try := range 1000 { // each time round, someone else's save has gone through
+		if try == 1 {
+			s.again.Lock()
+			defer s.again.Unlock()
+		}
+		next, merged, existed, wantRev := orig, false, false, int64(0)
+		// Do decompression, 3-way merge, compression and tokenization outside the write lock.
+		cur, err := s.find(title)
+		if err == nil {
+			if cur.Deleted {
+				return nil, false, ErrDeleted
+			}
+			existed, wantRev = true, cur.Rev
+			now, _, err := s.text(cur.Rev)
+			if err != nil {
+				return nil, false, err
+			}
+			if base != cur.Rev && now != next {
+				old, err := s.baseText(cur.ID, cur.Rev, base)
+				if err != nil {
+					if err != sql.ErrNoRows {
+						return nil, false, ErrConflict
+					}
+					old = ""
+				}
+				if next, err = merge(cur.Rev, old, now, next); err != nil {
+					return nil, false, err
+				}
+				next, merged = tidy(next), true
+				if err = tooLarge(next); err != nil {
+					return nil, false, err
+				}
+			}
+			if now == next {
+				cur.Text = next
+				return cur, merged, nil
+			}
+		} else if err != sql.ErrNoRows {
+			return nil, false, err
+		}
+		p, retry, err := s.commitSave(title, author, comment, prepare(next), existed, wantRev, form...)
+		if retry {
+			continue
+		}
+		return p, merged, err
+	}
+	return nil, false, ErrConflict
+}
+
+func (s *Store) commitSave(title, author, comment string, d prepared, existed bool, wantRev int64, form ...url.Values) (*Page, bool, error) {
 	tx, err := s.w.Begin()
 	if err != nil {
 		return nil, false, err
 	}
 	defer tx.Rollback()
-	merged, fresh := false, false
 	p, err := findIn(tx, title)
 	if err == sql.ErrNoRows {
-		fresh, p.Title = true, title
+		if existed {
+			return nil, true, nil
+		}
+		p.Title = title
 		if p.Name, err = nameID(tx, fold(title)); err != nil {
 			return nil, false, err
 		}
@@ -320,48 +586,18 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 		p.ID, _ = r.LastInsertId()
 	} else if err != nil {
 		return nil, false, err
-	}
-	if p.Deleted {
-		return nil, false, ErrDeleted
-	}
-	if !fresh {
-		get := func(rev int64) (string, error) {
-			var b []byte
-			// Not a hidden version: whether a merge with it succeeds would tell what is in it.
-			if err := tx.QueryRow(`select text from revisions where id=? and page=? and (hidden=0 or id=?)`, rev, p.ID, p.Rev).Scan(&b); err != nil {
-				return "", err
-			}
-			return unpack(b)
+	} else {
+		if p.Deleted {
+			return nil, false, ErrDeleted
 		}
-		now, err := get(p.Rev)
-		if err != nil {
-			return nil, false, err
-		}
-		if base != p.Rev && now != text {
-			old, err := get(base)
-			if err != nil && err != sql.ErrNoRows { // without a version to start from, old is "" and nothing is joined by itself
-				return nil, false, err
-			}
-			if text, err = merge(p.Rev, old, now, text); err != nil {
-				return nil, false, err
-			}
-			if err = tooLarge(text); err != nil {
-				return nil, false, err
-			}
-			merged = true
-			if text != "" && !strings.HasSuffix(text, "\n") {
-				text += "\n"
-			}
-		}
-		if now == text {
-			p.Text = text
-			return p, merged, nil
+		if !existed || p.Rev != wantRev {
+			return nil, true, nil
 		}
 		if err := unindex(tx, p.ID); err != nil {
 			return nil, false, err
 		}
 	}
-	r, err := tx.Exec(`insert into revisions(page,time,author,comment,size,text) values(?,?,?,?,?,?)`, p.ID, time.Now().Unix(), author, comment, len(text), pack(text))
+	r, err := tx.Exec(`insert into revisions(page,time,author,comment,size,text) values(?,?,?,?,?,?)`, p.ID, time.Now().Unix(), author, comment, len(d.text), d.blob)
 	if err != nil {
 		return nil, false, err
 	}
@@ -370,10 +606,11 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 	if _, err = tx.Exec(`update pages set rev=? where id=?`, p.Rev, p.ID); err != nil {
 		return nil, false, err
 	}
-	if err = index(tx, p.ID, p.Title, text); err != nil {
+	if err = indexWith(tx, p.ID, p.Title, d, nameID); err != nil {
 		return nil, false, err
 	}
-	if p.Text = text; len(form) > 0 {
+	p.Text = d.text
+	if len(form) > 0 {
 		p.Form = form[0]
 	}
 	for _, m := range modules {
@@ -383,7 +620,10 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 			}
 		}
 	}
-	return p, merged, tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return p, false, nil
 }
 
 // basicMerge joins two edits of old line by line. rev is the version that holds now.
@@ -477,7 +717,11 @@ func (s *Store) search(q string, limit int) (hits []Hit, n int, err error) {
 	}
 	ids, seen := []int64{}, map[int64]bool{}
 	run := func(match string, count bool) error {
-		rows, err := s.r.Query(`select rowid, count(*) over () from (select rowid, bm25(search,8,1) b from search where search match ? limit ?) order by b limit ?`, match, rankCap, limit)
+		query := `select rowid, 0 from (select rowid, bm25(search,8,1) b from search where search match ? limit ?) order by b limit ?`
+		if count {
+			query = `select rowid, count(*) over () from (select rowid, bm25(search,8,1) b from search where search match ? limit ?) order by b limit ?`
+		}
+		rows, err := s.r.Query(query, match, rankCap, limit)
 		if err != nil {
 			return err
 		}
@@ -503,11 +747,27 @@ func (s *Store) search(q string, limit int) (hits []Hit, n int, err error) {
 	if err = run("title : ("+m+")", false); err == nil {
 		err = run(m, true)
 	}
-	for _, id := range ids {
+	if err != nil || len(ids) == 0 {
+		return
+	}
+	in, args := listed(ids)
+	rows, e := s.r.Query(`select p.id, p.title, r.text from pages p join revisions r on r.id=p.rev where p.id in (`+in+`) and p.deleted=0`, args...)
+	if e != nil {
+		return nil, 0, e
+	}
+	defer rows.Close()
+	byID := make(map[int64]Hit, len(ids))
+	for rows.Next() {
+		var id int64
 		var h Hit
 		var b []byte
-		if e := s.r.QueryRow(`select p.title, r.text from pages p join revisions r on r.id=p.rev where p.id=? and p.deleted=0`, id).Scan(&h.Title, &b); e == nil {
+		if rows.Scan(&id, &h.Title, &b) == nil {
 			h.Text, _ = unpack(b)
+			byID[id] = h
+		}
+	}
+	for _, id := range ids {
+		if h, ok := byID[id]; ok {
 			hits = append(hits, h)
 		}
 	}

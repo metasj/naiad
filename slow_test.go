@@ -14,7 +14,7 @@ import (
 // Texts that arrive slowly are saved, and hold up nobody else's.
 func TestSlowConnections(t *testing.T) {
 	defer func(d time.Duration) { bodyStall = d }(bodyStall)
-	bodyStall = 2 * time.Second
+	bodyStall = 250 * time.Millisecond
 	s, do := setup(t)
 	ann, bob := account(t, s, "ann", false), account(t, s, "bob", false)
 	srv := httptest.NewServer(s.handler())
@@ -50,7 +50,7 @@ func TestSlowConnections(t *testing.T) {
 		stopped = append(stopped, begin(fmt.Sprint("Stopped", i), size))
 	}
 	small := begin("Small", "Content-Length: 1000")
-	time.Sleep(200 * time.Millisecond) // until the server has read their heads
+	time.Sleep(50 * time.Millisecond) // until the server has read their heads
 	if w, b := do("PUT", "/w/Large", bob, large); w.StatusCode != 204 {
 		t.Errorf("a large text beside stopped ones: %d %s", w.StatusCode, b)
 	}
@@ -81,7 +81,7 @@ func TestSlowConnections(t *testing.T) {
 	for range mostArrive {
 		begin("Many", "Transfer-Encoding: chunked")
 	}
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
 	if w, _ := do("PUT", "/w/More", ann, large); w.StatusCode != http.StatusTooManyRequests {
 		t.Error("too many at once:", w.StatusCode)
 	}

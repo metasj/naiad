@@ -18,8 +18,15 @@ for m in ${*:-$all}; do
     esac
 done
 for m in $want; do [ -d "mods/$m" ] || { echo "There is no module $m."; exit 1; }; done
-for m in $want; do [ ! -f "mods/$m/needs" ] || want="$want $(cat "mods/$m/needs")"; done
 want=$(echo $want | tr " " "\n" | sort -u)
+while :; do
+    more=$want
+    for m in $want; do [ ! -f "mods/$m/needs" ] || more="$more $(cat "mods/$m/needs")"; done
+    next=$(echo $more | tr " " "\n" | sort -u)
+    [ "$next" = "$want" ] && break
+    want=$next
+done
+for m in $want; do [ -d "mods/$m" ] || { echo "There is no module $m."; exit 1; }; done
 tags=sqlite_fts5
 : > ed/entry.js
 for m in $all; do

@@ -79,6 +79,24 @@ func TestImportKeepsRules(t *testing.T) {
 	if versions() != n+1 {
 		t.Error("tags that were not understood should be repaired, once")
 	}
+
+	// Re-importing a soft-deleted page with updated text revives and re-indexes it.
+	p, err := s.find("Old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.setDeleted(p, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := load("Old", "# Old\nrevivedbody\n"); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.load("Old"); err != nil || p.Deleted || !strings.Contains(p.Text, "revivedbody") {
+		t.Errorf("revived page = %+v, err=%v", p, err)
+	}
+	if n := len(s.mustSearch(t, "revivedbody")); n != 1 {
+		t.Errorf("search finds %d after bulk revive, want 1", n)
+	}
 }
 
 func manyTags() string {

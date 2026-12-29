@@ -10,7 +10,7 @@ func TestCSP(t *testing.T) {
 	t.Cleanup(func() { modules = saved })
 
 	modules = nil
-	const wantBase = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+	const wantBase = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 	if got := cspPolicy(); got != wantBase {
 		t.Fatalf("base CSP:\ngot  %q\nwant %q", got, wantBase)
 	}
