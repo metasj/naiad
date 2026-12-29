@@ -1,0 +1,607 @@
+// Package blobstore implements Naiad Spring Shared Seam 2:
+// resumable chunked disk-streaming uploads (64 KB constant buffer, tus-compatible
+// POST/HEAD/PATCH/DELETE + /finish) backed by a 2-level SHA-256 sharded CAS store.
+//
+// Zero external dependencies; decoupled from page prefixes and wiki naming rules.
+package blobstore
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+var (
+	ErrNotFound       = errors.New("blobstore: not found")
+	ErrOffsetMismatch = errors.New("blobstore: upload offset mismatch")
+	ErrTooLarge       = errors.New("blobstore: upload exceeds size limit")
+	ErrQuotaExceeded  = errors.New("blobstore: staging disk quota exceeded")
+	ErrIncomplete     = errors.New("blobstore: upload incomplete")
+	ErrDisallowedMIME = errors.New("blobstore: disallowed media type")
+	ErrInvalidHash    = errors.New("blobstore: invalid sha256 hash")
+)
+
+const copyBufSize = 64 * 1024
+
+var bufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, copyBufSize)
+		return &b
+	},
+}
+
+// Config configures a Store instance.
+type Config struct {
+	RootDir         string
+	MaxUploadBytes  int64
+	MaxChunkBytes   int64
+	MaxStagingBytes int64
+	StagingTTL      time.Duration
+	AllowedMIMEs    []string // optional prefix/exact allowlist (e.g. "image/", "video/webm")
+}
+
+// Session tracks an in-flight resumable upload.
+type Session struct {
+	ID       string `json:"id"`
+	Size     int64  `json:"size"`
+	Offset   int64  `json:"offset"`
+	Declared string `json:"declared_mime,omitempty"`
+	Created  int64  `json:"created"`
+}
+
+// BlobMeta describes a committed content-addressed blob.
+type BlobMeta struct {
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+	MIME   string `json:"mime"`
+	Reused bool   `json:"reused"`
+}
+
+// Store manages staging uploads and immutable SHA-256 sharded blobs.
+type Store struct {
+	cfg        Config
+	stagingDir string
+	blobsDir   string
+
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+// Open initializes or opens a blobstore rooted at cfg.RootDir.
+func Open(cfg Config) (*Store, error) {
+	if cfg.RootDir == "" {
+		return nil, errors.New("blobstore: RootDir required")
+	}
+	if cfg.MaxUploadBytes <= 0 {
+		cfg.MaxUploadBytes = 512 << 20 // 512 MiB
+	}
+	if cfg.MaxChunkBytes <= 0 {
+		cfg.MaxChunkBytes = 8 << 20 // 8 MiB
+	}
+	if cfg.MaxStagingBytes <= 0 {
+		cfg.MaxStagingBytes = 2 << 30 // 2 GiB
+	}
+	if cfg.StagingTTL <= 0 {
+		cfg.StagingTTL = 24 * time.Hour
+	}
+	s := &Store{
+		cfg:        cfg,
+		stagingDir: filepath.Join(cfg.RootDir, ".staging"),
+		blobsDir:   filepath.Join(cfg.RootDir, "blobs"),
+		locks:      make(map[string]*sync.Mutex),
+	}
+	if err := os.MkdirAll(s.stagingDir, 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(s.blobsDir, 0o755); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) lockFor(id string) *sync.Mutex {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, ok := s.locks[id]
+	if !ok {
+		m = &sync.Mutex{}
+		s.locks[id] = m
+	}
+	return m
+}
+
+func (s *Store) dropLock(id string) {
+	s.mu.Lock()
+	delete(s.locks, id)
+	s.mu.Unlock()
+}
+
+func validHex(s string, wantLen int) bool {
+	if len(s) != wantLen {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Store) metaPath(id string) string { return filepath.Join(s.stagingDir, id+".json") }
+func (s *Store) partPath(id string) string { return filepath.Join(s.stagingDir, id+".part") }
+
+func (s *Store) blobPath(hash string) (string, error) {
+	if !validHex(hash, 64) {
+		return "", ErrInvalidHash
+	}
+	return filepath.Join(s.blobsDir, hash[0:2], hash[2:4], hash), nil
+}
+
+func (s *Store) stagingBytes() int64 {
+	entries, err := os.ReadDir(s.stagingDir)
+	if err != nil {
+		return 0
+	}
+	var total int64
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(s.stagingDir, e.Name()))
+		if err != nil {
+			continue
+		}
+		var sess Session
+		if json.Unmarshal(b, &sess) == nil {
+			total += sess.Size
+		}
+	}
+	return total
+}
+
+func (s *Store) writeMeta(sess Session) error {
+	b, err := json.Marshal(sess)
+	if err != nil {
+		return err
+	}
+	tmp := s.metaPath(sess.ID) + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.metaPath(sess.ID))
+}
+
+func (s *Store) readMeta(id string) (Session, error) {
+	if !validHex(id, 32) {
+		return Session{}, ErrNotFound
+	}
+	b, err := os.ReadFile(s.metaPath(id))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return Session{}, ErrNotFound
+		}
+		return Session{}, err
+	}
+	var sess Session
+	if err := json.Unmarshal(b, &sess); err != nil {
+		return Session{}, err
+	}
+	return sess, nil
+}
+
+// Create opens a new resumable upload session for a file of declared byte size.
+func (s *Store) Create(size int64, declaredMIME string) (Session, error) {
+	if size < 0 || size > s.cfg.MaxUploadBytes {
+		return Session{}, ErrTooLarge
+	}
+	s.mu.Lock()
+	used := s.stagingBytes()
+	if used+size > s.cfg.MaxStagingBytes {
+		s.mu.Unlock()
+		return Session{}, ErrQuotaExceeded
+	}
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		s.mu.Unlock()
+		return Session{}, err
+	}
+	id := hex.EncodeToString(raw[:])
+	sess := Session{
+		ID:       id,
+		Size:     size,
+		Offset:   0,
+		Declared: declaredMIME,
+		Created:  time.Now().Unix(),
+	}
+	if err := os.WriteFile(s.partPath(id), nil, 0o600); err != nil {
+		s.mu.Unlock()
+		return Session{}, err
+	}
+	if err := s.writeMeta(sess); err != nil {
+		_ = os.Remove(s.partPath(id))
+		s.mu.Unlock()
+		return Session{}, err
+	}
+	s.mu.Unlock()
+	return sess, nil
+}
+
+// Stat returns the current offset and metadata for an active upload session.
+func (s *Store) Stat(id string) (Session, error) {
+	return s.readMeta(id)
+}
+
+// WriteChunk streams a chunk from r to disk at expectedOffset using a 64 KB buffer.
+// Returns the new upload offset.
+func (s *Store) WriteChunk(id string, expectedOffset int64, r io.Reader) (int64, error) {
+	if !validHex(id, 32) {
+		return 0, ErrNotFound
+	}
+	m := s.lockFor(id)
+	m.Lock()
+	defer m.Unlock()
+
+	sess, err := s.readMeta(id)
+	if err != nil {
+		return 0, err
+	}
+	if expectedOffset != sess.Offset {
+		return sess.Offset, ErrOffsetMismatch
+	}
+	remain := sess.Size - sess.Offset
+	maxRead := min(remain, s.cfg.MaxChunkBytes)
+
+	f, err := os.OpenFile(s.partPath(id), os.O_WRONLY, 0o600)
+	if err != nil {
+		return sess.Offset, err
+	}
+	defer f.Close()
+	if _, err := f.Seek(sess.Offset, io.SeekStart); err != nil {
+		return sess.Offset, err
+	}
+
+	bp := bufPool.Get().(*[]byte)
+	defer bufPool.Put(bp)
+
+	// Read up to maxRead+1 to detect oversized chunks without buffering in RAM.
+	lr := io.LimitReader(r, maxRead+1)
+	n, err := io.CopyBuffer(f, lr, *bp)
+	if err != nil {
+		// Truncate back to last clean offset so client can safely retry from sess.Offset.
+		_ = f.Truncate(sess.Offset)
+		return sess.Offset, err
+	}
+	if n > maxRead {
+		_ = f.Truncate(sess.Offset)
+		return sess.Offset, ErrTooLarge
+	}
+	sess.Offset += n
+	if err := s.writeMeta(sess); err != nil {
+		return sess.Offset - n, err
+	}
+	return sess.Offset, nil
+}
+
+func sniffMIME(head []byte) string {
+	if len(head) >= 4 && bytes.Equal(head[:4], []byte{0x1A, 0x45, 0xDF, 0xA3}) {
+		return "video/webm"
+	}
+	if len(head) >= 12 && bytes.Equal(head[4:8], []byte("ftyp")) {
+		return "video/mp4"
+	}
+	return http.DetectContentType(head)
+}
+
+func (s *Store) mimeAllowed(mime string) bool {
+	if len(s.cfg.AllowedMIMEs) == 0 {
+		return true
+	}
+	for _, pat := range s.cfg.AllowedMIMEs {
+		if strings.HasSuffix(pat, "/") {
+			if strings.HasPrefix(mime, pat) {
+				return true
+			}
+		} else if mime == pat {
+			return true
+		}
+	}
+	return false
+}
+
+// Finish verifies completeness, computes SHA-256 while streaming from disk,
+// sniffs magic bytes, and atomically commits the blob to the 2-level CAS store.
+func (s *Store) Finish(id string) (BlobMeta, error) {
+	if !validHex(id, 32) {
+		return BlobMeta{}, ErrNotFound
+	}
+	m := s.lockFor(id)
+	m.Lock()
+	defer func() {
+		m.Unlock()
+		s.dropLock(id)
+	}()
+
+	sess, err := s.readMeta(id)
+	if err != nil {
+		return BlobMeta{}, err
+	}
+	if sess.Offset != sess.Size {
+		return BlobMeta{}, ErrIncomplete
+	}
+
+	part := s.partPath(id)
+	f, err := os.Open(part)
+	if err != nil {
+		return BlobMeta{}, err
+	}
+	h := sha256.New()
+	var head [512]byte
+	headN, _ := io.ReadFull(f, head[:])
+	h.Write(head[:headN])
+	bp := bufPool.Get().(*[]byte)
+	_, copyErr := io.CopyBuffer(h, f, *bp)
+	bufPool.Put(bp)
+	if syncErr := f.Sync(); copyErr == nil && syncErr != nil {
+		copyErr = syncErr
+	}
+	f.Close()
+	if copyErr != nil {
+		return BlobMeta{}, copyErr
+	}
+
+	mime := sniffMIME(head[:headN])
+	if !s.mimeAllowed(mime) {
+		_ = os.Remove(part)
+		_ = os.Remove(s.metaPath(id))
+		return BlobMeta{}, ErrDisallowedMIME
+	}
+
+	sum := hex.EncodeToString(h.Sum(nil))
+	dst, err := s.blobPath(sum)
+	if err != nil {
+		return BlobMeta{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return BlobMeta{}, err
+	}
+
+	reused := false
+	if _, err := os.Stat(dst); err == nil {
+		reused = true
+		_ = os.Remove(part)
+	} else {
+		if err := os.Rename(part, dst); err != nil {
+			return BlobMeta{}, err
+		}
+	}
+	_ = os.Remove(s.metaPath(id))
+	return BlobMeta{SHA256: sum, Size: sess.Size, MIME: mime, Reused: reused}, nil
+}
+
+// Abort cancels an in-flight upload and deletes its staging files.
+func (s *Store) Abort(id string) error {
+	if !validHex(id, 32) {
+		return ErrNotFound
+	}
+	m := s.lockFor(id)
+	m.Lock()
+	defer func() {
+		m.Unlock()
+		s.dropLock(id)
+	}()
+	if _, err := s.readMeta(id); err != nil {
+		return err
+	}
+	_ = os.Remove(s.partPath(id))
+	_ = os.Remove(s.metaPath(id))
+	return nil
+}
+
+// OpenBlob opens a committed blob for reading / zero-copy Range serving.
+func (s *Store) OpenBlob(hash string) (*os.File, os.FileInfo, error) {
+	p, err := s.blobPath(hash)
+	if err != nil {
+		return nil, nil, err
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil, ErrNotFound
+		}
+		return nil, nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, fi, nil
+}
+
+// DeleteBlob permanently removes a blob from disk (for redaction / zero-ref GC).
+func (s *Store) DeleteBlob(hash string) error {
+	p, err := s.blobPath(hash)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// ServeBlob serves a blob with HTTP Range support and safe headers.
+func (s *Store) ServeBlob(w http.ResponseWriter, r *http.Request, hash, mime string, immutable bool) error {
+	f, fi, err := s.OpenBlob(hash)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if mime != "" {
+		w.Header().Set("Content-Type", mime)
+	}
+	if immutable {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+	http.ServeContent(w, r, hash, fi.ModTime(), f)
+	return nil
+}
+
+// Sweep removes abandoned staging uploads older than StagingTTL.
+func (s *Store) Sweep(now time.Time) (removed int, freedBytes int64) {
+	entries, err := os.ReadDir(s.stagingDir)
+	if err != nil {
+		return 0, 0
+	}
+	cutoff := now.Add(-s.cfg.StagingTTL).Unix()
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(e.Name(), ".json")
+		sess, err := s.readMeta(id)
+		if err != nil || sess.Created > cutoff {
+			continue
+		}
+		if fi, err := os.Stat(s.partPath(id)); err == nil {
+			freedBytes += fi.Size()
+		}
+		if s.Abort(id) == nil {
+			removed++
+		}
+	}
+	return removed, freedBytes
+}
+
+// Handler returns a minimal tus-compatible HTTP handler:
+//   - POST /             -> create upload (Upload-Length header or JSON {size, mime})
+//   - HEAD /{id}         -> return Upload-Offset & Upload-Length
+//   - PATCH /{id}        -> append chunk at Upload-Offset
+//   - POST /{id}/finish  -> finalize & commit to CAS
+//   - DELETE /{id}       -> abort staging upload
+func (s *Store) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.Trim(r.URL.Path, "/")
+		switch {
+		case r.Method == http.MethodPost && path == "":
+			var size int64
+			var mime string
+			if v := r.Header.Get("Upload-Length"); v != "" {
+				n, err := strconv.ParseInt(v, 10, 64)
+				if err != nil {
+					http.Error(w, "invalid Upload-Length", http.StatusBadRequest)
+					return
+				}
+				size = n
+				mime = r.Header.Get("Upload-Mime")
+			} else {
+				var req struct {
+					Size int64  `json:"size"`
+					MIME string `json:"mime"`
+				}
+				if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+					http.Error(w, "invalid request body", http.StatusBadRequest)
+					return
+				}
+				size, mime = req.Size, req.MIME
+			}
+			sess, err := s.Create(size, mime)
+			if err != nil {
+				status := http.StatusInternalServerError
+				if errors.Is(err, ErrTooLarge) {
+					status = http.StatusRequestEntityTooLarge
+				} else if errors.Is(err, ErrQuotaExceeded) {
+					status = http.StatusInsufficientStorage
+				}
+				http.Error(w, err.Error(), status)
+				return
+			}
+			w.Header().Set("Location", "/"+sess.ID)
+			w.Header().Set("Upload-Offset", "0")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(sess)
+
+		case r.Method == http.MethodHead && path != "" && !strings.Contains(path, "/"):
+			sess, err := s.Stat(path)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Upload-Offset", strconv.FormatInt(sess.Offset, 10))
+			w.Header().Set("Upload-Length", strconv.FormatInt(sess.Size, 10))
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusOK)
+
+		case r.Method == http.MethodPatch && path != "" && !strings.Contains(path, "/"):
+			off, err := strconv.ParseInt(r.Header.Get("Upload-Offset"), 10, 64)
+			if err != nil {
+				http.Error(w, "missing/invalid Upload-Offset", http.StatusBadRequest)
+				return
+			}
+			newOff, err := s.WriteChunk(path, off, r.Body)
+			if err != nil {
+				switch {
+				case errors.Is(err, ErrNotFound):
+					http.Error(w, err.Error(), http.StatusNotFound)
+				case errors.Is(err, ErrOffsetMismatch):
+					w.Header().Set("Upload-Offset", strconv.FormatInt(newOff, 10))
+					http.Error(w, err.Error(), http.StatusConflict)
+				case errors.Is(err, ErrTooLarge):
+					http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+				default:
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+				}
+				return
+			}
+			w.Header().Set("Upload-Offset", strconv.FormatInt(newOff, 10))
+			w.WriteHeader(http.StatusNoContent)
+
+		case r.Method == http.MethodPost && strings.HasSuffix(path, "/finish"):
+			id := strings.TrimSuffix(path, "/finish")
+			meta, err := s.Finish(id)
+			if err != nil {
+				status := http.StatusInternalServerError
+				switch {
+				case errors.Is(err, ErrNotFound):
+					status = http.StatusNotFound
+				case errors.Is(err, ErrIncomplete):
+					status = http.StatusConflict
+				case errors.Is(err, ErrDisallowedMIME):
+					status = http.StatusUnsupportedMediaType
+				}
+				http.Error(w, err.Error(), status)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(meta)
+
+		case r.Method == http.MethodDelete && path != "" && !strings.Contains(path, "/"):
+			if err := s.Abort(path); err != nil {
+				http.Error(w, err.Error(), http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+
+		default:
+			http.Error(w, fmt.Sprintf("unsupported %s %s", r.Method, r.URL.Path), http.StatusMethodNotAllowed)
+		}
+	})
+}
