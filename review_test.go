@@ -110,12 +110,12 @@ func TestLinksOfProseOnly(t *testing.T) {
 	for _, g := range got {
 		has[g] = true
 	}
-	for _, nope := range []string{"infrontmatter", "1, 2", "inlinecode", "doublecode", "fencedcode", "tildecode"} {
+	for _, nope := range []string{"1, 2", "inlinecode", "doublecode", "fencedcode", "tildecode"} {
 		if has[nope] {
 			t.Errorf("linksOf indexed non-prose/unclosed %q in %q", nope, got)
 		}
 	}
-	for _, want := range []string{"wheat", "horse", "nav:tools", "plough"} {
+	for _, want := range []string{"infrontmatter", "wheat", "horse", "nav:tools", "plough"} {
 		if !has[want] {
 			t.Errorf("linksOf missed %q in %q", want, got)
 		}

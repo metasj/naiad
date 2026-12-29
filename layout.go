@@ -146,7 +146,7 @@ func layout(db, files string) error {
 	if err != nil {
 		return err
 	}
-	h, err := (&Server{Store: &Store{r, r}, files: files}).layOut(string(text))
+	h, err := (&Server{Store: &Store{r: r, w: r}, files: files}).layOut(string(text))
 	if err != nil || len(h) > layoutOutput {
 		return errors.Join(err, errors.New("no layout"))
 	}

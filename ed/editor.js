@@ -51,7 +51,8 @@ const now=()=>activeEditor()||view
 function wrap(a,b=a){return v=>{v=v.state?v:now();const s=v.state
   v.dispatch(s.changeByRange(r=>wrapChange(s,r,a,b)))
   v.focus();return true}}
-const marks=()=>[{key:"Mod-b",run:wrap("**")},{key:"Mod-i",run:wrap("*")},{key:"Mod-k",run:link}]
+// A function and not a const: the editor above is made before this line runs.
+function marks(){return [{key:"Mod-b",run:wrap("**")},{key:"Mod-i",run:wrap("*")},{key:"Mod-k",run:link}]}
 function link(v){v=v.state?v:now();const r=v.state.selection.main,t=v.state.sliceDoc(r.from,r.to)
   // With words selected they become the shown words, and the page title comes next.
   v.dispatch({changes:{from:r.from,to:r.to,insert:t?`[[|${t}]]`:"[[]]"},selection:{anchor:r.from+2}});v.focus();return true}

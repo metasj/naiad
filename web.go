@@ -222,7 +222,7 @@ func tables(s string) string {
 			continue
 		}
 		l := lines[i]
-		if !strings.Contains(l, "|") || i+1 >= len(lines) || strings.HasPrefix(l, "    ") || strings.HasPrefix(l, "\t") {
+		if !strings.Contains(l, "|") || i+1 >= len(lines) {
 			continue
 		}
 		if d := lines[i+1]; !strings.Contains(d, "|") || !tableDelim.MatchString(d) {
@@ -289,7 +289,7 @@ var md = goldmark.New(
 
 func (s *Server) layOut(text string) (template.HTML, error) {
 	_, body := split(text)
-	exist, err := s.exist(linksOf(text))
+	exist, err := s.exist(linksIn(body)) // all of them: stripCode and goldmark may differ on what is code
 	if err != nil {
 		return "", err
 	}

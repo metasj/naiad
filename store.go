@@ -7,6 +7,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -38,7 +39,10 @@ create table if not exists sessions(token text primary key, user text not null, 
 create index if not exists sessions_expires on sessions(expires);
 `
 
-type Store struct{ r, w *sql.DB }
+type Store struct {
+	r, w  *sql.DB
+	again sync.Mutex // held by a save that has to start over
+}
 
 type Page struct {
 	ID, Name, Rev int64
@@ -74,7 +78,7 @@ func open(path string, cacheMB int) (*Store, error) {
 		return nil, err
 	}
 	r, err := openReaders(path, cacheMB*3/4, readers)
-	return &Store{r, w}, err
+	return &Store{r: r, w: w}, err
 }
 
 func (s *Store) Close() error {
@@ -176,7 +180,7 @@ func (s *Store) exist(names []string) (map[string]bool, error) {
 }
 
 var (
-	linkRe  = regexp.MustCompile(`\[\[([^\[\]|#\n\\]+)(?:\\?#[^\[\]|\n\\]*)?(?:\\?\|[^\]\n]*)?\]\]`)
+	linkRe  = regexp.MustCompile(`\[\[([^\[\]|#\n\\]+)(?:\\?#[^|\n]*?)?(?:\\?\|[^\n]*?)?\]\]`)
 	tagLine = regexp.MustCompile(`(?m)^tags:[ \t]*(.*(?:\n[ \t]*- .*)*)`)
 	markup  = regexp.MustCompile(`\[\[[^\[\]|\n]*\||[\[\]*_#|]+`)
 )
@@ -207,7 +211,8 @@ func splitTags(s string) (out []string) {
 			continue
 		}
 		if strings.HasPrefix(line, "[") {
-			line = strings.TrimSuffix(strings.TrimPrefix(line, "["), "]")
+			line, _, _ = strings.Cut(line[1:], "] #") // what follows is a comment
+			line = strings.TrimSuffix(line, "]")
 		}
 		for line != "" {
 			if line = strings.TrimSpace(line); line == "" {
@@ -343,12 +348,18 @@ func stripCode(body string) string {
 }
 
 func linksOf(text string) (out []string) {
-	_, body := split(text)
-	if !strings.Contains(body, "[[") {
+	if !strings.Contains(text, "[[") {
 		return nil
 	}
+	// Picture pages name their work, plate and article in the properties at the top.
+	head, body := split(text)
+	return linksIn(head + "\n" + stripCode(body))
+}
+
+// linksIn lists the pages that a text names in [[ ]], also inside code.
+func linksIn(text string) (out []string) {
 	seen := map[string]bool{}
-	for _, m := range linkRe.FindAllStringSubmatch(stripCode(body), -1) {
+	for _, m := range linkRe.FindAllStringSubmatch(text, -1) {
 		if n := fold(m[1]); n != "" && len(n) <= 250 && !seen[n] {
 			seen[n] = true
 			out = append(out, n)
@@ -457,7 +468,11 @@ func (s *Store) save(title, text, author, comment string, base int64) (*Page, bo
 	if err := tooLarge(orig); err != nil {
 		return nil, false, err
 	}
-	for range 8 {
+	for try := range 1000 { // each time round, someone else's save has gone through
+		if try == 1 {
+			s.again.Lock()
+			defer s.again.Unlock()
+		}
 		next, merged, existed, wantRev := orig, false, false, int64(0)
 		// Do decompression, 3-way merge, compression and tokenization outside the write lock.
 		cur, err := s.find(title)
