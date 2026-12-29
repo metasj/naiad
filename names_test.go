@@ -336,7 +336,7 @@ func TestLetters(t *testing.T) {
 	imported(t, s, "Britannica/Mine", "# Mine\n\nA hole.\n")
 	form := []string{"Content-Type", "application/x-www-form-urlencoded"}
 	for path, want := range map[string]string{"/recent": "/s/recent", "/search?q=a%26b": "/s/search?q=a%26b", "/list/links/A%2F%2FB": "/s/list/links/A%2F%2FB",
-		"/tags": "/t/", "/tags/orphans": "/s/orphans", "/mine": "", "/mine?after=2": "/s/mine?after=2", "/Mine": "", "/subwikis/Britannica/map": "/s/map/Britannica"} {
+		"/tags": "/t/", "/reports?page=a": "/s/todo/reports?page=a", "/inbox": "/s/mine/replies", "/admin?delete=x": "/s/accounts/deleted?delete=x", "/tags/orphans": "/s/todo/topics", "/mine": "", "/mine?after=2": "/s/mine?after=2", "/Mine": "", "/subwikis/Britannica/map": "/s/map/Britannica"} {
 		if w, _ := do("GET", path, "", ""); w.Header.Get("Location") != want {
 			t.Errorf("%s leads to %q (%d)", path, w.Header.Get("Location"), w.StatusCode)
 		}
@@ -358,15 +358,23 @@ func TestLetters(t *testing.T) {
 	if _, _, err := s.save("R/V Polarstern", "x", "bob", "", 0); err != nil {
 		t.Error(err)
 	}
-	for who, want := range map[string][2]string{"": {"/s/recent", "/s/mine"}, bob: {"/s/mine", "/s/admin"}, ad: {"/s/admin", "none"}} {
+	for who, want := range map[string][2]string{"": {"/s/recent", "/s/mine"}, bob: {"/s/mine", "/s/accounts/deleted"}, ad: {"/s/accounts/deleted", "none"}} {
 		if _, b := do("GET", "/s/", who, ""); !strings.Contains(b, `"`+want[0]+`"`) || strings.Contains(b, `"`+want[1]+`"`) {
 			t.Error("special pages", want)
 		}
 	}
 	for _, x := range special {
-		if w, _ := do("GET", "/s/"+x.Name, ad, ""); w.StatusCode != 200 && w.StatusCode != 303 {
-			t.Error(x.Name, w.StatusCode)
+		for _, p := range append([]part{{Path: x.Name}}, partsOf(x.Name, &User{Moderator: true})...) {
+			if w, b := do("GET", "/s/"+p.Path, ad, ""); w.StatusCode != 200 && w.StatusCode/100 != 3 || w.StatusCode == 200 && len(partsOf(x.Name, &User{Moderator: true})) > 1 && !strings.Contains(b, "<b>"+p.What) {
+				t.Error(p.Path, w.StatusCode)
+			}
 		}
+	}
+	if w, _ := do("GET", "/s/todo", "", ""); hasModule("reports") && w.Header.Get("Location") != "/s/todo/reports" {
+		t.Error("to do", w.StatusCode, w.Header)
+	}
+	if to := nextPage("/s/mine/replies"); to != "/s/mine/replies" {
+		t.Error(to)
 	}
 }
 

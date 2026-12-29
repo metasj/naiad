@@ -26,7 +26,7 @@ func init() {
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /t/{$}", s.allTags)
-			m.HandleFunc("GET /s/orphans", s.orphans)
+			m.HandleFunc("GET /s/todo/topics", s.orphans)
 			m.HandleFunc("GET /s/list/tag/{key...}", func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, pageURL("t/"+r.PathValue("key")), http.StatusMovedPermanently)
 			})

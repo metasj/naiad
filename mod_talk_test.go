@@ -106,7 +106,7 @@ func TestTalkInTongues(t *testing.T) {
 	}
 	w, _ = do("GET", "/s/talk/"+secret+"?lang=ja", kenji, "")
 	code("hidden comment", w.StatusCode, 404)
-	post("/s/admin", ad, "title", "Plough", "do", "delete")
+	post("/s/accounts/deleted", ad, "title", "Plough", "do", "delete")
 	w, _ = do("GET", now, kenji, "")
 	code("deleted page", w.StatusCode, 404)
 	w, _ = do("GET", "/s/talk/"+id+"?lang=ja", kenji, "")

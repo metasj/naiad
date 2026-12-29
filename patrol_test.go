@@ -78,7 +78,7 @@ func TestPatrolPage(t *testing.T) {
 		keys[n], _ = s.newSession(n, time.Hour)
 	}
 	ask := func(who, method, form string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, "/s/patrol", strings.NewReader(form))
+		r := httptest.NewRequest(method, "/s/accounts/patrol", strings.NewReader(form))
 		if who != "" {
 			r.Header.Set("Authorization", "Bearer "+keys[who])
 		}
@@ -157,7 +157,7 @@ func TestPatrolPage(t *testing.T) {
 	// Moderators delete and restore; blocking one ends the role.
 	st.save("Page", "text\n", "boss", "", 0)
 	admin := func(who, form string) int {
-		r := httptest.NewRequest("POST", "/s/admin", strings.NewReader(form))
+		r := httptest.NewRequest("POST", "/s/accounts/deleted", strings.NewReader(form))
 		r.Header.Set("Authorization", "Bearer "+keys[who])
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		w := httptest.NewRecorder()

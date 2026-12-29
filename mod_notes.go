@@ -30,8 +30,8 @@ func init() {
 		Under: noteUnder,
 		View:  noteView,
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /s/suggestions", s.suggestions)
-			m.HandleFunc("GET /s/inbox", s.inbox)
+			m.HandleFunc("GET /s/todo/suggestions", s.suggestions)
+			m.HandleFunc("GET /s/mine/replies", s.inbox)
 			m.HandleFunc("POST /s/note", s.addNote)
 			m.HandleFunc("POST /s/note/{id}", s.changeNote)
 		}})
@@ -822,7 +822,7 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Sign in or pass ?user=NAME.", http.StatusBadRequest)
 			return
 		}
-		http.Redirect(w, r, "/s/login?next=/s/inbox", http.StatusSeeOther)
+		http.Redirect(w, r, "/s/login?next=/s/mine/replies", http.StatusSeeOther)
 		return
 	}
 	before, _ := strconv.ParseInt(r.FormValue("before"), 10, 64)

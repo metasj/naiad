@@ -21,7 +21,7 @@ func TestHiddenBase(t *testing.T) {
 	admin := func(what string) {
 		t.Helper()
 		v := url.Values{"title": {"Plough"}, "do": {what}, "rev": {strings.Trim(hidden, `"`)}}
-		if w, _ := do("POST", "/s/admin", ad, v.Encode(), "Content-Type", "application/x-www-form-urlencoded"); w.StatusCode != 303 {
+		if w, _ := do("POST", "/s/accounts/deleted", ad, v.Encode(), "Content-Type", "application/x-www-form-urlencoded"); w.StatusCode != 303 {
 			t.Fatal(what, w.StatusCode)
 		}
 	}

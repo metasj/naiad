@@ -10,7 +10,7 @@ import (
 )
 
 func init() {
-	register(Module{Name: "changes", Routes: func(s *Server, m *http.ServeMux) { m.HandleFunc("GET /s/changes", s.changes) }})
+	register(Module{Name: "changes", Routes: func(s *Server, m *http.ServeMux) { m.HandleFunc("GET /s/recent/all", s.changes) }})
 }
 
 type LoggedEdit struct {
@@ -43,8 +43,8 @@ func (s *Store) editLog(where string, at int64, limit int) ([]LoggedEdit, error)
 	return out, rows.Err()
 }
 
-// changes shows every edit, the newest first, a hundred at a time: /s/changes?before=ID.
-// For programs, /s/changes?json&after=ID gives the edits after one, the oldest first.
+// changes shows every edit, the newest first, a hundred at a time: /s/recent/all?before=ID.
+// For programs, /s/recent/all?json&after=ID gives the edits after one, the oldest first.
 func (s *Server) changes(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if q.Has("json") {

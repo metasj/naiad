@@ -167,43 +167,86 @@ func with(path string, q url.Values, key, value string) string {
 
 // ---- Special pages
 
-// special lists the special pages that people open. Keep them few: a new one needs a good reason, because
-// what a page like others can show, such as [!contents], editors can shape.
-var special = []struct{ Module, Name, What, For string }{
-	{"", "recent", "Recent changes", ""},
-	{"changes", "changes", "All edits, for reading back and for programs", ""},
-	{"", "search", "Search", ""},
-	{"reports", "reports", "Errors that readers have reported", ""},
-	{"notes", "suggestions", "Corrections that wait for an answer", ""},
-	{"tags", "orphans", "Articles without a topic", ""},
-	{"drafts", "mine", "Your drafts", "you"},
-	{"notes", "inbox", "Replies to your comments", "you"},
-	{"hold", "waiting", "Your edits that wait for a review", "you"},
-	{"welcome", "welcome", "First tasks for newcomers", "you"},
-	{"hold", "review", "Edits to review", "you"},
-	{"patrol", "patrol", "Accounts to look at", "moderators"},
-	{"join", "accounts", "Accounts", "moderators"},
-	{"", "admin", "Deleted pages", "moderators"},
+type part struct{ Module, Path, What, For string }
+
+// special lists the special pages that people open, and their parts. Keep them few: what one more list could
+// show belongs to a page that is here already, or editors can shape it with a block such as [!contents].
+var special = []struct {
+	Name, What string
+	Parts      []part
+}{
+	{"recent", "Recent changes", []part{{"", "recent", "Newest", ""}, {"changes", "recent/all", "All edits", ""}}},
+	{"search", "Search", []part{{"", "search", "Search", ""}}},
+	{"todo", "To do", []part{{"reports", "todo/reports", "Reported errors", ""}, {"notes", "todo/suggestions", "Corrections", ""},
+		{"hold", "todo/review", "Edits to review", "editors"}, {"tags", "todo/topics", "Articles without a topic", ""}}},
+	{"mine", "Yours", []part{{"drafts", "mine", "Drafts", "editors"}, {"notes", "mine/replies", "Replies", "editors"},
+		{"hold", "mine/waiting", "Waiting for review", "editors"}, {"welcome", "mine/tasks", "First tasks", "editors"}}},
+	{"accounts", "Accounts", []part{{"join", "accounts", "Accounts", "moderators"}, {"patrol", "accounts/patrol", "Patrol", "moderators"},
+		{"", "accounts/deleted", "Deleted pages", "moderators"}}},
+}
+
+// partsOf gives the parts of a special page that u can open here.
+func partsOf(name string, u *User) (l []part) {
+	for _, x := range special {
+		if x.Name != name {
+			continue
+		}
+		for _, p := range x.Parts {
+			if (p.Module == "" || hasModule(p.Module)) && (p.For == "" || u != nil && (p.For == "editors" || u.Moderator)) {
+				l = append(l, p)
+			}
+		}
+	}
+	return l
+}
+
+// tabs gives the parts to show above a special page: none if it has only one, or if path is not one of them.
+func tabs(path string, u *User) []part {
+	path = strings.TrimPrefix(path, "/s/")
+	name, _, _ := strings.Cut(path, "/")
+	l := partsOf(name, u)
+	for _, p := range l {
+		if p.Path == path && len(l) > 1 {
+			return l
+		}
+	}
+	return nil
 }
 
 func (s *Server) specialPages(w http.ResponseWriter, r *http.Request) {
-	u := s.user(r)
-	type row struct{ Name, What string }
-	var all, own, mods []row
+	type row struct {
+		What  string
+		Parts []part
+	}
+	var l []row
 	for _, x := range special {
-		if x.Module != "" && !hasModule(x.Module) {
-			continue
-		}
-		switch y := (row{x.Name, x.What}); {
-		case x.For == "":
-			all = append(all, y)
-		case x.For == "you" && u != nil:
-			own = append(own, y)
-		case x.For == "moderators" && u != nil && u.Moderator:
-			mods = append(mods, y)
+		if p := partsOf(x.Name, s.user(r)); len(p) > 0 {
+			l = append(l, row{x.What, p})
 		}
 	}
-	s.html(w, r, "special", "Special pages", map[string]any{"All": all, "Own": own, "Mods": mods})
+	s.html(w, r, "special", "Special pages", map[string]any{"All": l})
+}
+
+// specialRoutes leads /s/todo, and other special pages without a list of their own, to their first part.
+func (s *Server) specialRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /s/{$}", s.specialPages)
+next:
+	for _, x := range special {
+		for _, p := range x.Parts {
+			if p.Path == x.Name && (p.Module == "" || hasModule(p.Module)) {
+				continue next
+			}
+		}
+		m.HandleFunc("GET /s/"+x.Name, func(w http.ResponseWriter, r *http.Request) {
+			if l := partsOf(x.Name, s.user(r)); len(l) > 0 {
+				http.Redirect(w, r, "/s/"+l[0].Path, http.StatusFound)
+			} else if s.user(r) == nil {
+				http.Redirect(w, r, "/s/login?next=/s/"+x.Name, http.StatusSeeOther)
+			} else {
+				http.NotFound(w, r)
+			}
+		})
+	}
 }
 
 // ---- Older addresses
@@ -218,17 +261,23 @@ var oldWords = func() map[string]bool {
 	return m
 }()
 
+// joined says which part of a special page took over what had a page of its own.
+var joined = map[string]string{"admin": "accounts/deleted", "changes": "recent/all", "inbox": "mine/replies", "patrol": "accounts/patrol",
+	"reports": "todo/reports", "review": "todo/review", "suggestions": "todo/suggestions", "waiting": "mine/waiting", "welcome": "mine/tasks"}
+
 // newAddress says where something is that had an address of its own before /s/, such as /recent.
 func newAddress(path string) string {
 	rest := strings.TrimPrefix(path, "/")
 	first, more, _ := strings.Cut(rest, "/")
 	switch {
+	case joined[rest] != "":
+		return "/s/" + joined[rest]
 	case oldWords[first]:
 		return "/s/" + rest
 	case rest == "tags":
 		return "/t/"
 	case rest == "tags/orphans":
-		return "/s/orphans"
+		return "/s/todo/topics"
 	case first == "subwikis" && strings.HasSuffix(more, "/map"):
 		return "/s/map/" + strings.TrimSuffix(more, "/map")
 	}

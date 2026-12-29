@@ -4,4 +4,4 @@ Comments stand in a sidebar. "Comments" at the top of a page opens and closes it
 
 A correction (called a suggestion in the code and the JSON) with new wording becomes an exact edit that another editor can review and save in one step; any other correction opens the editor beside the request. The saved version names who suggested it. Comments are kept in the wiki file and its backups, not in the exported Markdown.
 
-`GET /s/suggestions?json` lists the open corrections for agents, `GET /s/suggestions?bugs&json` the open bug reports. A page's text is not changed by a comment.
+`GET /s/todo/suggestions?json` lists the open corrections for agents, `GET /s/todo/suggestions?bugs&json` the open bug reports. A page's text is not changed by a comment.

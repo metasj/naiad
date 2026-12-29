@@ -72,7 +72,7 @@ func TestNotes(t *testing.T) {
 	if strings.Contains(b, "<script>alert") {
 		t.Error("script in a comment")
 	}
-	if _, b = do("GET", "/s/suggestions?json", "", ""); !strings.Contains(b, `"title":"Plough"`) {
+	if _, b = do("GET", "/s/todo/suggestions?json", "", ""); !strings.Contains(b, `"title":"Plough"`) {
 		t.Error("suggestion not listed for agents")
 	}
 	if _, b = do("GET", "/s/recent", "", ""); !strings.Contains(b, "correction:") || !strings.Contains(b, "1 open correction<") {
@@ -100,8 +100,8 @@ func TestNotes(t *testing.T) {
 		t.Error("hidden comment in recent changes")
 	}
 	post("/s/note", ann, "title", "Plough", "kind", "suggestion", "text", "Say more about oxen")
-	post("/s/admin", ad, "title", "Plough", "do", "delete")
-	for _, path := range []string{"/s/recent", "/s/suggestions", "/s/suggestions?json", "/w/Plough"} {
+	post("/s/accounts/deleted", ad, "title", "Plough", "do", "delete")
+	for _, path := range []string{"/s/recent", "/s/todo/suggestions", "/s/todo/suggestions?json", "/w/Plough"} {
 		if _, b = do("GET", path, ed, ""); strings.Contains(b, "oxen") {
 			t.Errorf("%s shows a comment on a deleted page", path)
 		}
@@ -345,14 +345,14 @@ func TestNotesStep4InboxAndW3C(t *testing.T) {
 	// ann replies to herself (should NOT appear in ann's replies-to-you).
 	post(ann, "title", "Field", "parent", t1, "text", "Thanks both")
 
-	// Anonymous /s/inbox redirects to login; anonymous /s/inbox?json returns 400; /s/inbox?user=ann&json works publicly.
-	if w, _ := do("GET", "/s/inbox", "", ""); w.StatusCode != 303 {
-		t.Errorf("anon /s/inbox status=%d, want 303", w.StatusCode)
+	// Anonymous /s/mine/replies redirects to login; anonymous /s/mine/replies?json returns 400; /s/mine/replies?user=ann&json works publicly.
+	if w, _ := do("GET", "/s/mine/replies", "", ""); w.StatusCode != 303 {
+		t.Errorf("anon /s/mine/replies status=%d, want 303", w.StatusCode)
 	}
-	if w, _ := do("GET", "/s/inbox?json", "", ""); w.StatusCode != 400 {
-		t.Errorf("anon /s/inbox?json status=%d, want 400", w.StatusCode)
+	if w, _ := do("GET", "/s/mine/replies?json", "", ""); w.StatusCode != 400 {
+		t.Errorf("anon /s/mine/replies?json status=%d, want 400", w.StatusCode)
 	}
-	w, body := do("GET", "/s/inbox?user=ann&json", "", "")
+	w, body := do("GET", "/s/mine/replies?user=ann&json", "", "")
 	if w.StatusCode != 200 || !strings.Contains(body, `"Looks right to me"`) || !strings.Contains(body, `"Agreed with ed"`) || strings.Contains(body, `"Thanks both"`) {
 		t.Errorf("ann inbox JSON unexpected (%d):\n%s", w.StatusCode, body)
 	}
@@ -362,12 +362,12 @@ func TestNotesStep4InboxAndW3C(t *testing.T) {
 		}
 	}
 	// ed joined t1 before bo replied, so ed's inbox includes bo's reply and ann's follow-up, not ed's own reply.
-	_, edJSON := do("GET", "/s/inbox?json", ed, "")
+	_, edJSON := do("GET", "/s/mine/replies?json", ed, "")
 	if !strings.Contains(edJSON, `"Agreed with ed"`) || !strings.Contains(edJSON, `"Thanks both"`) || strings.Contains(edJSON, `"Looks right to me"`) {
 		t.Errorf("ed inbox JSON unexpected:\n%s", edJSON)
 	}
 	// HTML inbox renders cleanly for signed-in user.
-	w, html := do("GET", "/s/inbox", ann, "")
+	w, html := do("GET", "/s/mine/replies", ann, "")
 	if w.StatusCode != 200 || !strings.Contains(html, "Replies for ann") || !strings.Contains(html, "Threads you follow") || !strings.Contains(html, "Looks right to me") {
 		t.Errorf("ann inbox HTML unexpected (%d):\n%s", w.StatusCode, html)
 	}
@@ -420,7 +420,7 @@ func TestNotesReviewRegressions(t *testing.T) {
 	hid := strings.Trim(w.Header.Get("ETag"), `"`)
 	do("PUT", "/w/Mill", ed, "# Mill\n\nThe owner lives at some place near the old mill.\n", "If-Match", `"`+hid+`"`)
 	v := url.Values{"title": {"Mill"}, "do": {"hide"}, "rev": {hid}}
-	if w, _ := do("POST", "/s/admin", ad, v.Encode(), "Content-Type", "application/x-www-form-urlencoded"); w.StatusCode != 303 {
+	if w, _ := do("POST", "/s/accounts/deleted", ad, v.Encode(), "Content-Type", "application/x-www-form-urlencoded"); w.StatusCode != 303 {
 		t.Fatalf("hide rev: %d", w.StatusCode)
 	}
 	right := post(ed, "title", "Mill", "quote", "lives at 12 Elm Street near the old mill", "text", "x", "rev", hid)
@@ -470,14 +470,14 @@ func TestNoteTags(t *testing.T) {
 	post("text", "both at once", "bug", "1", "correction", "1")
 	post("text", "a reply is neither", "bug", "1", "parent", first)
 	for path, want := range map[string][2][]string{
-		"/s/suggestions":           {{"wrong soil", "both at once"}, {"plain words", "looks odd", "a reply"}},
-		"/s/suggestions?bugs":      {{"looks odd", "both at once"}, {"plain words", "wrong soil", "a reply"}},
-		"/s/suggestions?json":      {{"wrong soil", "both at once"}, {"looks odd"}},
-		"/s/suggestions?bugs&json": {{"looks odd", "both at once"}, {"wrong soil"}},
-		"/s/recent":                {{"2 open corrections", "2 open bug reports", "<i>bug report:</i>"}, nil},
-		"/w/Plough":                {{`id="comments"`, "Comments (4)", `name="bug"`, `name="correction"`}, nil},
-		"/w/Plough?history":        {nil, {`id="comments"`}},
-		"/w/Plough?edit":           {nil, {`id="comments"`}},
+		"/s/todo/suggestions":           {{"wrong soil", "both at once"}, {"plain words", "looks odd", "a reply"}},
+		"/s/todo/suggestions?bugs":      {{"looks odd", "both at once"}, {"plain words", "wrong soil", "a reply"}},
+		"/s/todo/suggestions?json":      {{"wrong soil", "both at once"}, {"looks odd"}},
+		"/s/todo/suggestions?bugs&json": {{"looks odd", "both at once"}, {"wrong soil"}},
+		"/s/recent":                     {{"2 open corrections", "2 open bug reports", "<i>bug report:</i>"}, nil},
+		"/w/Plough":                     {{`id="comments"`, "Comments (4)", `name="bug"`, `name="correction"`}, nil},
+		"/w/Plough?history":             {nil, {`id="comments"`}},
+		"/w/Plough?edit":                {nil, {`id="comments"`}},
 	} {
 		w, b := do("GET", path, ann, "")
 		if w.StatusCode != 200 || !strings.Contains(b, "</html>") && !strings.Contains(path, "json") {
@@ -603,11 +603,11 @@ func TestNotesStep5MediaTargets(t *testing.T) {
 		}
 	}
 
-	_, inboxJSON := do("GET", "/s/inbox?user=ann&json", "", "")
+	_, inboxJSON := do("GET", "/s/mine/replies?user=ann&json", "", "")
 	if !strings.Contains(inboxJSON, `"target":"talk.webm#t=95,120"`) || !strings.Contains(inboxJSON, `"target":"plough.jpg#xywh=pixel:120,80,300,200"`) {
 		t.Errorf("inbox JSON lacks media target:\n%s", inboxJSON)
 	}
-	_, sugJSON := do("GET", "/s/suggestions?json", "", "")
+	_, sugJSON := do("GET", "/s/todo/suggestions?json", "", "")
 	if !strings.Contains(sugJSON, `"target":"plough.jpg#xywh=pixel:120,80,300,200"`) {
 		t.Errorf("suggestions JSON lacks media target:\n%s", sugJSON)
 	}

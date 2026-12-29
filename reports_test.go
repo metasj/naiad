@@ -33,11 +33,11 @@ func TestReports(t *testing.T) {
 	if report(url.Values{"kind": {"misread"}}) != 400 || report(url.Values{"kind": {"praise"}, "note": {"x"}}) != 400 {
 		t.Error("an empty report was taken")
 	}
-	_, b := do("GET", "/s/reports", "", "")
+	_, b := do("GET", "/s/todo/reports", "", "")
 	if !strings.Contains(b, "old.example (1)") || !strings.Contains(b, "&lt;b&gt;gone") || strings.Contains(b, "javascript:") || strings.Contains(b, "Correct it") {
 		t.Error(b)
 	}
-	if _, b = do("GET", "/s/reports?json", "", ""); strings.Count(b, "\n") != 3 || !strings.Contains(b, `"site":"old.example","kind":"link-broken"`) || !strings.Contains(b, `"words":"the wrod"`) {
+	if _, b = do("GET", "/s/todo/reports?json", "", ""); strings.Count(b, "\n") != 3 || !strings.Contains(b, `"site":"old.example","kind":"link-broken"`) || !strings.Contains(b, `"words":"the wrod"`) {
 		t.Error(b)
 	}
 
@@ -50,10 +50,10 @@ func TestReports(t *testing.T) {
 		t.Errorf("%+v", l)
 	}
 	do("PUT", "/w/Peace?report=1", bob, "Another page.\n")
-	if w, _ := do("POST", "/s/reports", "", "id=3", "Content-Type", "application/x-www-form-urlencoded"); w.StatusCode != 401 {
+	if w, _ := do("POST", "/s/todo/reports", "", "id=3", "Content-Type", "application/x-www-form-urlencoded"); w.StatusCode != 401 {
 		t.Error("closed by a stranger")
 	}
-	do("POST", "/s/reports", bob, "id=3", "Content-Type", "application/x-www-form-urlencoded")
+	do("POST", "/s/todo/reports", bob, "id=3", "Content-Type", "application/x-www-form-urlencoded")
 	if _, b = do("GET", "/w/War", "", ""); !strings.Contains(b, "1 reported") {
 		t.Error("the page does not count its open reports")
 	}

@@ -380,7 +380,7 @@ func from(r *http.Request) string {
 	return ip.String()
 }
 
-var specialPath = regexp.MustCompile(`^/(s/[a-z]*|[tdf]/)$`)
+var specialPath = regexp.MustCompile(`^/(s/[a-z]*(/[a-z]+)?|[tdf]/)$`)
 
 // nextPage gives the address to go to after signing in: a page of this wiki, or else the front page.
 // The address is written anew, because http.Redirect shortens /w/../\x to /\x, which browsers read as another site.
@@ -438,7 +438,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 // ---- Pages
 
 var funcs = template.FuncMap{"num": number, "bare": func(inside any, title string) string { p, _ := inside.(string); return strings.TrimPrefix(title, p) },
-	"url": pageURL, "inpath": inPath, "esc": url.QueryEscape,
+	"url": pageURL, "inpath": inPath, "tabs": tabs, "has": hasModule, "esc": url.QueryEscape,
 	"date": func(t int64) string { return time.Unix(t, 0).UTC().Format("2006-01-02 15:04") },
 }
 
@@ -979,14 +979,14 @@ func (s *Server) handler() http.Handler {
 	m.HandleFunc("POST /w/{title...}", s.write)
 	m.HandleFunc("PUT /w/{title...}", s.write)
 	shortRoutes(m, s.view, s.write)
-	m.HandleFunc("GET /s/{$}", s.specialPages)
+	s.specialRoutes(m)
 	m.HandleFunc("/r/{rest...}", func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "This address is kept for discussion forums. There are none yet.", http.StatusNotFound)
 	})
 	m.HandleFunc("GET /s/list/{kind}/{key...}", s.list)
 	m.HandleFunc("GET /s/search", s.find_)
 	m.HandleFunc("GET /s/recent", s.recent)
-	m.HandleFunc("/s/admin", s.admin)
+	m.HandleFunc("/s/accounts/deleted", s.admin)
 	m.HandleFunc("/s/login", s.login)
 	m.HandleFunc("POST /s/logout", func(w http.ResponseWriter, r *http.Request) {
 		if c, err := r.Cookie("naiad"); err == nil {

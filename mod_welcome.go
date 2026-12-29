@@ -18,7 +18,7 @@ import (
 
 // ---- A first task for a new account
 //
-// A new account can edit at once. /s/welcome offers it something to do first: look at three edits by
+// A new account can edit at once. /s/mine/tasks offers it something to do first: look at three edits by
 // others, or at passages, and say what it thinks. The answers change nothing. After an hour
 // moderators see how they fit with what became of those edits.
 
@@ -38,10 +38,10 @@ func init() {
 			return err
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /s/welcome", s.welcome)
-			m.HandleFunc("POST /s/welcome", s.welcome)
+			m.HandleFunc("GET /s/mine/tasks", s.welcome)
+			m.HandleFunc("POST /s/mine/tasks", s.welcome)
 		}})
-	afterJoin = func(next string) string { return "/s/welcome?next=" + url.QueryEscape(next) }
+	afterJoin = func(next string) string { return "/s/mine/tasks?next=" + url.QueryEscape(next) }
 	noted = (*Server).tasksOf
 }
 

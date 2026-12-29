@@ -18,7 +18,7 @@ import (
 // ---- For moderators
 //
 // Moderators can take out all edits of an account and slow new ones down. Only admins also block the account.
-// GET /s/patrol shows the accounts to check, once each however much they write. POST /s/patrol cleans up
+// GET /s/accounts/patrol shows the accounts to check, once each however much they write. POST /s/accounts/patrol cleans up
 // after an account in one step, slows all new accounts down together, or pauses sign-ups.
 
 func init() {
@@ -28,8 +28,8 @@ func init() {
 			return nil
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /s/patrol", s.patrol)
-			m.HandleFunc("POST /s/patrol", s.patrolDo)
+			m.HandleFunc("GET /s/accounts/patrol", s.patrol)
+			m.HandleFunc("POST /s/accounts/patrol", s.patrolDo)
 		},
 	})
 }
@@ -53,7 +53,7 @@ func patrolGuard(s *Server, r *http.Request, u *User) error {
 		}
 		return nil
 	}
-	if u.Moderator || r.URL.Path == "/s/logout" || r.URL.Path == "/s/login" || r.URL.Path == "/s/exists" || r.URL.Path == "/s/welcome" {
+	if u.Moderator || r.URL.Path == "/s/logout" || r.URL.Path == "/s/login" || r.URL.Path == "/s/exists" || r.URL.Path == "/s/mine/tasks" {
 		return nil
 	}
 	brake.Lock()
