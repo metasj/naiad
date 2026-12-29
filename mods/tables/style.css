@@ -1,0 +1,46 @@
+table.tbl-sortable th {
+  padding: 0;
+  vertical-align: bottom;
+}
+
+table.tbl-sortable th > .tbl-sort-btn {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35em;
+  width: 100%;
+  margin: 0;
+  padding: 0.45em 0.65em;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+table.tbl-sortable th > .tbl-sort-btn:hover,
+table.tbl-sortable th > .tbl-sort-btn:focus-visible {
+  background: rgba(127, 127, 127, 0.1);
+  outline-offset: -2px;
+}
+
+table.tbl-sortable .tbl-sort-ind::after {
+  content: "↕";
+  font-size: 0.78em;
+  opacity: 0.38;
+}
+
+table.tbl-sortable th[aria-sort="ascending"] .tbl-sort-ind::after {
+  content: "▲";
+  opacity: 0.85;
+}
+
+table.tbl-sortable th[aria-sort="descending"] .tbl-sort-ind::after {
+  content: "▼";
+  opacity: 0.85;
+}
+
+table.tbl-sortable tr.tbl-total {
+  font-weight: 600;
+  border-top: 2px solid currentColor;
+}
