@@ -624,7 +624,7 @@ func (s *Server) picture(w util.BufWriter, target string, px int, side string, e
 	if px > 0 {
 		show = px
 	}
-	fmt.Fprintf(w, ` width="%d" height="%d"`, show, max(1, d.h*show/d.w))
+	fmt.Fprintf(w, ` width="%d" height="%d" data-size="%d,%d"`, show, max(1, d.h*show/d.w), d.w, d.h) // data-size: the original, for marks on it
 	var set []string
 	one := src
 	if !strings.HasSuffix(strings.ToLower(path), ".gif") && !d.big {

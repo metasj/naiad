@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -21,6 +23,7 @@ import (
 
 func init() {
 	funcs["short"] = short
+	funcs["mediaLabel"] = mediaLabel
 	funcs["pair"] = func(n *Note, u *User) map[string]any { return map[string]any{"N": n, "User": u} }
 	register(Module{Name: "notes", Schema: noteSchema, Start: (*Store).startNotes, Data: noteData,
 		Saved: noteSaved,
@@ -138,6 +141,7 @@ create table if not exists note_anchors(note integer primary key, page integer n
   prefix text not null default '', suffix text not null default '', exact text not null default '',
   status text not null default 'ok', was_rev integer not null default 0);
 create index if not exists note_anchors_page on note_anchors(page);
+create table if not exists note_targets(note integer primary key, media text not null, fragment text not null);
 `
 
 type Edit struct {
@@ -152,17 +156,24 @@ type Note struct {
 	Nth                                                          int
 	FromPos, ToPos, AnchorRev, WasRev                            int64
 	AnchorNth                                                    int
-	Prefix, Suffix, Exact, Status                                string
+	Prefix, Suffix, Exact, Status, Media, Fragment               string
 	Edits                                                        []Edit
 	Body                                                         template.HTML
 	Replies                                                      []*Note
 }
 
+func (n *Note) Target() string {
+	if n.Media != "" && n.Fragment != "" {
+		return n.Media + "#" + n.Fragment
+	}
+	return ""
+}
+
 const noteCols = `n.id, n.page, n.parent, n.time, n.rev, n.author, n.text, n.quote, n.edits_by, n.state, n.closed_by, p.title, n.answer, n.suggestion, n.bug, n.hidden, n.tried, n.nth, n.edits,
-  coalesce(a.from_pos,0), coalesce(a.to_pos,0), coalesce(a.rev,0), coalesce(a.was_rev,0), coalesce(a.nth,n.nth), coalesce(a.prefix,''), coalesce(a.suffix,''), coalesce(a.exact,n.quote), coalesce(a.status,'')`
+  coalesce(a.from_pos,0), coalesce(a.to_pos,0), coalesce(a.rev,0), coalesce(a.was_rev,0), coalesce(a.nth,n.nth), coalesce(a.prefix,''), coalesce(a.suffix,''), coalesce(a.exact,n.quote), coalesce(a.status,''), coalesce(t.media,''), coalesce(t.fragment,'')`
 
 func (s *Store) notes(where string, args ...any) (out []*Note, err error) {
-	rows, err := s.r.Query(`select `+noteCols+` from notes n join pages p on p.id=n.page left join note_anchors a on a.note=n.id where `+where, args...)
+	rows, err := s.r.Query(`select `+noteCols+` from notes n join pages p on p.id=n.page left join note_anchors a on a.note=n.id left join note_targets t on t.note=n.id where `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +182,7 @@ func (s *Store) notes(where string, args ...any) (out []*Note, err error) {
 		n, e := &Note{}, ""
 		if err = rows.Scan(&n.ID, &n.Page, &n.Parent, &n.Time, &n.Rev, &n.Author, &n.Text, &n.Quote, &n.EditsBy, &n.State, &n.ClosedBy, &n.Title, &n.Answer,
 			&n.Suggestion, &n.Bug, &n.Hidden, &n.Tried, &n.Nth, &e,
-			&n.FromPos, &n.ToPos, &n.AnchorRev, &n.WasRev, &n.AnchorNth, &n.Prefix, &n.Suffix, &n.Exact, &n.Status); err != nil {
+			&n.FromPos, &n.ToPos, &n.AnchorRev, &n.WasRev, &n.AnchorNth, &n.Prefix, &n.Suffix, &n.Exact, &n.Status, &n.Media, &n.Fragment); err != nil {
 			return nil, err
 		}
 		if e != "" {
@@ -446,6 +457,114 @@ func apply(src string, edits []Edit) (string, error) {
 	return src, nil
 }
 
+// ---- Media-fragment targets (W3C Media Fragments 1.0: #xywh= and #t=)
+
+func fmtNum(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+
+func parseMediaTarget(raw, pageTitle string) (media, frag string, ok bool) {
+	filePart, fragPart, hasHash := strings.Cut(strings.TrimSpace(raw), "#")
+	if !hasHash || fragPart == "" {
+		return "", "", false
+	}
+	media = cleanTitle(filePart)
+	if media == "" {
+		media = pageTitle
+	}
+	if !validTitle(media) || len(media) > 300 {
+		return "", "", false
+	}
+	if rest, isBox := strings.CutPrefix(fragPart, "xywh="); isBox {
+		unit := "pixel"
+		if r, p := strings.CutPrefix(rest, "pixel:"); p {
+			rest = r
+		} else if r, p := strings.CutPrefix(rest, "percent:"); p {
+			unit, rest = "percent", r
+		}
+		parts := strings.Split(rest, ",")
+		if len(parts) != 4 {
+			return "", "", false
+		}
+		var vals [4]float64
+		for i, s := range parts {
+			v, err := strconv.ParseFloat(s, 64)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+				return "", "", false
+			}
+			vals[i] = v
+		}
+		if vals[2] <= 0 || vals[3] <= 0 {
+			return "", "", false
+		}
+		if unit == "percent" {
+			if vals[0] > 100 || vals[1] > 100 || vals[0]+vals[2] > 100.5 || vals[1]+vals[3] > 100.5 {
+				return "", "", false
+			}
+			for i := range vals {
+				vals[i] = math.Round(vals[i]*100) / 100
+			}
+		} else {
+			for i := range vals {
+				if vals[i] > 1e6 {
+					return "", "", false
+				}
+				vals[i] = math.Round(vals[i])
+			}
+		}
+		return media, fmt.Sprintf("xywh=%s:%s,%s,%s,%s", unit, fmtNum(vals[0]), fmtNum(vals[1]), fmtNum(vals[2]), fmtNum(vals[3])), true
+	}
+	if rest, isTime := strings.CutPrefix(fragPart, "t="); isTime {
+		rest = strings.TrimPrefix(rest, "npt:")
+		parts := strings.Split(rest, ",")
+		if len(parts) < 1 || len(parts) > 2 {
+			return "", "", false
+		}
+		var vals [2]float64
+		for i, s := range parts {
+			v, err := strconv.ParseFloat(s, 64)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 864000 {
+				return "", "", false
+			}
+			vals[i] = math.Round(v*100) / 100
+		}
+		if len(parts) == 2 {
+			if vals[1] < vals[0] {
+				return "", "", false
+			}
+			return media, "t=" + fmtNum(vals[0]) + "," + fmtNum(vals[1]), true
+		}
+		return media, "t=" + fmtNum(vals[0]), true
+	}
+	return "", "", false
+}
+
+func fmtClock(sec float64) string {
+	n := int(math.Round(sec))
+	if n >= 3600 {
+		return fmt.Sprintf("%d:%02d:%02d", n/3600, (n%3600)/60, n%60)
+	}
+	return fmt.Sprintf("%d:%02d", n/60, n%60)
+}
+
+func mediaLabel(frag string) string {
+	if strings.HasPrefix(frag, "xywh=") {
+		return "region"
+	}
+	if rest, ok := strings.CutPrefix(frag, "t="); ok {
+		a, b, hasEnd := strings.Cut(rest, ",")
+		sa, err := strconv.ParseFloat(a, 64)
+		if err != nil {
+			return frag
+		}
+		if hasEnd {
+			if sb, err := strconv.ParseFloat(b, 64); err == nil {
+				return fmtClock(sa) + "–" + fmtClock(sb)
+			}
+		}
+		return fmtClock(sa)
+	}
+	return frag
+}
+
 // ---- Leaving, answering and closing notes
 
 func (s *Server) addNote(w http.ResponseWriter, r *http.Request) {
@@ -464,6 +583,7 @@ func (s *Server) addNote(w http.ResponseWriter, r *http.Request) {
 	}
 	text, quote, words, sug := f("text"), squeeze(f("quote")), f("words"), f("kind") == "suggestion" || f("correction") != ""
 	bug := f("bug") != ""
+	targetRaw := f("target")
 	prefix, suffix := clipRunes(f("prefix"), anchorContext, true), clipRunes(f("suffix"), anchorContext, false)
 	p, err := s.load(f("title"))
 	if err != nil || p.Deleted {
@@ -487,7 +607,16 @@ func (s *Server) addNote(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		sug, bug, quote, words, prefix, suffix = false, false, "", "", "", ""
+		sug, bug, quote, words, prefix, suffix, targetRaw = false, false, "", "", "", "", ""
+	}
+	var media, frag string
+	if targetRaw != "" {
+		var ok bool
+		if media, frag, ok = parseMediaTarget(targetRaw, p.Title); !ok {
+			http.Error(w, "Invalid media fragment target.", http.StatusBadRequest)
+			return
+		}
+		quote, words, prefix, suffix = "", "", "", ""
 	}
 	if squeeze(words) == quote {
 		words = "" // the form offers the quoted words to change; unchanged, they say nothing
@@ -534,6 +663,12 @@ func (s *Server) addNote(w http.ResponseWriter, r *http.Request) {
 		anc.Note = id
 		_, _ = s.w.Exec(`insert or replace into note_anchors(note,page,rev,from_pos,to_pos,nth,prefix,suffix,exact,status,was_rev) values(?,?,?,?,?,?,?,?,?,?,?)`,
 			anc.Note, anc.Page, anc.Rev, anc.FromPos, anc.ToPos, anc.Nth, anc.Prefix, anc.Suffix, anc.Exact, anc.Status, anc.WasRev)
+	}
+	if media != "" {
+		if _, err = s.w.Exec(`insert or replace into note_targets(note,media,fragment) values(?,?,?)`, id, media, frag); err != nil {
+			fail(w, err)
+			return
+		}
 	}
 	w.Header().Set("X-Note", fmt.Sprint(id))
 	http.Redirect(w, r, pageURL(p.Title)+"#note-"+fmt.Sprint(id), http.StatusSeeOther)
@@ -659,6 +794,7 @@ func (s *Server) suggestions(w http.ResponseWriter, r *http.Request) {
 			Author string            `json:"author"`
 			Text   string            `json:"text"`
 			Quote  string            `json:"quote,omitempty"`
+			Target string            `json:"target,omitempty"`
 			Edits  []Edit            `json:"edits,omitempty"`
 			URL    string            `json:"url"`
 			Links  map[string]string `json:"links"`
@@ -666,7 +802,7 @@ func (s *Server) suggestions(w http.ResponseWriter, r *http.Request) {
 		out := []item{}
 		for _, x := range l {
 			u := pageURL(x.Title) + "#note-" + strconv.FormatInt(x.ID, 10)
-			out = append(out, item{x.ID, x.Title, x.Author, x.Text, x.Quote, x.Edits, u, noteLinks(x.Title, x.ID, x.ID, x.Suggestion)})
+			out = append(out, item{x.ID, x.Title, x.Author, x.Text, x.Quote, x.Target(), x.Edits, u, noteLinks(x.Title, x.ID, x.ID, x.Suggestion)})
 		}
 		writeJSON(w, "application/json", out)
 		return
@@ -703,6 +839,7 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 		Text       string            `json:"text"`
 		Title      string            `json:"title"`
 		Quote      string            `json:"quote,omitempty"`
+		Target     string            `json:"target,omitempty"`
 		RootTxt    string            `json:"thread_text,omitempty"`
 		State      string            `json:"state"`
 		Suggestion bool              `json:"-"`
@@ -717,10 +854,11 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 		), followed(id, since) as (
 			select id, min(since) from mine group by id
 		)
-		select r.id, r.parent, r.time, r.author, r.text, p.title, root.quote, root.text, root.state, root.suggestion
+		select r.id, r.parent, r.time, r.author, r.text, p.title, root.quote, coalesce(t.media,''), coalesce(t.fragment,''), root.text, root.state, root.suggestion
 		from followed f
 		join notes root on root.id=f.id and root.parent=0 and root.hidden=0
 		join pages p on p.id=root.page and p.deleted=0
+		left join note_targets t on t.note=root.id
 		join notes r on r.parent=root.id and r.parent<>0 and r.hidden=0 and r.author<>?1 and r.id>f.since
 		where (?2=0 or r.id<?2)
 		order by r.id desc limit ?3`, who, before, lim)
@@ -730,10 +868,14 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 	}
 	for rows.Next() {
 		var x replyRow
-		if err = rows.Scan(&x.ID, &x.Thread, &x.Time, &x.Author, &x.Text, &x.Title, &x.Quote, &x.RootTxt, &x.State, &x.Suggestion); err != nil {
+		var media, frag string
+		if err = rows.Scan(&x.ID, &x.Thread, &x.Time, &x.Author, &x.Text, &x.Title, &x.Quote, &media, &frag, &x.RootTxt, &x.State, &x.Suggestion); err != nil {
 			rows.Close()
 			fail(w, err)
 			return
+		}
+		if media != "" && frag != "" {
+			x.Target = media + "#" + frag
 		}
 		x.URL = pageURL(x.Title) + "#note-" + strconv.FormatInt(x.ID, 10)
 		x.Links = noteLinks(x.Title, x.ID, x.Thread, x.Suggestion)
@@ -756,6 +898,7 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 		Suggestion bool              `json:"suggestion,omitempty"`
 		Text       string            `json:"text"`
 		Quote      string            `json:"quote,omitempty"`
+		Target     string            `json:"target,omitempty"`
 		State      string            `json:"state"`
 		Replies    int               `json:"replies"`
 		LastTime   int64             `json:"last_time"`
@@ -768,11 +911,12 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 			union
 			select parent from notes where author=?1 and parent<>0 and hidden=0
 		)
-		select root.id, p.title, root.author, root.suggestion, root.text, root.quote, root.state,
+		select root.id, p.title, root.author, root.suggestion, root.text, root.quote, coalesce(t.media,''), coalesce(t.fragment,''), root.state,
 			count(r.id), coalesce(max(r.time), root.time) as last_time
 		from followed f
 		join notes root on root.id=f.id and root.parent=0 and root.hidden=0
 		join pages p on p.id=root.page and p.deleted=0
+		left join note_targets t on t.note=root.id
 		left join notes r on r.parent=root.id and r.parent<>0 and r.hidden=0
 		where (?2='all' or root.state='open')
 		group by root.id order by last_time desc, root.id desc limit ?3`, who, state, lim)
@@ -782,10 +926,14 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 	}
 	for trows.Next() {
 		var x threadRow
-		if err = trows.Scan(&x.ID, &x.Title, &x.Author, &x.Suggestion, &x.Text, &x.Quote, &x.State, &x.Replies, &x.LastTime); err != nil {
+		var media, frag string
+		if err = trows.Scan(&x.ID, &x.Title, &x.Author, &x.Suggestion, &x.Text, &x.Quote, &media, &frag, &x.State, &x.Replies, &x.LastTime); err != nil {
 			trows.Close()
 			fail(w, err)
 			return
+		}
+		if media != "" && frag != "" {
+			x.Target = media + "#" + frag
 		}
 		x.URL = pageURL(x.Title) + "#note-" + strconv.FormatInt(x.ID, 10)
 		x.Links = noteLinks(x.Title, x.ID, x.ID, x.Suggestion)
@@ -822,14 +970,15 @@ func noteView(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev in
 		return true
 	}
 	onlyOpen := r.URL.Query().Get("state") == "open"
-	base := pageURL(p.Title)
+	origin := ""
 	if r.Host != "" {
 		scheme := "http"
 		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
 			scheme = "https"
 		}
-		base = scheme + "://" + r.Host + base
+		origin = scheme + "://" + r.Host
 	}
+	base := origin + pageURL(p.Title)
 	var sh string
 	var at []int
 	if isCur {
@@ -846,6 +995,11 @@ func noteView(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev in
 		Type  string `json:"type"`
 		Start int    `json:"start"`
 		End   int    `json:"end"`
+	}
+	type fragSel struct {
+		Type       string `json:"type"`
+		ConformsTo string `json:"conformsTo"`
+		Value      string `json:"value"`
 	}
 	type body struct {
 		Type    string `json:"type"`
@@ -886,6 +1040,16 @@ func noteView(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev in
 		var target any = base
 		if n.Parent != 0 {
 			target = base + "#note-" + strconv.FormatInt(n.Parent, 10)
+		} else if n.Media != "" && n.Fragment != "" {
+			target = map[string]any{
+				"type":   "SpecificResource",
+				"source": origin + "/f/" + url.PathEscape(n.Media),
+				"selector": fragSel{
+					Type:       "FragmentSelector",
+					ConformsTo: "http://www.w3.org/TR/media-frags/",
+					Value:      n.Fragment,
+				},
+			}
 		} else if n.Quote != "" {
 			// For removed anchors or older revisions, export only the original quote so hidden context
 			// is never leaked and positions always match the requested revision.
