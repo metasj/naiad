@@ -247,7 +247,7 @@ func TestExists(t *testing.T) {
 }
 
 // A page made with a fuller Naiad is readable here, and a save changes only what was edited.
-const fuller = "---\nid: 7\ntags: [farm, Old_tools]\nsource: EB1\n---\n# Plough\n\n:::infobox\n# Swing plough\n![[up.jpg]]\nMade of: [[Ash|ash wood]]\nOrigin: Rotherham[^a]\n:::\n\nWords.[^a]\n\n![[up.jpg|440|right]]\n*A plough.*\n\n| A | B |\n| --- | --- |\n| [[Horse\\|T2]] | x |\n\n![[nav:Tools]]\n\n<b>raw</b> and $x^2$ \n\n[^a]: Adam, *Ploughs*, 1808.\n"
+const fuller = "---\nid: 7\ntags: [farm, Old_tools]\nsource: EB1\n---\n# Plough\n\n> [!infobox] Swing plough\n> ![[up.jpg]]\n> Made of: [[Ash|ash wood]]\n> Origin: Rotherham[^a]\n\nWords.[^a]\n\n![[up.jpg|440|right]]\n*A plough.*\n\n| A | B |\n| --- | --- |\n| [[Horse\\|T2]] | x |\n\n![[Tools]]\n\n<b>raw</b> and $x^2$ \n\n[^a]: Adam, *Ploughs*, 1808.\n"
 
 func TestFullerPages(t *testing.T) {
 	s, do := setup(t)
@@ -263,13 +263,13 @@ func TestFullerPages(t *testing.T) {
 		t.Errorf("more than the edit changed: %q", b)
 	}
 	_, b = do("GET", "/w/Plough", "", "")
-	for _, x := range []string{`width="440"`, `ash wood</a><br`, `<a href="/w/Horse">T2</a>`, "Adam, <em>Ploughs</em>", "/w/nav:Tools"} {
+	for _, x := range []string{`width="440"`, `ash wood</a><br`, `<a href="/w/Horse">T2</a>`, "Adam, <em>Ploughs</em>", "/w/Tools"} {
 		if !strings.Contains(b, x) {
 			t.Errorf("page lacks %s", x)
 		}
 	}
-	if strings.Contains(b, ":::") {
-		t.Error("box marks are shown")
+	if strings.Contains(b, "[!infobox]") {
+		t.Error("callout mark is shown")
 	}
 	if _, b = do("GET", "/list/tag/old_tools", "", ""); !strings.Contains(b, "Plough") {
 		t.Error("tag not found by its folded name")
@@ -347,7 +347,7 @@ func TestFrom(t *testing.T) {
 func TestBrief(t *testing.T) {
 	for _, x := range [][3]string{
 		{"---\nid: 1\n---\n# Wheat\n*A note by script.*\n\n[[EB2|Britannica]], vol. 10. Published 1784.\n\n**WHEAT**, in botany.\n\nMore.", "WHEAT, in botany.", "Britannica, vol. 10. Published 1784."},
-		{"---\nsource: EB1\n---\n# Plough\n\n:::infobox\nMade of: ash\n\nOrigin: Rotherham\n:::\n\n![[up.jpg]]\n\n| a | b |\n| - | - |\n\n[[Ash]] is used.", "Ash is used.", "EB1"},
+		{"---\nsource: EB1\n---\n# Plough\n\n> [!infobox]\n> Made of: ash\n> Origin: Rotherham\n\n![[up.jpg]]\n\n| a | b |\n| - | - |\n\n[[Ash]] is used.", "Ash is used.", "EB1"},
 		{"[[Start]] here.", "Start here.", ""},
 		{"# Empty", "", ""},
 	} {
@@ -595,7 +595,7 @@ func TestDuplicateHeadingSuppression(t *testing.T) {
 	}{
 		{"CommentHead", "---\n# a yaml comment\ntags: a\n---\nBody text.\n", true},
 		{"CodeHead", "```sh\n# not a heading\n```\nBody.\n", true},
-		{"BoxHead", ":::infobox\n# Box Title\n:::\nBody.\n", true},
+		{"BoxHead", "> [!infobox] Box Title\n> # Box Heading\n\nBody.\n", true},
 		{"OwnHead", "---\ntags: a\n---\n\n# Custom Title\nBody.\n", false},
 	}
 	for _, c := range cases {
@@ -769,15 +769,15 @@ func TestBriefHTTPAndPagination(t *testing.T) {
 	if w, _ := do("GET", "/w/NoSuch?brief", "", ""); w.StatusCode != 404 {
 		t.Errorf("missing ?brief: %d", w.StatusCode)
 	}
-	// ?brief on existing page returns 4 lines and skips ::: infobox with spaces.
-	do("PUT", "/w/Plough", ed, "---\nsource: EB1\n---\n::: infobox\nignored\n:::\n\nA farm tool.\n")
+	// ?brief on existing page returns 4 lines and skips > [!infobox] callouts.
+	do("PUT", "/w/Plough", ed, "---\nsource: EB1\n---\n> [!infobox] Plough\n> ignored\n\nA farm tool.\n")
 	w, b := do("GET", "/w/Plough?brief", "", "")
 	lines := strings.Split(strings.TrimSuffix(b, "\n"), "\n")
 	if w.StatusCode != 200 || len(lines) != 4 || lines[0] != "Plough" || lines[1] != "A farm tool." || lines[3] != "EB1" {
 		t.Errorf("?brief: %d %q", w.StatusCode, b)
 	}
 
-	// Canonical title redirect, root redirect, invalid rev 404, and hasFixedPrefix.
+	// Canonical title redirect, root redirect, and invalid rev 404.
 	if w, _ := do("GET", "/", "", ""); w.StatusCode != 302 || w.Header.Get("Location") != "/w/index" {
 		t.Errorf("GET /: %d -> %q", w.StatusCode, w.Header.Get("Location"))
 	}
@@ -787,13 +787,20 @@ func TestBriefHTTPAndPagination(t *testing.T) {
 	if w, _ := do("GET", "/w/Plough?rev=99999", "", ""); w.StatusCode != 404 {
 		t.Errorf("bad rev: %d", w.StatusCode)
 	}
-	for _, p := range []string{"tag:farm", "TAG:Farm", "source:EB1", "captions:a.webm/en", "data:Q42"} {
-		if !hasFixedPrefix(p) {
-			t.Errorf("hasFixedPrefix(%q) = false", p)
+
+	// Safe <br> inside tables and order-independent image width options.
+	h, err := s.render("| Taxon | Media |\n| --- | --- |\n| *A. obscurus*<br>Gray, 1828<br />code `<br>` | ![[up.jpg|right|440px]] ![[up.jpg|thumb|220|cap]] |\n| Bad | <br onclick=\"x\"><script>alert(1)</script>ok |\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := string(h)
+	for _, want := range []string{"<em>A. obscurus</em><br>", "<code>&lt;br&gt;</code>", `width="440"`, `width="220"`} {
+		if !strings.Contains(hs, want) {
+			t.Errorf("rendered table missing %q:\n%s", want, hs)
 		}
 	}
-	if hasFixedPrefix("Plough") {
-		t.Error("hasFixedPrefix(Plough) = true")
+	if strings.Contains(hs, "onclick") || strings.Contains(hs, "<script>") {
+		t.Errorf("unsafe HTML leaked:\n%s", hs)
 	}
 
 	// Cursor pagination on /list/tag and /list/links (> 200 pages triggers ?after= link).
