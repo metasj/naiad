@@ -2,7 +2,7 @@
 
 Naiad Light is the smallest program for a Naiad wiki. Fuller ones add tags as categories, infoboxes, drafts, comments, rich media, spreadsheets and more. These rules let any of them open what another wrote. Any module that introduces a new first part of an address, embed option or block kind enters it here first.
 
-Four marks say how far a rule is: **in use**; **next**, which is agreed and built on the branch `feat/one-prefix`, but not in a released program yet; **planned**, which nobody has built; and **proposed**, a planned rule that may still change. Write new code for the rules marked **next**. Until they are released, programs still write the older forms, which stay readable.
+Four marks say how far a rule is: **in use**; **next**, which is agreed and built on the branch `all`, but not in a released program yet; **planned**, which nobody has built; and **proposed**, a planned rule that may still change. Write new code for the rules marked **next**. Until they are released, programs still write the older forms, which stay readable.
 
 **Pages** are Markdown. Lines between `---` at the top hold tags and other details. Links are `[[Page|words]]`, references `[^name]`, and embeds `![[target|...]]` (or `![words](name.jpg)` for plain Markdown images) with an italic caption on the line below.
 
