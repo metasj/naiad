@@ -58,7 +58,7 @@ var baseCSP = [][2]string{
 	{"script-src", "'self'"},
 	{"style-src", "'self' 'unsafe-inline'"},
 	{"img-src", "'self' https: data: blob:"},
-	{"font-src", "'self'"},
+	{"font-src", "'self' data:"},
 	{"connect-src", "'self'"},
 	{"form-action", "'self'"},
 	{"base-uri", "'none'"},

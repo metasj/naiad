@@ -76,15 +76,16 @@ func heavy(text string) bool {
 				marks++
 			}
 		}
-		l := strings.TrimLeft(line, " \t>*+0123456789.)")
 		if strings.Contains(line, "]:") { // each use of a reference repeats its address
 			target = max(target, len(line))
 		}
 		switch {
 		case strings.TrimSpace(line) == "":
 			width = 0
-		case strings.Contains(l, "-") && strings.Trim(l, "|-: \t\r\n") == "": // every row of a table is filled up to its width
-			width = max(width, strings.Count(l, "|")+1)
+		case strings.ContainsRune(line, '-'):
+			if l := strings.TrimLeft(line, " \t>*+0123456789.)"); strings.Trim(l, "|-: \t\r\n") == "" {
+				width = max(width, strings.Count(l, "|")+1)
+			}
 		}
 		if sheets && width > 0 && strings.Contains(line, "`=") {
 			return true
@@ -100,6 +101,124 @@ var (
 	failed     sync.Map             // for an hour, the hashes of texts that were too heavy
 )
 
+type asideKey struct {
+	hash  [32]byte
+	page  string // modules lead links by the page they stand on
+	pages string
+	data  string // versions of any d: tables shown on the page (point 6.3)
+}
+
+// pageSet changes whenever a page is made, deleted or brought back, by this program or by an import beside it.
+func (s *Store) pageSet() (x string, err error) {
+	err = s.r.QueryRow(`select (select ifnull(max(id),0) from pages)||' '||(select count(*)||' '||total(id) from pages where deleted=1)`).Scan(&x)
+	return
+}
+
+// dataRevs returns a deterministic key of the current revisions of every d: page
+// embedded via ![[d:...]] in text, so editing an embedded table invalidates cached layouts.
+func (s *Store) dataRevs(text string) (string, error) {
+	if !strings.Contains(text, "![[d:") {
+		return "", nil
+	}
+	seen := map[string]bool{}
+	var names []string
+	rest := text
+	for {
+		_, after, ok := strings.Cut(rest, "![[d:")
+		if !ok {
+			break
+		}
+		target, tail, closed := strings.Cut(after, "]]")
+		if !closed {
+			break
+		}
+		rest = tail
+		if i := strings.IndexAny(target, "|#\n"); i >= 0 {
+			target = target[:i]
+		}
+		target = strings.TrimSuffix(target, `\`)
+		if target == "" {
+			continue
+		}
+		f := fold("d:" + target)
+		if !seen[f] {
+			seen[f] = true
+			names = append(names, f)
+		}
+	}
+	if len(names) == 0 {
+		return "", nil
+	}
+	args := make([]any, len(names))
+	for i, n := range names {
+		args[i] = n
+	}
+	rows, err := s.r.Query(`select n.name, p.rev from pages p join names n on n.id=p.name where p.deleted=0 and n.name in (`+
+		strings.TrimRight(strings.Repeat("?,", len(names)), ",")+`) order by n.name`, args...)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var b strings.Builder
+	for rows.Next() {
+		var name string
+		var rev int64
+		if err := rows.Scan(&name, &rev); err != nil {
+			return "", err
+		}
+		b.WriteString(name)
+		b.WriteByte('=')
+		b.WriteString(strconv.FormatInt(rev, 10))
+		b.WriteByte(';')
+	}
+	return b.String(), rows.Err()
+}
+
+// renderCache keeps rendered HTML of heavy pages so repeat views don't re-spawn a subprocess.
+// Keyed by the text, the set of pages (on which redlinks depend), and embedded d: table versions.
+type renderCache struct {
+	sync.Mutex
+	m     map[asideKey]template.HTML
+	order []asideKey
+	bytes int
+}
+
+const (
+	asideMaxEntries = 64
+	asideMaxBytes   = 16 << 20
+	asideMaxItem    = 4 << 20
+)
+
+func (c *renderCache) get(k asideKey) (template.HTML, bool) {
+	c.Lock()
+	defer c.Unlock()
+	h, ok := c.m[k]
+	return h, ok
+}
+
+func (c *renderCache) put(k asideKey, h template.HTML) {
+	if len(h) > asideMaxItem {
+		return
+	}
+	c.Lock()
+	defer c.Unlock()
+	if c.m == nil {
+		c.m = map[asideKey]template.HTML{}
+	}
+	if _, exists := c.m[k]; exists {
+		return
+	}
+	for len(c.order) >= asideMaxEntries || (len(c.order) > 0 && c.bytes+len(h) > asideMaxBytes) {
+		old := c.order[0]
+		c.order = c.order[1:]
+		c.bytes -= len(c.m[old])
+		delete(c.m, old)
+	}
+	c.m[k] = h
+	c.order = append(c.order, k)
+	c.bytes += len(h)
+}
+
 const (
 	tooHeavy = `<p class="dim">This page is too heavy to show with its layout. <a href="?raw">Read its plain text</a>.</p>`
 	tooBusy  = `<p class="dim">The server is busy with other long pages. Please load this one again in a moment.</p>`
@@ -111,6 +230,18 @@ func (s *Server) aside(text string) (template.HTML, error) {
 	if _, ok := failed.Load(key); ok {
 		return tooHeavy, nil
 	}
+	set, err := s.pageSet()
+	if err != nil {
+		return "", err
+	}
+	data, err := s.dataRevs(text)
+	if err != nil {
+		return "", err
+	}
+	ck := asideKey{key, s.page, set, data}
+	if h, ok := s.asideCache.get(ck); ok {
+		return h, nil
+	}
 	ctx, stop := context.WithTimeout(context.Background(), layoutWait)
 	defer stop()
 	select {
@@ -118,6 +249,9 @@ func (s *Server) aside(text string) (template.HTML, error) {
 		defer func() { <-oneLayout }()
 	case <-ctx.Done():
 		return tooBusy, nil
+	}
+	if h, ok := s.asideCache.get(ck); ok {
+		return h, nil
 	}
 	var db string
 	if err := s.r.QueryRow(`select file from pragma_database_list where name='main'`).Scan(&db); err != nil {
@@ -132,7 +266,13 @@ func (s *Server) aside(text string) (template.HTML, error) {
 	c.Stdin = strings.NewReader(text)
 	out, err := c.Output()
 	if err == nil {
-		return template.HTML(out), nil
+		h := template.HTML(out)
+		if now, _ := s.pageSet(); now == set {
+			if nowData, err := s.dataRevs(text); err == nil && nowData == data {
+				s.asideCache.put(ck, h)
+			}
+		}
+		return h, nil
 	}
 	log.Printf("%q could not be laid out: %v", s.page, err)
 	if ctx.Err() != nil {
@@ -153,11 +293,12 @@ func layout(db, files, page string) error {
 	if err != nil {
 		return err
 	}
+	defer r.Close()
 	text, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		return err
 	}
-	h, err := (&Server{Store: &Store{r, r}, files: files, page: page}).layOut(string(text))
+	h, err := (&Server{Store: &Store{r: r, w: r}, files: files, page: page}).layOut(string(text))
 	if err != nil || len(h) > layoutOutput {
 		return errors.Join(err, errors.New("no layout"))
 	}
@@ -191,22 +332,18 @@ func (s *Server) bounded(w http.ResponseWriter, r *http.Request, serve func()) {
 		serve()
 		return
 	}
-	if s.user(r) == nil {
+	u := s.user(r)
+	if u == nil {
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	} else if r.ContentLength < 0 || r.ContentLength > largeText {
-		s.large(w, r, serve)
+		s.large(w, r, u, serve)
 		return
 	}
 	serve()
 }
 
 // large lets a large text wait on disk until all of it is here, so that a slow connection holds up nobody else.
-func (s *Server) large(w http.ResponseWriter, r *http.Request, serve func()) {
-	u := s.user(r)
-	if u == nil {
-		http.Error(w, "Sign in first.", http.StatusUnauthorized)
-		return
-	}
+func (s *Server) large(w http.ResponseWriter, r *http.Request, u *User, serve func()) {
 	arriving.Lock()
 	many := arriving.n[u.Name] >= mostArrive
 	if !many {
