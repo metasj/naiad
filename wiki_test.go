@@ -277,7 +277,7 @@ func TestTableLinks(t *testing.T) {
 }
 
 // A page made with a fuller Naiad is readable here, and a save changes only what was edited.
-const fuller = "---\nid: 7\ntags: [farm, Old_tools]\nsource: EB1\n---\n# Plough\n\n> [!infobox]\n> # Swing plough\n> ![[up.jpg]]\n> Made of: [[Ash|ash wood]]\n> Origin: Rotherham[^a]\n\nWords.[^a]\n\n![[up.jpg|440|right]]\n*A plough.*\n\n| A | B |\n| --- | --- |\n| [[Horse\\|T2]] | x |\n\n![[nav:Tools]]\n\n<b>raw</b> and $x^2$ \n\n[^a]: Adam, *Ploughs*, 1808.\n"
+const fuller = "---\nid: 7\ntags: [farm, Old_tools]\nsource: EB1\n---\n# Plough\n\n> [!infobox] Swing plough\n> ![[up.jpg]]\n> Made of: [[Ash|ash wood]]\n> Origin: Rotherham[^a]\n\nWords.[^a]\n\n![[up.jpg|440|right]]\n*A plough.*\n\n| A | B |\n| --- | --- |\n| [[Horse\\|T2]] | x |\n\n![[Tools]]\n\n<b>raw</b> and $x^2$ \n\n[^a]: Adam, *Ploughs*, 1808.\n"
 
 func TestFullerPages(t *testing.T) {
 	s, do := setup(t)
@@ -301,13 +301,13 @@ func TestFullerPages(t *testing.T) {
 		}
 	}
 	_, b = do("GET", "/w/Plough", "", "")
-	for _, x := range []string{`width="440"`, `ash wood</a><br`, `<a href="/w/Horse">T2</a>`, "Adam, <em>Ploughs</em>", "/w/nav:Tools"} {
+	for _, x := range []string{`width="440"`, `ash wood</a><br`, `<a href="/w/Horse">T2</a>`, "Adam, <em>Ploughs</em>", "/w/Tools"} {
 		if !strings.Contains(b, x) {
 			t.Errorf("page lacks %s", x)
 		}
 	}
-	if strings.Contains(b, ":::") {
-		t.Error("box marks are shown")
+	if strings.Contains(b, "[!infobox]") {
+		t.Error("callout mark is shown")
 	}
 }
 
@@ -385,6 +385,10 @@ func TestBrief(t *testing.T) {
 		{":::yes, I agree\n\nThe middle.\n\n:::\n\nThe end.", ":::yes, I agree", ""}, // a reply copied from a MediaWiki talk page
 		{"---\nsource: EB1\n---\n# Plough\n\n> [!infobox]\n> Made of: ash\n> Origin: Rotherham\n\n![[up.jpg]]\n\n| a | b |\n| - | - |\n\n[[Ash]] is used.", "Ash is used.", "EB1"},
 		{"# Plough\n\n> [!infobox] Plough\n> Made of: ash\n>\n> Origin: Rotherham\nThe text.", "The text.", ""},
+		{"# Barley\n\n> [!infobox] Barley\n> Kingdom: Plants\n>\n> ![[b.jpg]]\n\n> [!contents]\n\nBarley is a grain.", "Barley is a grain.", ""},
+		{"> [!Navbox]- Grains\n> [[Rye]]\n# Barley\nBarley is a grain.", "Barley is a grain.", ""},
+		{"> [!infobox] Barley\n> Kingdom: Plants", "", ""},
+		{"> [!note] Mind this\n\nBarley is a grain.", "> !note Mind this", ""},
 		{"[[Start]] here.", "Start here.", ""},
 		{"# Empty", "", ""},
 	} {
@@ -647,7 +651,7 @@ func TestDuplicateHeadingSuppression(t *testing.T) {
 	}{
 		{"CommentHead", "---\n# a yaml comment\ntags: a\n---\nBody text.\n", true},
 		{"CodeHead", "```sh\n# not a heading\n```\nBody.\n", true},
-		{"BoxHead", "> [!infobox]\n> # Box Title\n\nBody.\n", true},
+		{"BoxHead", "> [!infobox] Box Title\n> # Box Heading\n\nBody.\n", true},
 		{"OwnHead", "---\ntags: a\n---\n\n# Custom Title\nBody.\n", false},
 	}
 	for _, c := range cases {
@@ -812,15 +816,15 @@ func TestBriefHTTPAndPagination(t *testing.T) {
 	if w, _ := do("GET", "/w/NoSuch?brief", "", ""); w.StatusCode != 404 {
 		t.Errorf("missing ?brief: %d", w.StatusCode)
 	}
-	// ?brief on existing page returns 4 lines and skips > [!infobox].
-	do("PUT", "/w/Plough", ed, "---\nsource: EB1\n---\n> [!infobox]\n> ignored\n\nA farm tool.\n")
+	// ?brief on existing page returns 4 lines and skips > [!infobox] callouts.
+	do("PUT", "/w/Plough", ed, "---\nsource: EB1\n---\n> [!infobox] Plough\n> ignored\n\nA farm tool.\n")
 	w, b := do("GET", "/w/Plough?brief", "", "")
 	lines := strings.Split(strings.TrimSuffix(b, "\n"), "\n")
 	if w.StatusCode != 200 || len(lines) != 4 || lines[0] != "Plough" || lines[1] != "A farm tool." || lines[3] != "EB1" {
 		t.Errorf("?brief: %d %q", w.StatusCode, b)
 	}
 
-	// Canonical title redirect, root redirect, invalid rev 404, and hasFixedPrefix.
+	// Canonical title redirect, root redirect, and invalid rev 404.
 	if w, _ := do("GET", "/", "", ""); w.StatusCode != 302 || w.Header.Get("Location") != "/w/index" {
 		t.Errorf("GET /: %d -> %q", w.StatusCode, w.Header.Get("Location"))
 	}
@@ -833,8 +837,46 @@ func TestBriefHTTPAndPagination(t *testing.T) {
 	if !hasFixedPrefix("t:farm") {
 		t.Error("hasFixedPrefix(t:farm) = false")
 	}
-	if hasFixedPrefix("Plough") {
-		t.Error("hasFixedPrefix(Plough) = true")
+
+	// Image width options never read caption numbers.
+	for _, tc := range []struct {
+		opts string
+		want int
+	}{
+		{"right|440px", 440},
+		{"thumb|220|cap", 220},
+		{"Plate 4|1808", 0},
+		{"Figure|3|440", 0},
+	} {
+		if got := imageWidth(tc.opts); got != tc.want {
+			t.Errorf("imageWidth(%q) = %d, want %d", tc.opts, got, tc.want)
+		}
+	}
+
+	// Safe <br> inside tables, image width options (never reading caption numbers), and blank line before callout box.
+	h, err := s.render("| Taxon | Media |\n| --- | --- |\n| *A. obscurus*<br>Gray, 1828<br />code `<br>` | ![[up.jpg|right|440px]] ![[up.jpg|thumb|220|cap]] ![[up.jpg|Plate 4|1808]] ![[up.jpg|Figure|3|440]] |\n| Bad | <br onclick=\"x\"><script>alert(1)</script>ok |\n\nText above\n> [!infobox] Box Title\n> Made of: ash\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := string(h)
+	wants := []string{"<em>A. obscurus</em><br>", "<code>&lt;br&gt;</code>", "<p>Text above</p>"}
+	if !hasModule("images") {
+		wants = append(wants, `width="440"`, `width="220"`)
+	}
+	if !hasModule("boxes") {
+		wants = append(wants, "<p>Box Title<br>")
+	} else {
+		wants = append(wants, "Box Title")
+	}
+	for _, want := range wants {
+		if !strings.Contains(hs, want) {
+			t.Errorf("rendered page missing %q:\n%s", want, hs)
+		}
+	}
+	for _, nope := range []string{"onclick", "<script>", `width="1808"`, `width="3"`} {
+		if strings.Contains(hs, nope) {
+			t.Errorf("rendered page should not contain %q:\n%s", nope, hs)
+		}
 	}
 
 	// Cursor pagination on tag listing (/t/many with tags module, /s/list/tag/many without)

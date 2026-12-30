@@ -176,6 +176,7 @@ func runCLI(args []string, db, addr, files, name string, cache int) error {
 
 func importDir(st *Store, root string) error {
 	n, out := 0, 0
+	reasons := map[string]int{}
 	b := st.bulk()
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -196,6 +197,7 @@ func importDir(st *Store, root string) error {
 		if err == ErrTitle || errors.As(err, new(Refused)) {
 			out++
 			why, _, _ := strings.Cut(strings.TrimPrefix(err.Error(), "Not saved: "), ". ")
+			reasons[why]++
 			fmt.Fprintf(os.Stderr, "left out %s: %s\n", p, why)
 			return nil
 		}
@@ -208,9 +210,19 @@ func importDir(st *Store, root string) error {
 	if err := b.done(); err != nil {
 		return err
 	}
+	for _, d := range b.Dupes {
+		fmt.Fprintf(os.Stderr, "warning: %q differs only in case from %q\n", d[0], d[1])
+	}
 	fmt.Println(n, "pages")
 	if out > 0 {
-		fmt.Println(out, "files left out, named above")
+		var parts []string
+		for why, count := range reasons {
+			parts = append(parts, fmt.Sprintf("%d %s", count, why))
+		}
+		fmt.Printf("%d files left out (%s)\n", out, strings.Join(parts, ", "))
+	}
+	if len(b.Dupes) > 0 {
+		fmt.Printf("%d pages differ only in case from an earlier page, named above\n", len(b.Dupes))
 	}
 	return nil
 }

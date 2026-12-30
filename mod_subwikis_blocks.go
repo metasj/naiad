@@ -78,11 +78,11 @@ func (*liveBlock) Open(_ ast.Node, r text.Reader, _ parser.Context) (ast.Node, p
 }
 func (*liveBlock) Continue(n ast.Node, r text.Reader, _ parser.Context) parser.State {
 	line, _ := r.PeekLine()
-	skip := len(quoteMark.Find(line))
-	if skip == 0 {
+	m := calloutLine.FindStringSubmatch(strings.TrimRight(string(line), "\r\n"))
+	if m == nil {
 		return parser.Close
 	}
-	if k, v, ok := strings.Cut(string(line[skip:]), ":"); ok {
+	if k, v, ok := strings.Cut(m[1], ":"); ok {
 		n.(*liveBlock).set[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
 	}
 	return parser.Continue | parser.NoChildren

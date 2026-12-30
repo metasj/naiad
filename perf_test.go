@@ -224,6 +224,11 @@ func TestTablesAndBoxesZeroCopy(t *testing.T) {
 	if got := basicBoxes(plainQuote); got != plainQuote {
 		t.Fatalf("basicBoxes mutated plain quote: %q", got)
 	}
+	// Obsidian callouts (> [!note]) and callouts inside code fences stay untouched.
+	noteAndFence := "> [!note] Keep\n> unchanged\n\n```md\n> [!infobox] Demo\n> k: v\n```\n"
+	if got := boxes(noteAndFence, true); got != noteAndFence {
+		t.Fatalf("boxes mutated note or fenced callout: %q", got)
+	}
 }
 
 func TestAsideCacheInvalidatesOnDataTableEdit(t *testing.T) {
