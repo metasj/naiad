@@ -6,6 +6,8 @@ import {
   transformedSize,
   clampCrop,
   isFullCrop,
+  suggestDerivedName,
+  formatDerivedPage,
 } from "../mods/images/imgedit.js"
 
 test("parseTransformOptions and formatTransformOptions preserve canonical order and unknown options", () => {
@@ -45,4 +47,20 @@ test("clampCrop enforces bounds, minimum size, and aspect ratio", () => {
   assert.deepEqual(clampCrop([5, 5, 2, 2], 400, 300, 0), [5, 5, 16, 16])
   assert.equal(isFullCrop([0, 0, 400, 300], 400, 300), true)
   assert.equal(isFullCrop([10, 0, 390, 300], 400, 300), false)
+})
+
+test("suggestDerivedName and formatDerivedPage produce canonical derived file markdown", () => {
+  assert.equal(suggestDerivedName("Plough.jpg"), "Plough crop.jpg")
+  assert.equal(suggestDerivedName("Plough crop.jpg"), "Plough crop 2.jpg")
+  assert.equal(suggestDerivedName("Plough crop 2.png"), "Plough crop 3.png")
+  const md = formatDerivedPage({
+    title: "Plough detail.jpg",
+    from: "Plough.jpg",
+    turn: 90,
+    flip: "h",
+    crop: [10, 20, 300, 200],
+  })
+  assert.ok(md.includes("from: Plough.jpg\nturn: 90\nflip: h\ncrop: 10,20,300,200"))
+  assert.ok(md.includes("![[Plough detail.jpg]]"))
+  assert.ok(md.includes("[[Plough.jpg]]"))
 })

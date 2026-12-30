@@ -67,10 +67,31 @@ function change(view,rect,b){
       if(meta.animated){alert("Animated GIFs cannot be cropped or turned.");cropBtn.disabled=false;return}
       if(!meta.w||!meta.h){alert("Could not read full image dimensions.");cropBtn.disabled=false;return}
       close()
-      const res=await mod.openImageEditor({file:b.file,previewURL:src(b.file,1440),naturalW:meta.w,naturalH:meta.h,extra:b.extra||[]})
+      const baseFile=meta.derived&&meta.from?meta.from:b.file
+      const res=await mod.openImageEditor({
+        file:b.file,
+        previewURL:src(baseFile,1440),
+        naturalW:meta.w,
+        naturalH:meta.h,
+        extra:meta.derived?(meta.extra||[]):(b.extra||[]),
+        derived:!!meta.derived,
+        from:baseFile,
+      })
       if(res){
-        const nextExtra=res.extra?.length?"|"+res.extra.join("|"):""
-        view.dispatch({changes:{from:at,to:at+b.to-b.from,insert:`![[${b.file}${size.s.value}${place.s.value}${nextExtra}]]`}})
+        if(res.mode==="new-derived"||res.mode==="update-derived"){
+          const body=mod.formatDerivedPage({title:res.targetFile,from:res.from,turn:res.turn,flip:res.flip,crop:res.crop})
+          const hdrs={}
+          if(res.mode==="update-derived"&&meta.rev)hdrs["If-Match"]=`"${meta.rev}"`
+          const cmt=res.mode==="update-derived"?"Updated crop/turn":`Derived from ${res.from}`
+          const put=await fetch("/w/"+encodeURIComponent(res.targetFile)+"?comment="+encodeURIComponent(cmt),{method:"PUT",headers:hdrs,body})
+          if(!put.ok){alert(await put.text()||"Could not save derived file page.");view.focus();return}
+          const keepOther=(b.extra||[]).filter(x=>!/^(?:turn|flip|crop)=/i.test(x))
+          const tail=keepOther.length?"|"+keepOther.join("|"):""
+          view.dispatch({changes:{from:at,to:at+b.to-b.from,insert:`![[${res.targetFile}${size.s.value}${place.s.value}${tail}]]`}})
+        }else{
+          const nextExtra=res.extra?.length?"|"+res.extra.join("|"):""
+          view.dispatch({changes:{from:at,to:at+b.to-b.from,insert:`![[${b.file}${size.s.value}${place.s.value}${nextExtra}]]`}})
+        }
       }
       view.focus()
     }catch(e){cropBtn.disabled=false;alert(e.message||"Could not open image editor.")}

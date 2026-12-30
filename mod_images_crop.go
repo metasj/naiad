@@ -177,6 +177,108 @@ type cropped struct {
 func (c cropped) Bounds() image.Rectangle { return image.Rect(0, 0, c.r.Dx(), c.r.Dy()) }
 func (c cropped) At(x, y int) color.Color { return c.Image.At(c.r.Min.X+x, c.r.Min.Y+y) }
 
+// ---- Derived file pages (non-destructive reusable crops/turns with frontmatter from:)
+//
+// A derived file page is a regular wiki page named like an image (e.g. "Plough detail.jpg")
+// whose YAML frontmatter specifies `from: Original.jpg` plus `turn:`, `flip:`, and/or `crop:`.
+// Depth is capped at 1 (from: must point to a real file) so cycles are impossible, and cached
+// renders reuse files/crop/<hash>/<w> and sweepCrops() automatically.
+
+type derivedImage struct {
+	title    string
+	rev      int64
+	deleted  bool
+	srcPath  string
+	srcCanon string
+	srcDims  dims
+	sp       imageSpec
+}
+
+func (d derivedImage) hash() string { return d.sp.hash(d.srcCanon) }
+
+func (d derivedImage) extraOptions() []string {
+	var out []string
+	if d.sp.Turn > 0 {
+		out = append(out, "turn="+strconv.Itoa(d.sp.Turn))
+	}
+	if d.sp.Flip != "" {
+		out = append(out, "flip="+d.sp.Flip)
+	}
+	if d.sp.hasCrop() {
+		out = append(out, fmt.Sprintf("crop=%d,%d,%d,%d", d.sp.Crop[0], d.sp.Crop[1], d.sp.Crop[2], d.sp.Crop[3]))
+	}
+	return out
+}
+
+func parseDerivedImage(text string) (from string, sp imageSpec, ok bool) {
+	head, _ := split(text)
+	if head == "" {
+		return "", imageSpec{}, false
+	}
+	var opts []string
+	for line := range strings.SplitSeq(head, "\n") {
+		k, v, has := strings.Cut(line, ":")
+		if !has {
+			continue
+		}
+		val := strings.Trim(strings.TrimSpace(v), `"'`)
+		if val == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "from":
+			from = val
+		case "turn":
+			opts = append(opts, "turn="+val)
+		case "flip":
+			opts = append(opts, "flip="+val)
+		case "crop":
+			opts = append(opts, "crop="+val)
+		case "steps":
+			opts = append(opts, val)
+		}
+	}
+	if _, valid := fileName(from); !valid {
+		return "", imageSpec{}, false
+	}
+	sp = parseImageSpec(strings.Join(opts, "|"))
+	if !sp.hasTransform() {
+		return "", imageSpec{}, false
+	}
+	return from, sp, true
+}
+
+func (s *Server) resolveDerived(name string) (derivedImage, bool) {
+	if s.r == nil {
+		return derivedImage{}, false
+	}
+	if _, ok := fileName(name); !ok {
+		return derivedImage{}, false
+	}
+	p, err := s.load(cleanTitle(name))
+	if err != nil {
+		return derivedImage{}, false
+	}
+	from, sp, ok := parseDerivedImage(p.Text)
+	if !ok {
+		return derivedImage{}, false
+	}
+	// Depth 1 only: from must resolve to a real file on disk / CAS, never another derived page.
+	srcPath, srcCanon, srcDims, ok := s.original(from)
+	if !ok {
+		return derivedImage{}, false
+	}
+	return derivedImage{
+		title:    p.Title,
+		rev:      p.Rev,
+		deleted:  p.Deleted,
+		srcPath:  srcPath,
+		srcCanon: srcCanon,
+		srcDims:  srcDims,
+		sp:       sp,
+	}, true
+}
+
 // ---- Indexing allowed image crops per saved page
 
 var embedCropRe = regexp.MustCompile(`(?i)!\[\[([^\]|\n#]+\.(?:jpe?g|png|gif|webp))(?:#[^\]|\n]*)?\|([^\]\n]+)\]\]`)
@@ -184,9 +286,19 @@ var embedCropRe = regexp.MustCompile(`(?i)!\[\[([^\]|\n#]+\.(?:jpe?g|png|gif|web
 // mostCrops is how many cropped or turned pictures one page can have. Each makes up to five files.
 const mostCrops = 200
 
-func indexImageCrops(tx *sql.Tx, page int64, _, text string) error {
+func indexImageCrops(tx *sql.Tx, page int64, title, text string) error {
 	if _, err := tx.Exec(`delete from image_crops where page=?`, page); err != nil {
 		return err
+	}
+	if _, ok := fileName(title); ok {
+		if from, sp, ok := parseDerivedImage(text); ok {
+			if _, err := tx.Exec(
+				`insert or ignore into image_crops(hash, file, spec, page) values(?,?,?,?)`,
+				sp.hash(from), fold(from), sp.canonical(), page,
+			); err != nil {
+				return err
+			}
+		}
 	}
 	if !strings.Contains(text, "![[") {
 		return nil
@@ -219,24 +331,44 @@ func startImageCrops(st *Store) error {
 	if err := st.r.QueryRow(`select exists(select 1 from image_crops where hash='' and page=0)`).Scan(&done); err != nil || done {
 		return err
 	}
-	rows, err := st.r.Query(`select p.id, r.text from pages p join revisions r on r.id=p.rev`)
+	rows, err := st.r.Query(`select p.id, p.title, r.text from pages p join revisions r on r.id=p.rev`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	found := map[int64]string{} // only the embeds with options, not the texts
+	type cropSeed struct {
+		title  string
+		embeds string
+	}
+	found := map[int64]cropSeed{} // only pages with cropped embeds or derived frontmatter
 	for rows.Next() {
 		var id int64
+		var title string
 		var raw []byte
-		if err := rows.Scan(&id, &raw); err != nil {
+		if err := rows.Scan(&id, &title, &raw); err != nil {
 			return err
 		}
-		if txt, err := unpack(raw); err == nil && strings.Contains(txt, "![[") {
+		txt, err := unpack(raw)
+		if err != nil {
+			continue
+		}
+		var seed cropSeed
+		if _, ok := fileName(title); ok {
+			if _, _, ok := parseDerivedImage(txt); ok {
+				head, _ := split(txt)
+				seed.title = title
+				seed.embeds = "---\n" + head + "\n---\n"
+			}
+		}
+		if strings.Contains(txt, "![[") {
 			for _, m := range embedCropRe.FindAllStringSubmatch(txt, -1) {
 				if parseImageSpec(m[2]).hasTransform() {
-					found[id] += m[0] + "\n"
+					seed.embeds += m[0] + "\n"
 				}
 			}
+		}
+		if seed.embeds != "" {
+			found[id] = seed
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -248,8 +380,8 @@ func startImageCrops(st *Store) error {
 		return err
 	}
 	defer tx.Rollback()
-	for id, embeds := range found {
-		if err := indexImageCrops(tx, id, "", embeds); err != nil {
+	for id, seed := range found {
+		if err := indexImageCrops(tx, id, seed.title, seed.embeds); err != nil {
 			return err
 		}
 	}
@@ -501,6 +633,73 @@ func (s *Server) serveCrop(w http.ResponseWriter, r *http.Request, diskPath, can
 	return true
 }
 
+// serveDerived serves /f/<Derived.jpg>[?w=...] for a derived file page whose frontmatter
+// references a real source image via `from:` plus turn/flip/crop steps.
+func (s *Server) serveDerived(w http.ResponseWriter, r *http.Request, name string) bool {
+	der, ok := s.resolveDerived(name)
+	if !ok {
+		return false
+	}
+	ok1, cache1 := s.fileAccess(r, der.title, "max-age=300")
+	ok2, cache2 := s.fileAccess(r, der.srcCanon, "max-age=300")
+	if !ok1 || !ok2 {
+		http.NotFound(w, r)
+		return true
+	}
+	if der.srcDims.big || der.srcDims.animated {
+		http.NotFound(w, r)
+		return true
+	}
+	cache := cache1
+	if cache2 == "no-store" {
+		cache = "no-store"
+	}
+	specHash := der.hash()
+	if cache != "no-store" && len(specHash) >= 8 && r.FormValue("v") == specHash[:8] {
+		cache = "public, max-age=86400"
+	}
+	wantW := fixedCropWidth(r.FormValue("w"))
+	_, _, rect := der.sp.outputDims(der.srcDims)
+	if wantW >= rect.Dx() {
+		wantW = 0
+	}
+	etag := fmt.Sprintf(`"%s-%d"`, specHash, wantW)
+	if r.Header.Get("If-None-Match") == etag {
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", cache)
+		w.WriteHeader(http.StatusNotModified)
+		return true
+	}
+
+	cachePath := filepath.Join(s.files, "crop", specHash, strconv.Itoa(wantW))
+	if f, err := os.Open(cachePath); err == nil {
+		defer f.Close()
+		head := make([]byte, 512)
+		n, _ := io.ReadFull(f, head)
+		_, _ = f.Seek(0, io.SeekStart)
+		if fi, err := f.Stat(); err == nil {
+			w.Header().Set("Content-Type", http.DetectContentType(head[:n]))
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Cache-Control", cache)
+			http.ServeContent(w, r, "", fi.ModTime(), f)
+			return true
+		}
+	}
+
+	data, mime, err := renderTransform(der.srcPath, der.srcCanon, der.srcDims, der.sp, wantW)
+	if err != nil {
+		fail(w, err)
+		return true
+	}
+	_ = writeNew(cachePath, data)
+	s.sweepCrops()
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", cache)
+	w.Write(data)
+	return true
+}
+
 func fixedCropWidth(raw string) int {
 	want, _ := strconv.Atoi(raw)
 	for _, x := range widths {
@@ -538,24 +737,47 @@ func (s *Server) cropQuery(canonName string, sp imageSpec, w int) string {
 // imageMeta answers GET /s/image-meta?file=... for the lazy inline cropper modal.
 func (s *Server) imageMeta(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.FormValue("file"))
-	_, canonName, d, ok := s.original(name)
+	if _, canonName, d, ok := s.original(name); ok {
+		if allowed, _ := s.fileAccess(r, canonName, "no-store"); !allowed {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"file":     canonName,
+			"w":        d.w,
+			"h":        d.h,
+			"turn":     d.turn,
+			"big":      d.big,
+			"animated": d.animated,
+		})
+		return
+	}
+	der, ok := s.resolveDerived(name)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	if allowed, _ := s.fileAccess(r, canonName, "no-store"); !allowed {
+	ok1, _ := s.fileAccess(r, der.title, "no-store")
+	ok2, _ := s.fileAccess(r, der.srcCanon, "no-store")
+	if !ok1 || !ok2 {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"file":     canonName,
-		"w":        d.w,
-		"h":        d.h,
-		"turn":     d.turn,
-		"big":      d.big,
-		"animated": d.animated,
+		"file":     der.title,
+		"derived":  true,
+		"from":     der.srcCanon,
+		"rev":      der.rev,
+		"w":        der.srcDims.w,
+		"h":        der.srcDims.h,
+		"turn":     der.srcDims.turn,
+		"big":      der.srcDims.big,
+		"animated": der.srcDims.animated,
+		"extra":    der.extraOptions(),
 	})
 }
 

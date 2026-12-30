@@ -68,6 +68,35 @@ export function isFullCrop(c, maxW, maxH) {
   return !c || (c[0] <= 0 && c[1] <= 0 && c[2] >= maxW && c[3] >= maxH)
 }
 
+export function suggestDerivedName(file) {
+  const m = /^(.+?)(\.(?:jpe?g|png|gif|webp))$/i.exec(String(file || "").trim())
+  if (!m) return (file || "image") + " crop.jpg"
+  const [, stem, ext] = m
+  const n = /^(.+ crop)(?: (\d+))?$/i.exec(stem)
+  if (n) return `${n[1]} ${n[2] ? (+n[2] + 1) : 2}${ext}`
+  return `${stem} crop${ext}`
+}
+
+export function formatDerivedPage({ title, from, turn = 0, flip = "", crop = null }) {
+  const fm = ["---", "type: file", `from: ${from}`]
+  const steps = []
+  if (turn === 90 || turn === 180 || turn === 270) {
+    fm.push(`turn: ${turn}`)
+    steps.push("turn=" + turn)
+  }
+  if (flip === "h" || flip === "v") {
+    fm.push(`flip: ${flip}`)
+    steps.push("flip=" + flip)
+  }
+  if (crop && crop.length === 4 && crop[2] > 0 && crop[3] > 0) {
+    const cs = crop.map(n => Math.max(0, Math.round(n))).join(",")
+    fm.push(`crop: ${cs}`)
+    steps.push("crop=" + cs)
+  }
+  fm.push("---")
+  return `${fm.join("\n")}\n# ${title}\n\n![[${title}]]\n\n- **Derived from:** [[${from}]]\n- **Steps:** \`${steps.join("|")}\`\n`
+}
+
 // ---- Lazy modal CSS (injected once on first open)
 
 const CSS = `
@@ -85,6 +114,9 @@ const CSS = `
 .imged-dlg button:hover{background:rgba(127,127,127,.12)}
 .imged-dlg button[aria-pressed="true"]{background:var(--link,#1a5fb4);color:#fff;border-color:transparent}
 .imged-dlg button.prim{background:var(--link,#1a5fb4);color:#fff;border-color:transparent;font-weight:600}
+.imged-savebar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 12px;border-top:1px solid var(--line,#e2e5ea);background:var(--tint,#f6f7f9)}
+.imged-savebar[hidden]{display:none}
+.imged-savebar input{flex:1;min-width:180px;font:inherit;padding:4px 8px;border:1px solid var(--line,#cbd2d9);border-radius:6px;background:var(--bg,#fff);color:inherit}
 .imged-hint{font-size:11.5px;color:var(--dim,#667085);padding:0 12px 6px}
 `
 
@@ -99,7 +131,7 @@ function ensureStyle() {
 
 const ASPECTS = [["Free", 0], ["1:1", 1], ["4:3", 4 / 3], ["3:2", 3 / 2], ["16:9", 16 / 9]]
 
-export async function openImageEditor({ file, previewURL, naturalW = 0, naturalH = 0, extra = [] }) {
+export async function openImageEditor({ file, previewURL, naturalW = 0, naturalH = 0, extra = [], derived = false, from = "" }) {
   ensureStyle()
   const init = parseTransformOptions(extra)
   let turn = init.turn, flip = init.flip, aspect = 0
@@ -310,16 +342,51 @@ export async function openImageEditor({ file, previewURL, naturalW = 0, naturalH
       back.remove()
       resolve(result)
     }
-    const applyAndClose = () => {
+    const curResult = (mode = "inline", targetFile = file) => {
       const { w, h } = curBounds()
       const finalCrop = isFullCrop(crop, w, h) ? null : crop
-      finish({
+      return {
+        mode,
+        targetFile,
+        from: from || file,
         turn,
         flip,
         crop: finalCrop,
         extra: formatTransformOptions({ turn, flip, crop: finalCrop, other: init.other }),
-      })
+      }
     }
+    const applyAndClose = () => finish(curResult(derived ? "update-derived" : "inline", file))
+
+    const saveBar = document.createElement("div")
+    saveBar.className = "imged-savebar"
+    saveBar.hidden = true
+    const nameIn = document.createElement("input")
+    nameIn.type = "text"
+    nameIn.value = suggestDerivedName(file)
+    nameIn.setAttribute("aria-label", "New derived file name")
+    const saveErr = document.createElement("span")
+    saveErr.className = "imged-meta"
+    const confirmNewDerived = () => {
+      const res = curResult("new-derived", nameIn.value.trim())
+      if (!res.turn && !res.flip && !res.crop) {
+        saveErr.textContent = "Crop, turn, or flip first."
+        return
+      }
+      let target = res.targetFile.replace(/[/\\]/g, "").trim()
+      if (!target) { saveErr.textContent = "Enter a file name."; return }
+      if (!/\.(?:jpe?g|png|gif|webp)$/i.test(target)) {
+        const ext = (res.from.match(/\.(?:jpe?g|png|gif|webp)$/i) || [".jpg"])[0]
+        target += ext
+      }
+      res.targetFile = target
+      finish(res)
+    }
+    saveBar.append(
+      nameIn,
+      mkBtn("Save file", confirmNewDerived, "prim"),
+      mkBtn("Hide", () => { saveBar.hidden = true; cv.focus({ preventScroll: true }) }),
+      saveErr
+    )
 
     const flipHBtn = mkBtn("⇄ Flip H", () => toggleFlip("h"))
     const flipVBtn = mkBtn("⇅ Flip V", () => toggleFlip("v"))
@@ -335,10 +402,16 @@ export async function openImageEditor({ file, previewURL, naturalW = 0, naturalH
       aspGrp.appendChild(b)
       return [b, a]
     })
+    const saveAsBtn = mkBtn(derived ? "Save as copy…" : "Save as file…", () => {
+      saveErr.textContent = ""
+      saveBar.hidden = !saveBar.hidden
+      if (!saveBar.hidden) { nameIn.focus(); nameIn.select() }
+    })
     actGrp.append(
       mkBtn("Reset", resetAll),
       mkBtn("Cancel", () => finish(null)),
-      mkBtn("Apply", applyAndClose, "prim")
+      saveAsBtn,
+      mkBtn(derived ? "Update file" : "Apply", applyAndClose, "prim")
     )
 
     // Pointer interaction (mouse + touch)
@@ -394,6 +467,10 @@ export async function openImageEditor({ file, previewURL, naturalW = 0, naturalH
     // Keyboard controls
     dlg.onkeydown = e => {
       if (e.key === "Escape") { e.preventDefault(); finish(null); return }
+      if (e.target.tagName === "INPUT") {
+        if (e.key === "Enter") { e.preventDefault(); confirmNewDerived() }
+        return
+      }
       if (e.key === "Enter" && e.target === cv) { e.preventDefault(); applyAndClose(); return }
       const { w: maxW, h: maxH } = curBounds()
       const step = e.shiftKey ? 10 : 1
@@ -417,7 +494,7 @@ export async function openImageEditor({ file, previewURL, naturalW = 0, naturalH
     const onResize = () => { layoutCanvas(); draw() }
     window.addEventListener("resize", onResize)
 
-    dlg.append(head, stage, hint, bar)
+    dlg.append(head, stage, hint, saveBar, bar)
     document.body.appendChild(back)
     layoutCanvas()
     draw()

@@ -411,6 +411,9 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request) {
 	}
 	path, canonName, d, ok := s.original(name)
 	if !ok {
+		if s.serveDerived(w, r, name) {
+			return
+		}
 		if s.serveBlobFile(w, r, name) {
 			return
 		}
@@ -673,6 +676,15 @@ func (s *Server) picture(w util.BufWriter, target string, sp imageSpec, exist bo
 	esc := template.HTMLEscapeString
 	href := esc(pageURL(cleanTitle(target)))
 	_, canonName, d, ok := s.original(target)
+	var der derivedImage
+	var isDerived bool
+	if !ok {
+		if dv, dok := s.resolveDerived(target); dok && !dv.deleted && !dv.srcDims.big && !dv.srcDims.animated {
+			if srcPg, err := s.find(dv.srcCanon); err != nil || !srcPg.Deleted {
+				der, isDerived, canonName, ok = dv, true, dv.title, true
+			}
+		}
+	}
 	if !ok {
 		class := ""
 		if !exist {
@@ -691,16 +703,19 @@ func (s *Server) picture(w util.BufWriter, target string, sp imageSpec, exist bo
 		px = 260
 	}
 	fmt.Fprintf(w, `<a href="%s"><img loading="lazy" alt="%s"`, href, esc(target))
-	if d.w == 0 {
+	if !isDerived && d.w == 0 {
 		if px > 0 {
 			fmt.Fprintf(w, ` width="%d"`, px)
 		}
 		fmt.Fprintf(w, ` src="%s"></a>`, esc(src))
 		return
 	}
-	useXform := sp.hasTransform() && !d.big && !d.animated
+	useXform := !isDerived && sp.hasTransform() && !d.big && !d.animated
 	outW, outH := d.w, d.h
-	if useXform {
+	if isDerived {
+		_, _, rect := der.sp.outputDims(der.srcDims)
+		outW, outH = rect.Dx(), rect.Dy()
+	} else if useXform {
 		_, _, rect := sp.outputDims(d)
 		outW, outH = rect.Dx(), rect.Dy()
 	}
@@ -709,7 +724,19 @@ func (s *Server) picture(w util.BufWriter, target string, sp imageSpec, exist bo
 		show = px
 	}
 	fmt.Fprintf(w, ` width="%d" height="%d" data-size="%d,%d"`, show, max(1, outH*show/outW), outW, outH) // data-size: displayed pixel dimensions
+	derVer := ""
+	if isDerived {
+		if h := der.hash(); len(h) >= 8 {
+			derVer = h[:8]
+		}
+	}
 	urlFor := func(w int) string {
+		if isDerived {
+			if w > 0 {
+				return src + "?v=" + derVer + "&w=" + strconv.Itoa(w)
+			}
+			return src + "?v=" + derVer
+		}
 		if useXform {
 			return src + s.cropQuery(canonName, sp, w)
 		}
@@ -721,7 +748,7 @@ func (s *Server) picture(w util.BufWriter, target string, sp imageSpec, exist bo
 	full := urlFor(0)
 	one := full
 	var set []string
-	if useXform || (!strings.HasSuffix(strings.ToLower(canonName), ".gif") && !d.big) {
+	if isDerived || useXform || (!strings.HasSuffix(strings.ToLower(canonName), ".gif") && !d.big) {
 		for _, x := range widths {
 			if x < outW {
 				u := urlFor(x)
@@ -759,7 +786,18 @@ func (s *Server) images(w http.ResponseWriter, r *http.Request) {
 			l = append(l, h.Title)
 		}
 		for _, t := range l {
-			if _, _, _, ok := s.original(t); ok && !seen[t] && imageRe.MatchString(t) && len(out) < 8 {
+			if seen[t] || !imageRe.MatchString(t) || len(out) >= 8 {
+				continue
+			}
+			_, _, _, ok := s.original(t)
+			if !ok {
+				if dv, dok := s.resolveDerived(t); dok && !dv.deleted {
+					if srcPg, err := s.find(dv.srcCanon); err != nil || !srcPg.Deleted {
+						ok = true
+					}
+				}
+			}
+			if ok {
 				seen[t] = true
 				out = append(out, t)
 			}
