@@ -37,14 +37,6 @@ Image files (`*.jpg`, `*.png`, `*.gif`, `*.webp`) and tags can't be renamed (**i
 
 **Pages under pages** (**next**). Any page can have pages under it, `X/Title`, and the article X is where they start. The lines `kind: published` or `kind: view` at its top hold for all of them, and `language: fr` gives their language, which is not part of a title. Inside, pages call each other by their bare names: `[[Title]]` means the page beside it. `X/Contents` lists them, and is a page like others.
 
-**Older names** are read, but no longer written (**next**):
-
-| Older | Now |
-| --- | --- |
-| `tag:NAME` | `t:NAME` |
-| `subwiki:NAME` | `NAME` |
-| `source:NAME` | the page about the work, with `label:` and `hide:` at its top |
-
 No other word before a colon has a meaning. The captions of a film are the file `talk.webm.fr.vtt` beside it (**planned**).
 
 **Frontmatter.** Common keys are `tags`, `source`, `license`, `author` (**in use**), `kind`, `title`, `language`, `label`, `hide` (**next**), and `qid`, `derived_from` (**planned**).
