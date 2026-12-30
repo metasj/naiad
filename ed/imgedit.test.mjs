@@ -7,7 +7,7 @@ import {
   clampCrop,
   isFullCrop,
   suggestDerivedName,
-  formatDerivedPage,
+  formatDerivedPage, updateDerivedPage,
 } from "../mods/images/imgedit.js"
 
 test("parseTransformOptions and formatTransformOptions preserve canonical order and unknown options", () => {
@@ -63,4 +63,12 @@ test("suggestDerivedName and formatDerivedPage produce canonical derived file ma
   assert.ok(md.includes("from: Plough.jpg\nturn: 90\nflip: h\ncrop: 10,20,300,200"))
   assert.ok(md.includes("![[Plough detail.jpg]]"))
   assert.ok(md.includes("[[Plough.jpg]]"))
+})
+
+test("updateDerivedPage changes the steps and keeps what editors wrote", () => {
+  const page = "---\ntype: file\ntags: [maps]\nfrom: Plough.jpg\nturn: 90\ncrop: 1,2,30,40\ncredit: Ann\n---\n# Plough detail.jpg\n\nA description.\n\n- **Steps:** `turn=90|crop=1,2,30,40`\n"
+  assert.equal(updateDerivedPage(page, { flip: "h", crop: [5, 6, 70, 80] }),
+    "---\ntype: file\ntags: [maps]\nfrom: Plough.jpg\nflip: h\ncrop: 5,6,70,80\ncredit: Ann\n---\n# Plough detail.jpg\n\nA description.\n\n- **Steps:** `flip=h|crop=5,6,70,80`\n")
+  assert.equal(updateDerivedPage(page, {}), null)
+  assert.equal(updateDerivedPage("No head\n", { turn: 90 }), null)
 })

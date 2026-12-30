@@ -79,9 +79,14 @@ function change(view,rect,b){
       })
       if(res){
         if(res.mode==="new-derived"||res.mode==="update-derived"){
-          const body=mod.formatDerivedPage({title:res.targetFile,from:res.from,turn:res.turn,flip:res.flip,crop:res.crop})
           const hdrs={}
-          if(res.mode==="update-derived"&&meta.rev)hdrs["If-Match"]=`"${meta.rev}"`
+          let body=""
+          if(res.mode==="update-derived"){
+            const old=await fetch("/w/"+encodeURIComponent(res.targetFile)+"?raw",{cache:"no-store"})
+            body=old.ok?mod.updateDerivedPage(await old.text(),res):null
+            if(!body){alert("Could not read the file page. Nothing was changed.");view.focus();return}
+            hdrs["If-Match"]=old.headers.get("ETag")||`"${meta.rev}"`
+          }else body=mod.formatDerivedPage({title:res.targetFile,from:res.from,turn:res.turn,flip:res.flip,crop:res.crop})
           const cmt=res.mode==="update-derived"?"Updated crop/turn":`Derived from ${res.from}`
           const put=await fetch("/w/"+encodeURIComponent(res.targetFile)+"?comment="+encodeURIComponent(cmt),{method:"PUT",headers:hdrs,body})
           if(!put.ok){alert(await put.text()||"Could not save derived file page.");view.focus();return}
