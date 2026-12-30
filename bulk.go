@@ -12,6 +12,7 @@ type Bulk struct {
 	tx    *sql.Tx
 	n     int
 	names map[string]int64
+	Dupes [][2]string // [newTitle, existingTitle] pairs that differ only in case
 }
 
 func (s *Store) bulk() *Bulk {
@@ -78,6 +79,10 @@ func (b *Bulk) add(title, text string) error {
 	} else if err == sql.ErrNoRows {
 		if name, err = b.nameID(b.tx, fold(title)); err != nil {
 			return b.abort(err)
+		}
+		var other string
+		if b.tx.QueryRow(`select title from pages where name=? and deleted=0 limit 1`, name).Scan(&other) == nil && other != title {
+			b.Dupes = append(b.Dupes, [2]string{title, other})
 		}
 		r, err := b.tx.Exec(`insert into pages(title,name,rev) values(?,?,0)`, title, name)
 		if err != nil {

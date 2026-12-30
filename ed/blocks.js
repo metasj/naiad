@@ -5,10 +5,20 @@ import {undo, redo} from "@codemirror/commands"
 import {exists, pageOf} from "./links.js"
 
 const DELIM=/^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/, FENCE=/^ {0,3}(```|~~~)/, BLOCK=/^ {0,3}(#{1,6}\s|>|```|~~~|[-*+]\s)/
-export const IMAGE=/^!\[\[([^\]|\n]+\.(?:jpe?g|png|gif|webp))(?:\|(\d+)?[^\]\n]*)?\]\]\s*$/i
+export const IMAGE=/^!\[\[([^\]|\n]+\.(?:jpe?g|png|gif|webp))(?:\|([^\]\n]*))?\]\]\s*$/i
 // The ordinary Markdown form of a picture of this wiki: ![words](name.jpg)
 const PLAIN=/^!\[[^\]\n]*\]\((?!\w+:|\/)(?:[^()\s]*\/)?([^()\s\/]+\.(?:jpe?g|png|gif|webp))\)\s*$/i
 const named=f=>{try{return decodeURIComponent(f)}catch{return f}}
+export function imgWidth(opts){
+  if(!opts) return 0
+  for(let o of opts.split("|")){
+    o=o.trim().replace(/\\$/,"").trim().toLowerCase()
+    if(o=="left"||o=="right"||o=="thumb") continue
+    const m=o.match(/^(\d+)(?:px)?$/)
+    return m&&+m[1]>0?+m[1]:0
+  }
+  return 0
+}
 
 // Cells of one row. A | inside [[Page|words]] or after \ does not end a cell, as on the server.
 export function cells(line){
@@ -38,7 +48,7 @@ function scanRange(doc,fromLine,toLine,startFence=""){
     if(f){fences.push({from:l.from,mark:f[1]});if(!fence)fence=f[1];else if(f[1]==fence)fence="";continue}
     if(fence) continue
     const m=t.startsWith("![[")?t.match(IMAGE):null, p=!m&&t.startsWith("![")?t.match(PLAIN):null
-    if(m||p){out.push({kind:"image",from:l.from,to:l.to,file:m?m[1]:named(p[1]),px:m?+m[2]||0:0});continue}
+    if(m||p){out.push({kind:"image",from:l.from,to:l.to,file:m?m[1]:named(p[1]),px:m?imgWidth(m[2]):0});continue}
     if(!t.includes("|")||n==doc.lines||/^( {4}|\t)/.test(t)) continue
     const d=doc.line(n+1); if(!d.text.includes("|")||!DELIM.test(d.text)) continue
     const head=cells(t), dl=cells(d.text); if(head.length!=dl.length) continue
@@ -91,14 +101,14 @@ export function updateScan(v,tr){
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
 const src=f=>"/f/"+encodeURIComponent(f)
 const plainImgSrc=d=>/^(?:https?:|\/)/i.test(d)?d:/^\w+:/.test(d)?"":src(named(d.split("/").pop()))
-export const INLINE_RE=/\\([!-/:-@[-`{-~])|!\[\[([^\]|]+\.(?:jpe?g|png|gif|webp))(?:\\?\|(\d+)?[^\]]*)?\]\]|!\[([^\]\n]*)\]\(([^)\s]+)\)|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\[\^([^\]\s]+)\]|~~(.+?)~~|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/gi
+export const INLINE_RE=/\\([!-/:-@[-`{-~])|!\[\[([^\]|]+\.(?:jpe?g|png|gif|webp))(?:\\?\|([^\]]*))?\]\]|!\[([^\]\n]*)\]\(([^)\s]+)\)|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\[\^([^\]\s]+)\]|~~(.+?)~~|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/gi
 export const INLINE_GROUPS=new RegExp(INLINE_RE.source+"|").exec("").length-1
 export function inline(raw,into,check=exists){
   let at=0
   for(const m of raw.matchAll(INLINE_RE)){
     into.append(raw.slice(at,m.index)); at=m.index+m[0].length
     if(m[1]) into.append(m[1])
-    else if(m[2]){const g=el("img");g.src=src(m[2]);g.alt=m[2];if(m[3])g.width=m[3];into.append(g)}
+    else if(m[2]){const g=el("img");g.src=src(m[2]);g.alt=m[2];const px=imgWidth(m[3]);if(px)g.width=px;into.append(g)}
     else if(m[5]){const g=el("img");g.alt=m[4];g.src=plainImgSrc(m[5]);into.append(g)}
     else if(m[6]){const s=el("span","cm-atomic-wiki-link",m[7]??m[6].replace(/\\$/,""));into.append(s);check(pageOf(m[6])).then(ok=>{if(!ok)s.classList.add("missing")})}
     else if(m[8]) into.append(el("sup","cm-atomic-link",m[8]))

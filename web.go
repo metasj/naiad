@@ -67,6 +67,24 @@ func inPath(title string) string {
 
 // ---- Markdown
 
+// lineBreak whitelists exact <br>, <br/>, and <br /> as a safe HardLineBreak without enabling raw HTML.
+type lineBreak struct{}
+
+var brRe = regexp.MustCompile(`^(?i)<br\s*/?>`)
+
+func (lineBreak) Trigger() []byte { return []byte{'<'} }
+func (lineBreak) Parse(_ ast.Node, block text.Reader, _ parser.Context) ast.Node {
+	line, seg := block.PeekLine()
+	loc := brRe.FindIndex(line)
+	if loc == nil {
+		return nil
+	}
+	block.Advance(loc[1])
+	t := ast.NewTextSegment(text.NewSegment(seg.Start, seg.Start))
+	t.SetHardLineBreak(true)
+	return t
+}
+
 type linkRenderer struct{}
 
 func (l linkRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
@@ -75,6 +93,21 @@ func (l linkRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 
 var imageRe = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|webp)$`)
 
+func imageWidth(opts string) int {
+	for opt := range strings.SplitSeq(opts, "|") {
+		opt = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(opt), `\`))
+		switch strings.ToLower(opt) {
+		case "left", "right", "thumb":
+			continue
+		}
+		if px, err := strconv.Atoi(strings.TrimSuffix(strings.ToLower(opt), "px")); err == nil && px > 0 {
+			return px
+		}
+		return 0
+	}
+	return 0
+}
+
 func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter bool) (ast.WalkStatus, error) {
 	n := node.(*wikilink.Node)
 	target := string(n.Target)
@@ -82,9 +115,7 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 		if enter {
 			size := ""
 			if c := string(n.Text(src)); c != target {
-				c, _, _ = strings.Cut(c, "|") // what follows the width is for programs that know more
-				c = strings.TrimSuffix(c, `\`)
-				if px, err := strconv.Atoi(c); err == nil && px > 0 {
+				if px := imageWidth(c); px > 0 {
 					size = fmt.Sprintf(` width="%d"`, px)
 				}
 			}
@@ -113,19 +144,6 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 		return ast.WalkSkipChildren, nil
 	}
 	return ast.WalkContinue, nil
-}
-
-// fixedPrefixes lists page prefixes whose titles are referenced by other pages and cannot be renamed.
-var fixedPrefixes = []string{"tag:", "source:", "captions:", "data:"}
-
-func hasFixedPrefix(t string) bool {
-	f := fold(t)
-	for _, p := range fixedPrefixes {
-		if strings.HasPrefix(f, p) {
-			return true
-		}
-	}
-	return false
 }
 
 func slug(s string) string {
@@ -218,39 +236,28 @@ func tables(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-// boxes handles :::kind ... ::: blocks outside code fences: either showing their plain lines
-// (keepLines=true, for rendering) or omitting them (keepLines=false, for brief summaries).
+// boxes handles Obsidian-style callout blocks (> [!infobox], > [!navbox], etc.) outside code fences:
+// either showing their plain lines (keepLines=true, for rendering) or omitting them (keepLines=false, for brief summaries).
 func boxes(s string, keepLines bool) string {
-	if !strings.Contains(s, ":::") {
-		return s
-	}
-	lines, open, changed := strings.Split(s, "\n"), -1, false
-	var f fence
-	for i, l := range lines {
-		if f.step(l) {
-			continue
+	return transformCallouts(s, func(kind string) bool {
+		if keepLines {
+			return kind == "infobox" || kind == "navbox"
 		}
-		switch t := strings.TrimSpace(l); {
-		case open < 0 && boxRe.MatchString(t):
-			open = i
-		case open >= 0 && t == ":::":
-			for k := open + 1; k < i; k++ {
-				if keepLines {
-					lines[k] = strings.TrimRight(lines[k], " ") + "  " // two spaces keep the line
-				} else {
-					lines[k] = ""
-				}
-			}
-			lines[open], lines[i], open, changed = "", "", -1, true
+		return kind == "infobox" || kind == "navbox" || kind == "map" || kind == "contents"
+	}, func(c Callout) string {
+		if !keepLines {
+			return ""
 		}
-	}
-	if !changed {
-		return s
-	}
-	return strings.Join(lines, "\n")
+		var out []string
+		if c.Title != "" {
+			out = append(out, c.Title+"  ")
+		}
+		for _, l := range c.Lines {
+			out = append(out, strings.TrimRight(l, " ")+"  ") // two spaces keep the line
+		}
+		return "\n" + strings.Join(out, "\n") + "\n"
+	})
 }
-
-var boxRe = regexp.MustCompile(`^:::\s*[a-z]`)
 
 // render turns Markdown into HTML.
 func (s *Server) render(text string) (template.HTML, error) {
@@ -266,7 +273,7 @@ var md = goldmark.New(
 	goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.Footnote, extension.TaskList),
 	goldmark.WithParserOptions(
 		parser.WithAutoHeadingID(),
-		parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199)),
+		parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199), util.Prioritized(lineBreak{}, 250)),
 	),
 	goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{}, 199))),
 )
@@ -539,15 +546,11 @@ func around(body string, words []string) string {
 	return strings.ToValidUTF8(body[at:min(len(body), at+4096)], "")
 }
 
-var sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
-
 // brief gives the first line of a page's own text, passing over notes in italics, pictures, tables and boxes, and its source:
 // the line "source:" at its top, or a line about a publication that comes before the text.
 func brief(text string) (first, source string) {
 	head, body := split(text)
-	if m := sourceLine.FindStringSubmatch(head); m != nil {
-		source = m[1]
-	}
+	source = parseFrontmatter(head).Get("source")
 	for _, p := range strings.Split(unseen.ReplaceAllString(boxes(body, false), ""), "\n\n") {
 		p = strings.TrimSpace(p)
 		for strings.HasPrefix(p, "#") {
