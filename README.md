@@ -82,13 +82,11 @@ Each branch has its own readme.
 | Branch | Holds |
 | --- | --- |
 | `main` | Naiad Light, kept as small and fast as it can be |
-| `modules` | `main` plus the places where a module can connect |
-| `mod/NAME` | `modules` plus one feature, such as `mod/refs` or `mod/tags` |
 | `all` | every module together |
 | `sandbox` | `main` plus a small program that hosts a version for everyone to try, with a fresh start every day |
 
-To add a feature, start a branch `mod/NAME` from `modules`, not from `main`. Read [FORMAT.md](FORMAT.md) for notes on what should be left alone to ensure interoperability.  Read `mods/README.md` in that branch, see `mod/refs` for a short example. 
-Any fixes or features for Light go to `main` and are accessible from there by all users.
+To add a feature, start a short-lived branch from `all`, not from `main`, and open a pull request to `all`. A feature is a module: its own `mod_NAME.go` and folder `mods/NAME/`. Read [FORMAT.md](FORMAT.md) for notes on what should be left alone to ensure interoperability.  Read `mods/README.md` on `all`, and see the module `refs` for a short example. 
+Any fixes or features for Light go to `main` and are accessible from there by all users. After each merge into `main`, merge `main` into `all` and `sandbox` right away. These three branches are never rewritten; other branches are closed once merged.
 
 **Build requirements:** 
 You will need Go 1.27, Node, and a C compiler. 
