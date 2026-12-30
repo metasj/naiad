@@ -182,8 +182,9 @@ func (s *Server) fileAccess(r *http.Request, title, normalCache string) (ok bool
 
 // parseEmbedOptions parses pipe-separated media embed options following FORMAT.md:
 // positional width is read only from the first non-named token after skipping
-// left/right/thumb, so numbers inside a caption never become a width.
-func parseEmbedOptions(label string, maxPx int) (px int, side string, named [][2]string) {
+// left/right/thumb (and any caller-specified bare flag words such as loop/muted),
+// so numbers inside a caption never become a width.
+func parseEmbedOptions(label string, maxPx int, flagWords ...string) (px int, side string, named [][2]string, flags map[string]bool) {
 	sawPos := false
 	for raw := range strings.SplitSeq(label, "|") {
 		o := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), `\`))
@@ -202,6 +203,20 @@ func parseEmbedOptions(label string, maxPx int) (px int, side string, named [][2
 		case "thumb":
 			continue
 		}
+		isFlag := false
+		for _, fw := range flagWords {
+			if low == fw {
+				if flags == nil {
+					flags = map[string]bool{}
+				}
+				flags[low] = true
+				isFlag = true
+				break
+			}
+		}
+		if isFlag {
+			continue
+		}
 		if !sawPos {
 			sawPos = true
 			if v, err := strconv.Atoi(strings.TrimSuffix(low, "px")); err == nil && v > 0 {
@@ -209,7 +224,27 @@ func parseEmbedOptions(label string, maxPx int) (px int, side string, named [][2
 			}
 		}
 	}
-	return px, side, named
+	return px, side, named, flags
+}
+
+// parseCropRect parses "x,y,w,h" pixel crop coordinates (reused by T3A images and mod/video).
+func parseCropRect(val string) ([4]int, bool) {
+	nums := strings.Split(val, ",")
+	if len(nums) != 4 {
+		return [4]int{}, false
+	}
+	var c [4]int
+	for i := range 4 {
+		n, err := strconv.Atoi(strings.TrimSpace(nums[i]))
+		if err != nil || n < 0 {
+			return [4]int{}, false
+		}
+		c[i] = n
+	}
+	if c[2] <= 0 || c[3] <= 0 {
+		return [4]int{}, false
+	}
+	return c, true
 }
 
 // cleanUploadStem turns a client filename into a safe wiki page stem (without extension).

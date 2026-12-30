@@ -1,0 +1,10 @@
+.vpic{position:relative;margin:4px 0}
+.vpic.right{text-align:right;margin-left:auto}
+.vpic-card{display:inline-flex;flex-direction:column;max-width:100%;border:1px solid var(--line,#d0d5dd);border-radius:6px;overflow:hidden;background:#16191f;color:#eef1f6;cursor:pointer;text-align:left}
+.vpic-thumb{position:relative;width:100%;aspect-ratio:16/9;background:#16191f;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.vpic-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.vpic-play{position:absolute;width:40px;height:40px;border-radius:50%;background:rgba(0,0,0,.62);color:#fff;display:flex;align-items:center;justify-content:center;font-size:16px;border:1.5px solid rgba(255,255,255,.75)}
+.vpic-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:4px 8px;background:var(--tint,#f3f4f6);color:var(--ink,#1a1a1a);font:12px/1.4 system-ui,sans-serif}
+.vpic-name{font-weight:600}
+.vpic-tag{font-size:11px;padding:1px 6px;border-radius:10px;background:rgba(26,95,180,.12);color:var(--link,#1a5fb4);font-variant-numeric:tabular-nums}
+.popup .vchk{display:inline-flex;align-items:center;gap:4px;font:13px/1.4 system-ui,sans-serif;cursor:pointer}

@@ -1,7 +1,9 @@
 // Thin vanilla JS for mod/video: seamless caption switching without pausing,
-// live-synced clickable transcript, #t= moment deep-links, and resumable chunked upload UI.
+// playback speed, interactive chapter markers, loop/timeline clipping, consistent
+// frame cropping, live-synced transcript, #t= deep-links, and resumable uploads.
 
 const CAP_KEY = "naiad-cap-lang"
+const SPD_KEY = "naiad-play-speed"
 const MAX_RETRIES = 5
 
 function parseT(hash) {
@@ -10,7 +12,7 @@ function parseT(hash) {
 }
 
 function fmtTS(sec) {
-  const t = Math.max(0, Math.floor(sec))
+  const t = Math.max(0, Math.floor(sec || 0))
   const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60
   const pad = n => (n < 10 ? "0" : "") + n
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`
@@ -20,18 +22,100 @@ for (const fig of document.querySelectorAll(".naiad-video")) {
   const media = fig.querySelector("video,audio")
   if (!media) continue
   const sel = fig.querySelector(".nv-lang")
+  const spdSel = fig.querySelector(".nv-speed")
   const editLink = fig.querySelector(".nv-editcap")
   const trans = fig.querySelector(".nv-trans")
   const list = trans?.querySelector(".nv-cues")
   const sum = trans?.querySelector("summary")
+  const chapBtns = [...fig.querySelectorAll(".nv-ch[data-t]")]
+  const clipBadge = fig.querySelector(".nv-clip")
+  const fullBtn = fig.querySelector(".nv-full")
   let rows = [...(list?.querySelectorAll("li[data-t]") || [])]
+  let clipStart = +(media.dataset.start || 0)
   let activeEnd = +(media.dataset.end || 0)
-  let pendingStart = +(media.dataset.start || 0)
+  let pendingStart = clipStart
+
+  // Apply playback speed (persisted across videos).
+  const applySpeed = (rate, persist) => {
+    const r = Math.min(4, Math.max(0.25, +rate || 1))
+    media.playbackRate = r
+    if (persist) {
+      try { localStorage.setItem(SPD_KEY, String(r)) } catch {}
+    }
+  }
+  if (spdSel) {
+    let savedSpd = null
+    try { savedSpd = localStorage.getItem(SPD_KEY) } catch {}
+    if (savedSpd && [...spdSel.options].some(o => o.value === savedSpd)) {
+      spdSel.value = savedSpd
+      applySpeed(savedSpd, false)
+    }
+    spdSel.addEventListener("change", () => applySpeed(spdSel.value, true))
+  }
+
+  // Apply consistent single-frame crop (data-crop="x,y,w,h") + custom transport bar so controls aren't clipped.
+  const cropSpec = (media.dataset.crop || "").split(",").map(Number)
+  const ctrl = fig.querySelector(".nv-ctrl")
+  const playBtn = ctrl?.querySelector(".nv-play")
+  const seekIn = ctrl?.querySelector(".nv-seek")
+  const timeEl = ctrl?.querySelector(".nv-time")
+  const muteBtn = ctrl?.querySelector(".nv-mute")
+  const fsBtn = ctrl?.querySelector(".nv-fs")
+  const applyCropBox = (natW, natH) => {
+    if (cropSpec.length !== 4 || !(cropSpec[2] > 0 && cropSpec[3] > 0) || !(natW > 0 && natH > 0)) return
+    const [cx, cy, cw, ch] = cropSpec
+    media.style.width = ((natW / cw) * 100).toFixed(4) + "%"
+    media.style.height = ((natH / ch) * 100).toFixed(4) + "%"
+    media.style.left = (-(cx / cw) * 100).toFixed(4) + "%"
+    media.style.top = (-(cy / ch) * 100).toFixed(4) + "%"
+  }
+  if (cropSpec.length === 4 && cropSpec[2] > 0 && cropSpec[3] > 0 && ctrl) {
+    media.controls = false
+    ctrl.hidden = false
+    const frame = fig.querySelector(".nv-frame")
+    const togglePlay = () => {
+      if (media.paused) media.play().catch(() => {})
+      else media.pause()
+    }
+    playBtn?.addEventListener("click", togglePlay)
+    frame?.addEventListener("click", togglePlay)
+    muteBtn?.addEventListener("click", () => {
+      media.muted = !media.muted
+      muteBtn.textContent = media.muted ? "🔇" : "🔊"
+    })
+    if (muteBtn) muteBtn.textContent = media.muted ? "🔇" : "🔊"
+    fsBtn?.addEventListener("click", () => {
+      if (document.fullscreenElement === fig) document.exitFullscreen?.()
+      else fig.requestFullscreen?.()
+    })
+    seekIn?.addEventListener("input", () => {
+      const lo = clipStart
+      const hi = activeEnd > lo ? activeEnd : (Number.isFinite(media.duration) ? media.duration : 0)
+      if (hi > lo) {
+        const target = lo + ((hi - lo) * (+seekIn.value)) / 1000
+        if (media.readyState >= 1) media.currentTime = target
+        else pendingStart = target
+      }
+    })
+    media.addEventListener("play", () => { if (playBtn) playBtn.textContent = "⏸" })
+    media.addEventListener("pause", () => { if (playBtn) playBtn.textContent = "▶" })
+    // If poster exists, pre-align the crop box before Play using poster dimensions.
+    if (media.poster) {
+      const pi = new Image()
+      pi.onload = () => {
+        if (!media.videoWidth && pi.naturalWidth >= cropSpec[0] + cropSpec[2] && pi.naturalHeight >= cropSpec[1] + cropSpec[3]) {
+          applyCropBox(pi.naturalWidth, pi.naturalHeight)
+        }
+      }
+      pi.src = media.poster
+    }
+  }
 
   // Apply caption language strictly via TextTrack.mode (never pauses or seeks playback!).
   const setLang = (lang, persist) => {
     const tracks = media.textTracks
     for (let i = 0; i < tracks.length; i++) {
+      if (tracks[i].kind === "chapters") continue
       tracks[i].mode = (lang && tracks[i].language === lang) ? "showing" : "disabled"
     }
     if (persist) {
@@ -87,36 +171,78 @@ for (const fig of document.querySelectorAll(".naiad-video")) {
     })
   }
 
+  const jumpTo = (t, end, autoPlay) => {
+    activeEnd = end || 0
+    if (end) clipStart = t
+    if (autoPlay) {
+      if (media.readyState >= 1) {
+        media.currentTime = t
+        media.play().catch(() => {})
+      } else {
+        pendingStart = t
+        media.play().catch(() => {})
+      }
+    } else {
+      pendingStart = t
+      if (media.readyState >= 1) media.currentTime = t
+    }
+  }
+
+  // Allow reader to expand a timeline-cropped clip back to the full recording.
+  fullBtn?.addEventListener("click", () => {
+    clipStart = 0
+    activeEnd = 0
+    if (clipBadge) clipBadge.hidden = true
+  })
+
+  // Chapter chips jump & play smoothly without duplicating files.
+  for (const ch of chapBtns) {
+    ch.addEventListener("click", () => {
+      clipStart = 0
+      if (clipBadge) clipBadge.hidden = true
+      jumpTo(+ch.dataset.t, 0, true)
+    })
+  }
+
   // Jump & play when user clicks any transcript cue or timestamp button.
   list?.addEventListener("click", e => {
     const li = e.target.closest("li[data-t]")
     if (!li) return
-    const t = +li.dataset.t
-    activeEnd = 0
-    if (media.readyState >= 1) {
-      media.currentTime = t
-      media.play().catch(() => {})
-    } else {
-      pendingStart = t
-      media.play().catch(() => {})
-    }
+    jumpTo(+li.dataset.t, 0, true)
   })
 
-  // Apply deferred start time once metadata arrives (keeps preload="none" strictly intact!).
+  // Apply deferred start time, saved speed, and exact frame crop once metadata arrives.
   media.addEventListener("loadedmetadata", () => {
+    if (media.videoWidth && media.videoHeight) applyCropBox(media.videoWidth, media.videoHeight)
+    if (spdSel) applySpeed(spdSel.value, false)
     if (pendingStart > 0 && pendingStart < (media.duration || Infinity)) {
       media.currentTime = pendingStart
       pendingStart = 0
     }
   })
 
-  // Highlight active cue on timeupdate and honor optional #t=start,end end-stop once.
+  // Highlight active cue & chapter on timeupdate, update custom cropped seek bar,
+  // and honor #t=start,end (looping back to clipStart when loop is enabled!).
   let lastNow = null
   media.addEventListener("timeupdate", () => {
     const t = media.currentTime
     if (activeEnd > 0 && t >= activeEnd) {
+      if (media.loop) {
+        media.currentTime = clipStart
+        if (media.paused) media.play().catch(() => {})
+        return
+      }
       activeEnd = 0
       media.pause()
+    }
+    if (ctrl && !ctrl.hidden) {
+      const lo = clipStart
+      const hi = activeEnd > lo ? activeEnd : (Number.isFinite(media.duration) ? media.duration : 0)
+      if (seekIn && hi > lo) seekIn.value = String(Math.round(Math.min(1, Math.max(0, (t - lo) / (hi - lo))) * 1000))
+      if (timeEl) timeEl.textContent = hi > 0 ? `${fmtTS(t)} / ${fmtTS(hi)}` : fmtTS(t)
+    }
+    for (const ch of chapBtns) {
+      ch.classList.toggle("now", t >= +ch.dataset.t && t < +ch.dataset.end)
     }
     let hit = null
     for (const r of rows) {
@@ -137,23 +263,11 @@ for (const fig of document.querySelectorAll(".naiad-video")) {
 
   // Expose seek helper for #t= fragment links without triggering preload on page load.
   fig._nvSeek = (start, end, autoPlay) => {
-    activeEnd = end || 0
     fig.scrollIntoView({ behavior: "smooth", block: "nearest" })
     if (rows.length) {
       for (const r of rows) r.classList.toggle("now", start >= +r.dataset.t && start <= +r.dataset.end)
     }
-    if (autoPlay) {
-      if (media.readyState >= 1) {
-        media.currentTime = start
-        media.play().catch(() => {})
-      } else {
-        pendingStart = start
-        media.play().catch(() => {})
-      }
-    } else {
-      pendingStart = start
-      if (media.readyState >= 1) media.currentTime = start
-    }
+    jumpTo(start, end, autoPlay)
   }
 }
 
@@ -161,7 +275,6 @@ function targetVideoFor(anchor) {
   const figs = [...document.querySelectorAll(".naiad-video")]
   if (!figs.length) return null
   if (!anchor || figs.length === 1) return figs[0]
-  // Pick the nearest preceding video in document order, falling back to the first.
   let best = figs[0]
   for (const f of figs) {
     if (f.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_FOLLOWING) best = f

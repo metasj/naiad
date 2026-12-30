@@ -3,8 +3,26 @@
 .naiad-video.left{float:left;clear:left;margin:4px 20px 12px 0}
 .naiad-video video,.naiad-video audio{display:block;width:100%;max-width:100%;height:auto;background:#111;border-radius:4px}
 .naiad-video audio{background:transparent;min-height:40px}
+.nv-frame{position:relative;overflow:hidden;width:100%;background:#111;border-radius:4px 4px 0 0;cursor:pointer}
+.nv-frame video{position:absolute;top:0;left:0;max-width:none!important;border-radius:0;object-fit:fill}
+.nv-ctrl{display:flex;align-items:center;gap:6px;padding:4px 8px;background:#181c22;color:#f1f5f9;border-radius:0 0 4px 4px;font:12px/1.2 ui-monospace,monospace}
+.nv-ctrl[hidden]{display:none}
+.nv-ctrl button{border:0;background:none;color:inherit;cursor:pointer;padding:2px 5px;font:inherit;border-radius:3px}
+.nv-ctrl button:hover{background:rgba(255,255,255,.14)}
+.nv-seek{flex:1;min-width:60px;accent-color:var(--link,#4c8bf5)}
+.nv-time{font-variant-numeric:tabular-nums;white-space:nowrap}
+.naiad-video:fullscreen{background:#000;display:flex;flex-direction:column;justify-content:center;padding:12px;width:100%!important;max-width:none}
+.naiad-video:fullscreen .nv-frame{max-height:82vh;margin:0 auto}
 .nv-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:6px;font-size:13px;color:var(--dim)}
 .nv-bar select{font:inherit;margin-left:4px;padding:2px 6px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--ink)}
+.nv-clip{display:inline-flex;align-items:center;gap:5px;padding:1px 7px;border:1px solid var(--line);border-radius:999px;font-size:12px;color:var(--ink)}
+.nv-clip[hidden]{display:none}
+.nv-full{border:0;background:none;color:var(--link);cursor:pointer;padding:0;font:inherit;text-decoration:underline}
+.nv-chapters{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.nv-ch{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid var(--line);border-radius:999px;background:var(--bg);color:var(--ink);font-size:12px;cursor:pointer}
+.nv-ch:hover{background:rgba(127,127,127,.1)}
+.nv-ch.now{background:rgba(26,95,180,.14);border-color:var(--link);font-weight:500}
+.nv-cht{color:var(--link);font:11.5px/1.2 ui-monospace,monospace;font-variant-numeric:tabular-nums}
 .nv-trans{margin-top:6px;border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:13.5px}
 .nv-trans summary{cursor:pointer;font-weight:500;color:var(--ink)}
 .nv-cues{list-style:none;margin:8px 0 0;padding:0;max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:3px}

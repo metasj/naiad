@@ -96,7 +96,7 @@ func (sp imageSpec) hash(file string) string {
 // parseImageSpec reads positional width/side and named turn=/flip=/crop= options
 // via the shared parseEmbedOptions parser.
 func parseImageSpec(label string) imageSpec {
-	px, side, named := parseEmbedOptions(label, 4000)
+	px, side, named, _ := parseEmbedOptions(label, 4000)
 	sp := imageSpec{Px: px, Side: side}
 	for _, kv := range named {
 		switch kv[0] {
@@ -109,21 +109,8 @@ func parseImageSpec(label string) imageSpec {
 				sp.Flip = f
 			}
 		case "crop":
-			nums := strings.Split(kv[1], ",")
-			if len(nums) == 4 {
-				var c [4]int
-				good := true
-				for i := range 4 {
-					n, err := strconv.Atoi(strings.TrimSpace(nums[i]))
-					if err != nil || n < 0 {
-						good = false
-						break
-					}
-					c[i] = n
-				}
-				if good && c[2] > 0 && c[3] > 0 {
-					sp.Crop = c
-				}
+			if c, ok := parseCropRect(kv[1]); ok {
+				sp.Crop = c
 			}
 		}
 	}

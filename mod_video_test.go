@@ -336,3 +336,111 @@ func TestVideoPosterPrecedenceAndPrivacy(t *testing.T) {
 		t.Fatalf("deleted poster should fall back to frontmatter poster: err=%v\n%s", err, h)
 	}
 }
+
+func TestVideoLoopSpeedChaptersAndCrop(t *testing.T) {
+	s, do := setup(t)
+	s.files = t.TempDir()
+	ad := account(t, s, "ad", true)
+	os.WriteFile(filepath.Join(s.files, "plough.webm"), makeSyntheticWebM(true), 0o600)
+
+	// 1. Bare loop/muted flags (in any order) + playback speed selector.
+	h, err := s.on("V1").render("![[plough.webm|loop|480|muted]]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := string(h)
+	for _, want := range []string{
+		`style="width:480px"`,
+		`preload="none" playsinline loop muted`,
+		`class="nv-speed"`,
+		`<option value="1.5">1.5×</option>`,
+	} {
+		if !strings.Contains(hs, want) {
+			t.Errorf("missing %q in:\n%s", want, hs)
+		}
+	}
+	// Key=value forms loop=1|muted=0.
+	h2, err := s.on("V1b").render("![[plough.webm|480|loop=1|muted=0]]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(h2), `playsinline loop `) || strings.Contains(string(h2), ` muted`) {
+		t.Errorf("loop=1|muted=0 mismatch:\n%s", h2)
+	}
+
+	// 2. Chapters via <file>.chapters.vtt: track, interactive strip, JSON endpoint, and named chapter embeds.
+	chVTT := "WEBVTT\n\n00:00:00.000 --> 00:00:03.000\nIntroduction\n\n00:00:03.000 --> 00:00:06.000\nMouldboard Anatomy\n\n00:00:06.000 --> 00:00:09.000\nDraught Comparison\n\n00:00:09.000 --> 00:00:12.000\nSoil & Conclusion\n"
+	if _, _, err := s.save("plough.webm.chapters.vtt", chVTT, "ad", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	// /s/vtt/{file}/chapters returns clean WebVTT and ?format=json returns structured chapters.
+	if w, body := do("GET", "/s/vtt/plough.webm/chapters", "", ""); w.StatusCode != 200 || !strings.HasPrefix(w.Header.Get("Content-Type"), "text/vtt") || !strings.Contains(body, "Draught Comparison") {
+		t.Fatalf("chapters VTT failed: status=%d ct=%s body=%s", w.StatusCode, w.Header.Get("Content-Type"), body)
+	}
+	if w, body := do("GET", "/s/vtt/plough.webm/chapters?format=json", "", ""); w.StatusCode != 200 || !strings.Contains(body, `"Draught Comparison"`) {
+		t.Fatalf("chapters JSON failed: status=%d body=%s", w.StatusCode, body)
+	}
+
+	// Named chapter embed resolves [start, end] from plough.webm.chapters.vtt without duplicating files.
+	h3, err := s.on("V2").render("![[plough.webm#Draught Comparison|480]]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h3s := string(h3)
+	for _, want := range []string{
+		`data-start="6.000"`,
+		`data-end="9.000"`,
+		`<track kind="chapters" label="Chapters" src="/s/vtt/plough.webm/chapters?rev=`,
+		`Clip: Draught Comparison (0:06–0:09)`,
+		`class="nv-full"`,
+		`class="nv-chapters"`,
+		`data-t="6.000" data-end="9.000"`,
+	} {
+		if !strings.Contains(h3s, want) {
+			t.Errorf("named chapter embed missing %q in:\n%s", want, h3s)
+		}
+	}
+
+	// 3. Consistent single-frame spatial crop (crop=x,y,w,h) + custom transport bar.
+	h4, err := s.on("V3").render("![[plough.webm#t=3,6|480|loop|crop=80,45,480,270]]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h4s := string(h4)
+	for _, want := range []string{
+		`class="naiad-video nv-cropped"`,
+		`<div class="nv-frame" style="aspect-ratio:480/270">`,
+		`width="480" height="270"`,
+		`data-start="3.000" data-end="6.000" data-crop="80,45,480,270"`,
+		`class="nv-ctrl" hidden`,
+		`class="nv-seek"`,
+	} {
+		if !strings.Contains(h4s, want) {
+			t.Errorf("cropped video missing %q in:\n%s", want, h4s)
+		}
+	}
+	// Invalid crop is ignored safely.
+	hBad, err := s.on("V3b").render("![[plough.webm|480|crop=-1,0,10,10]]\n")
+	if err != nil || strings.Contains(string(hBad), "nv-cropped") || strings.Contains(string(hBad), "data-crop=") {
+		t.Fatalf("invalid crop should be ignored: err=%v\n%s", err, hBad)
+	}
+
+	// 4. Deleting .chapters.vtt hides chapters from HTML and returns 404 to readers.
+	do("POST", "/s/deleted", ad, "title=plough.webm.chapters.vtt&do=delete", "Content-Type", "application/x-www-form-urlencoded")
+	if w, _ := do("GET", "/s/vtt/plough.webm/chapters", "", ""); w.StatusCode != 404 {
+		t.Errorf("deleted chapters.vtt should 404, got %d", w.StatusCode)
+	}
+	hDel, err := s.on("V4").render("![[plough.webm#Draught Comparison|480]]\n")
+	if err != nil || strings.Contains(string(hDel), "nv-chapters") || strings.Contains(string(hDel), `kind="chapters"`) {
+		t.Fatalf("deleted chapters should not render: err=%v\n%s", err, hDel)
+	}
+
+	// 5. Lazy video editor script /s/static/videdit.js is served on demand (GET + HEAD).
+	if w, body := do("GET", "/s/static/videdit.js", "", ""); w.StatusCode != 200 || !strings.Contains(w.Header.Get("Content-Type"), "javascript") || !strings.Contains(body, "openVideoEditor") {
+		t.Fatalf("videdit.js GET failed: status=%d ct=%s", w.StatusCode, w.Header.Get("Content-Type"))
+	}
+	if w, _ := do("HEAD", "/s/static/videdit.js", "", ""); w.StatusCode != 200 {
+		t.Errorf("videdit.js HEAD failed: status=%d", w.StatusCode)
+	}
+}
+

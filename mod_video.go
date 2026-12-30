@@ -563,8 +563,12 @@ type videoNode struct {
 	side     string
 	start    float64
 	end      float64
+	loop     bool
+	muted    bool
+	crop     [4]int // x, y, w, h (w>0 && h>0 means consistent frame crop across all frames)
 }
 
+func (v *videoNode) hasCrop() bool              { return v.crop[2] > 0 && v.crop[3] > 0 }
 func (*videoNode) Kind() ast.NodeKind           { return videoNodeKind }
 func (v *videoNode) Dump(src []byte, level int) { ast.DumpHelper(v, src, level, nil, nil) }
 
@@ -578,6 +582,21 @@ func parseTimeFragment(frag string) (start, end float64) {
 		end, _ = strconv.ParseFloat(m[2], 64)
 	}
 	return start, end
+}
+
+func (s *Server) videoChapters(canonName string) ([]vttCue, int64) {
+	if s.r == nil {
+		return nil, 0
+	}
+	p, err := s.load(canonName + ".chapters.vtt")
+	if err != nil || p.Deleted {
+		return nil, 0
+	}
+	cues, _, _, _ := parseWebVTT(p.Text)
+	if len(cues) == 0 {
+		return nil, 0
+	}
+	return cues, p.Rev
 }
 
 type videoEmbeds struct{}
@@ -615,15 +634,30 @@ func (videoEmbeds) Transform(doc *ast.Document, r text.Reader, _ parser.Context)
 			if lbl == target {
 				lbl = ""
 			}
-			px, side, named := parseEmbedOptions(lbl, 1920)
-			poster := ""
+			px, side, named, flags := parseEmbedOptions(lbl, 1920, "loop", "muted")
+			vn := &videoNode{
+				target:   target,
+				fragment: frag,
+				px:       px,
+				side:     side,
+				loop:     flags["loop"],
+				muted:    flags["muted"],
+			}
 			for _, kv := range named {
-				if kv[0] == "poster" || kv[0] == "thumb" {
-					poster = kv[1]
+				switch kv[0] {
+				case "poster", "thumb":
+					vn.poster = kv[1]
+				case "crop":
+					if c, ok := parseCropRect(kv[1]); ok {
+						vn.crop = c
+					}
+				case "loop":
+					vn.loop = kv[1] != "0" && !strings.EqualFold(kv[1], "false")
+				case "muted":
+					vn.muted = kv[1] != "0" && !strings.EqualFold(kv[1], "false")
 				}
 			}
-			st, en := parseTimeFragment(frag)
-			vn := &videoNode{target: target, fragment: frag, poster: poster, px: px, side: side, start: st, end: en}
+			vn.start, vn.end = parseTimeFragment(frag)
 			parent.ReplaceChild(parent, n, vn)
 
 			// Attach optional *italic caption* paragraph directly below, matching figure conventions.
@@ -789,6 +823,23 @@ func (vr videoRenderer) renderVideo(w util.BufWriter, _ []byte, node ast.Node, e
 		return ast.WalkContinue, nil
 	}
 
+	chapters, chapRev := vr.s.videoChapters(canon)
+	start, end := v.start, v.end
+	clipLabel := ""
+	// Named chapter embed (![[talk.webm#Draught Comparison]]) resolves [start, end]
+	// directly from <file>.chapters.vtt so pages can reuse one segment without duplicating files.
+	if v.fragment != "" && start == 0 && end == 0 && len(chapters) > 0 {
+		wantFold := fold(v.fragment)
+		wantSlug := slug(v.fragment)
+		for _, ch := range chapters {
+			if fold(ch.Text) == wantFold || slug(ch.Text) == wantSlug {
+				start, end = ch.Start, ch.End
+				clipLabel = ch.Text
+				break
+			}
+		}
+	}
+
 	showW := v.px
 	if showW == 0 {
 		if v.side != "" {
@@ -798,32 +849,51 @@ func (vr videoRenderer) renderVideo(w util.BufWriter, _ []byte, node ast.Node, e
 		}
 	}
 	showH := max(1, showW*9/16)
+	if v.hasCrop() {
+		showH = max(1, showW*v.crop[3]/v.crop[2])
+	}
 
 	w.WriteString(`<figure class="naiad-video`)
 	if v.side != "" {
 		w.WriteString(" " + v.side)
 	}
+	if v.hasCrop() {
+		w.WriteString(" nv-cropped")
+	}
 	fmt.Fprintf(w, `" style="width:%dpx" data-file="%s">`, showW, esc(canon))
 
 	fileURL := "/f/" + url.PathEscape(canon)
 	isAudio := strings.HasPrefix(mime, "audio/")
+	flagsAttr := ""
+	if v.loop {
+		flagsAttr += " loop"
+	}
+	if v.muted {
+		flagsAttr += " muted"
+	}
 	if isAudio {
-		fmt.Fprintf(w, `<audio controls preload="none" data-file="%s"`, esc(canon))
-		if v.start > 0 {
-			fmt.Fprintf(w, ` data-start="%.3f"`, v.start)
+		fmt.Fprintf(w, `<audio controls preload="none"%s data-file="%s"`, flagsAttr, esc(canon))
+		if start > 0 {
+			fmt.Fprintf(w, ` data-start="%.3f"`, start)
 		}
-		if v.end > 0 {
-			fmt.Fprintf(w, ` data-end="%.3f"`, v.end)
+		if end > 0 {
+			fmt.Fprintf(w, ` data-end="%.3f"`, end)
 		}
 		fmt.Fprintf(w, `><source src="%s" type="%s">`, esc(fileURL), esc(mime))
 	} else {
-		fmt.Fprintf(w, `<video controls preload="none" playsinline width="%d" height="%d" data-file="%s"`,
-			showW, showH, esc(canon))
-		if v.start > 0 {
-			fmt.Fprintf(w, ` data-start="%.3f"`, v.start)
+		if v.hasCrop() {
+			fmt.Fprintf(w, `<div class="nv-frame" style="aspect-ratio:%d/%d">`, v.crop[2], v.crop[3])
 		}
-		if v.end > 0 {
-			fmt.Fprintf(w, ` data-end="%.3f"`, v.end)
+		fmt.Fprintf(w, `<video controls preload="none" playsinline%s width="%d" height="%d" data-file="%s"`,
+			flagsAttr, showW, showH, esc(canon))
+		if start > 0 {
+			fmt.Fprintf(w, ` data-start="%.3f"`, start)
+		}
+		if end > 0 {
+			fmt.Fprintf(w, ` data-end="%.3f"`, end)
+		}
+		if v.hasCrop() {
+			fmt.Fprintf(w, ` data-crop="%d,%d,%d,%d"`, v.crop[0], v.crop[1], v.crop[2], v.crop[3])
 		}
 		if poster := vr.findPoster(canon, v.poster, showW); poster != "" {
 			fmt.Fprintf(w, ` poster="%s"`, esc(poster))
@@ -841,15 +911,36 @@ func (vr videoRenderer) renderVideo(w util.BufWriter, _ []byte, node ast.Node, e
 		fmt.Fprintf(w, `<track kind="captions" srclang="%s" label="%s" src="%s"%s>`,
 			esc(tr.Lang), esc(tr.Label), esc(vttURL), def)
 	}
+	if len(chapters) > 0 {
+		chURL := fmt.Sprintf("/s/vtt/%s/chapters?rev=%d", url.PathEscape(canon), chapRev)
+		fmt.Fprintf(w, `<track kind="chapters" label="Chapters" src="%s">`, esc(chURL))
+	}
 	fmt.Fprintf(w, `<p><a href="%s">Download %s</a></p>`, esc(fileURL), esc(canon))
 	if isAudio {
 		w.WriteString(`</audio>`)
 	} else {
 		w.WriteString(`</video>`)
+		if v.hasCrop() {
+			w.WriteString(`</div><div class="nv-ctrl" hidden><button type="button" class="nv-play" aria-label="Play or pause">▶</button><input type="range" class="nv-seek" min="0" max="1000" value="0" aria-label="Seek"><span class="nv-time">0:00</span><button type="button" class="nv-mute" aria-label="Mute or unmute">🔊</button><button type="button" class="nv-fs" aria-label="Fullscreen">⛶</button></div>`)
+		}
 	}
 
-	// Compact player bar: seamless caption language switcher + file/caption links.
+	// Compact player bar: clip badge, playback speed, caption switcher, and wiki links.
 	w.WriteString(`<div class="nv-bar">`)
+	if start > 0 || end > 0 {
+		rangeTxt := formatHumanTime(start)
+		if end > 0 {
+			rangeTxt += "–" + formatHumanTime(end)
+		} else {
+			rangeTxt += "+"
+		}
+		if clipLabel != "" {
+			fmt.Fprintf(w, `<span class="nv-clip">Clip: %s (%s) <button type="button" class="nv-full">Full video</button></span>`, esc(clipLabel), esc(rangeTxt))
+		} else {
+			fmt.Fprintf(w, `<span class="nv-clip">Clip %s <button type="button" class="nv-full">Full video</button></span>`, esc(rangeTxt))
+		}
+	}
+	w.WriteString(`<label class="nv-spd">Speed <select class="nv-speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>`)
 	if len(tracks) > 0 {
 		w.WriteString(`<label class="nv-cap">Captions <select class="nv-lang" aria-label="Caption language"><option value="">Off</option>`)
 		for i, tr := range tracks {
@@ -871,6 +962,16 @@ func (vr videoRenderer) renderVideo(w util.BufWriter, _ []byte, node ast.Node, e
 		fmt.Fprintf(w, `<a class="nv-editcap" href="%s">Add captions</a>`, esc(pageURL(canon+".en.vtt")))
 	}
 	fmt.Fprintf(w, `<a class="nv-file" href="%s">File page</a></div>`, esc(pageURL(canon)))
+
+	// Interactive chapter markers strip from <file>.chapters.vtt.
+	if len(chapters) > 0 {
+		w.WriteString(`<div class="nv-chapters" role="group" aria-label="Chapters">`)
+		for _, ch := range chapters {
+			fmt.Fprintf(w, `<button type="button" class="nv-ch" data-t="%.3f" data-end="%.3f"><span class="nv-cht">%s</span> %s</button>`,
+				ch.Start, ch.End, esc(ch.Label), esc(ch.Text))
+		}
+		w.WriteString(`</div>`)
+	}
 
 	// Server-rendered accessible HTML transcript (readable with JS disabled & without playing video!).
 	if len(tracks) > 0 {
