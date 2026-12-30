@@ -55,3 +55,23 @@ func TestHeavyPages(t *testing.T) {
 		t.Error("more than 2 MB can be saved")
 	}
 }
+
+func TestHeavyTriggers(t *testing.T) {
+	// Reference-link amplification: long target repeated by many marks.
+	ref := "[a]: " + strings.Repeat("x", 4000) + "\n" + strings.Repeat("[a]", 2500)
+	if !heavy(ref) {
+		t.Error("reference-link amplification should be heavy")
+	}
+	// Many marks under plainText size.
+	if !heavy(strings.Repeat("*", plainMarks+1)) {
+		t.Error("marks over plainMarks should be heavy")
+	}
+	// Wide table cells under plainText size.
+	tbl := strings.Repeat("|a", 200) + "|\n" + strings.Repeat("|-", 200) + "|\n" + strings.Repeat("|\n", 600)
+	if !heavy(tbl) {
+		t.Error("cells over plainCells should be heavy")
+	}
+	if heavy("Short normal text with [a](https://example.org) and *emphasis*.\n") {
+		t.Error("plain short page should not be heavy")
+	}
+}

@@ -56,7 +56,7 @@ func TestLanguages(t *testing.T) {
 	if _, err := s.w.Exec(`delete from named where name<>0`); err != nil { // as if a program without this module had added them
 		t.Fatal(err)
 	}
-	if err := (&Store{s.w, s.w}).startLanguages(); err != nil {
+	if err := (&Store{r: s.w, w: s.w}).startLanguages(); err != nil {
 		t.Fatal(err)
 	}
 	check("found at the start")

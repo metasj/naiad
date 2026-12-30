@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -44,5 +45,51 @@ func TestHiddenBase(t *testing.T) {
 	}
 	if _, b := do("GET", "/w/Plough?raw", "", ""); b != "# Plough\nONE\n\ntwo\n\nTHREE\n" {
 		t.Errorf("not merged: %q", b)
+	}
+}
+
+// A version that an admin has hidden stays closed to editors and visitors, and so do its author and comment.
+func TestHiddenVersionsStayHidden(t *testing.T) {
+	s, do := setup(t)
+	ed, ad := account(t, s, "ed", false), account(t, s, "ad", true)
+	if _, _, err := s.save("Plough", "secret\n", "mallory", "an insult", 0); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := s.load("Plough")
+	do("PUT", "/w/Plough", ed, "clean\n", "If-Match", fmt.Sprintf(`"%d"`, p.Rev))
+	admin := func(form string) {
+		do("POST", "/s/deleted", ad, form, "Content-Type", "application/x-www-form-urlencoded")
+	}
+	admin(fmt.Sprintf("title=Plough&do=hide&rev=%d", p.Rev))
+	for _, key := range []string{"", ed} {
+		for _, q := range []string{"", "&raw", "&edit"} {
+			if _, b := do("GET", fmt.Sprintf("/w/Plough?rev=%d%s", p.Rev, q), key, ""); strings.Contains(b, "secret") {
+				t.Errorf("hidden text shown with %q", q)
+			}
+		}
+		if w, _ := do("GET", fmt.Sprintf("/w/Plough?rev=%d&raw", p.Rev), key, ""); w.StatusCode != 403 {
+			t.Errorf("hidden version: %d, want 403", w.StatusCode)
+		}
+		for _, path := range []string{"/w/Plough?history", "/s/recent"} {
+			if _, b := do("GET", path, key, ""); strings.Contains(b, "mallory") || strings.Contains(b, "an insult") {
+				t.Errorf("%s names the author or comment of a hidden version", path)
+			}
+		}
+	}
+	if _, b := do("GET", fmt.Sprintf("/w/Plough?rev=%d&raw", p.Rev), ad, ""); b != "secret\n" {
+		t.Errorf("an admin reads %q", b)
+	}
+
+	// The version everyone reads can't be hidden.
+	now, _ := s.load("Plough")
+	admin(fmt.Sprintf("title=Plough&do=hide&rev=%d", now.Rev))
+	if w, _ := do("GET", "/w/Plough", "", ""); w.StatusCode != 200 {
+		t.Errorf("the current version was hidden: %d", w.StatusCode)
+	}
+
+	// A deleted page is not found by a search.
+	admin("title=Plough&do=delete")
+	if hits, _, _ := s.search("clean", 10, ""); len(hits) != 0 {
+		t.Error("a deleted page was found")
 	}
 }
