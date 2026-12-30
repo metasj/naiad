@@ -62,7 +62,7 @@ make)
     [ "$(as sqlite3 "$WORK/wiki.db" 'pragma quick_check')" = ok ] || { echo "The wiki file has a fault, so no backup was made and none was removed."; exit 1; }
     cd "$WORK"
     # Each piece of the file (16 KB, four of its pages) is kept once, however many backups have it. Borg holds the list of pieces in memory: with one page each it needed 338 MB on 27 December 2026.
-    as borg create -C zstd,3 --chunker-params fixed,16384 --exclude '*/files/thumb' --exclude '*/files/.*' "::$NAME" wiki.db ../../files
+    as borg create -C zstd,3 --chunker-params fixed,16384 --exclude '*/files/thumb' --exclude '*/files/crop' --exclude '*/files/.*' "::$NAME" wiki.db ../../files
     as borg prune --keep-within 14d
     as borg compact
     echo "Backup $NAME is made. All backups take $(du -sm "$BORG_REPO" | cut -f1) MB."

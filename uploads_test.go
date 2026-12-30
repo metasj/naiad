@@ -3,13 +3,17 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func uploadTestJPEG(w, h int) []byte {
@@ -260,3 +264,142 @@ func TestUploadsAbortQuotaHeadersRaceAndText(t *testing.T) {
 		t.Fatalf("concurrent same-name finishes collided: %+v %+v", r1, r2)
 	}
 }
+
+func TestUploadsDiskLimitsAndBackupLayout(t *testing.T) {
+	s, do := setup(t)
+	s.files = t.TempDir()
+	ann := account(t, s, "ann", false)
+	mod := account(t, s, "mod", true)
+
+	// 1. Default max single file is 40 MB: 40 MB + 1 is rejected with 413.
+	if w, _ := do("POST", "/s/uploads", ann, `{"size":`+strconv.Itoa(40<<20+1)+`,"filename":"big.webm"}`); w.StatusCode != 413 {
+		t.Fatalf("over default 40 MB: got %d, want 413", w.StatusCode)
+	}
+
+	// 2. Setting uploadMax < 0 (-upload-max 0) disables chunked uploads with 403.
+	s.uploadMax = -1
+	if w, _ := do("POST", "/s/uploads", ann, `{"size":100,"filename":"a.jpg"}`); w.StatusCode != 403 {
+		t.Fatalf("disabled uploads: got %d, want 403", w.StatusCode)
+	}
+	s.uploadMax = 0 // restore default 40 MB
+
+	// 3. Free-disk safety floor (< 10% free): refused with 507 even for moderators.
+	origDisk := diskSpace
+	t.Cleanup(func() { diskSpace = origDisk })
+	diskSpace = func(string) (uint64, uint64, error) {
+		return 9 << 30, 100 << 30, nil // 9% free < 10%
+	}
+	if w, _ := do("POST", "/s/uploads", ann, `{"size":100,"filename":"a.jpg"}`); w.StatusCode != 507 {
+		t.Fatalf("low disk regular user: got %d, want 507", w.StatusCode)
+	}
+	if w, _ := do("POST", "/s/uploads", mod, `{"size":100,"filename":"a.jpg"}`); w.StatusCode != 507 {
+		t.Fatalf("low disk moderator: got %d, want 507", w.StatusCode)
+	}
+	diskSpace = func(string) (uint64, uint64, error) {
+		return 50 << 30, 100 << 30, nil // 50% free
+	}
+
+	// 4. Per-account daily quota: committed + in-flight enforced; abort frees quota; dedup costs 0; moderators exempt.
+	if hasModule("images") {
+		img1 := uploadTestJPEG(64, 64)
+		img2 := uploadTestJPEG(80, 64)
+		s.uploadDaily = int64(len(img1) + len(img2) - 1) // room for img1, not img1+img2
+
+		// Upload img1 -> succeeds and commits into files/blobs/<h[:2]>/<h[2:4]>/<sha256> (not .blobs/).
+		w, body := do("POST", "/s/uploads", ann, `{"size":`+strconv.Itoa(len(img1))+`,"filename":"one.jpg"}`)
+		if w.StatusCode != 201 {
+			t.Fatalf("img1 create: %d %s", w.StatusCode, body)
+		}
+		var c1 struct{ ID string }
+		_ = json.Unmarshal([]byte(body), &c1)
+		// Unfinished session sits in files/.staging/ (excluded by Borg files/.*).
+		if _, err := os.Stat(filepath.Join(s.files, ".staging", c1.ID+".json")); err != nil {
+			t.Errorf("expected staging file under files/.staging: %v", err)
+		}
+		do("PATCH", "/s/uploads/"+c1.ID, ann, string(img1), "Upload-Offset", "0")
+		w, body = do("POST", "/s/uploads/"+c1.ID+"/finish", ann, "")
+		if w.StatusCode != 201 {
+			t.Fatalf("img1 finish: %d %s", w.StatusCode, body)
+		}
+		var f1 struct{ SHA256 string }
+		_ = json.Unmarshal([]byte(body), &f1)
+		blobFile := filepath.Join(s.files, "blobs", f1.SHA256[:2], f1.SHA256[2:4], f1.SHA256)
+		if _, err := os.Stat(blobFile); err != nil {
+			t.Errorf("committed blob missing at backup-visible files/blobs/: %v", err)
+		}
+
+		// Ann now cannot start img2 (would exceed daily quota -> 429).
+		if w, out := do("POST", "/s/uploads", ann, `{"size":`+strconv.Itoa(len(img2))+`,"filename":"two.jpg"}`); w.StatusCode != 429 {
+			t.Fatalf("daily quota exceeded: got %d %s, want 429", w.StatusCode, out)
+		}
+
+		// Moderator bypasses daily account quota.
+		if w, body := do("POST", "/s/uploads", mod, `{"size":`+strconv.Itoa(len(img2))+`,"filename":"mod.jpg"}`); w.StatusCode != 201 {
+			t.Fatalf("moderator should bypass daily quota: got %d %s", w.StatusCode, body)
+		} else {
+			var cm struct{ ID string }
+			_ = json.Unmarshal([]byte(body), &cm)
+			do("DELETE", "/s/uploads/"+cm.ID, mod, "")
+		}
+
+		// In-flight reservation counts toward daily quota, and DELETE frees it immediately.
+		s.uploadDaily = int64(len(img1) + len(img2) + 10)
+		w, body = do("POST", "/s/uploads", ann, `{"size":`+strconv.Itoa(len(img2))+`,"filename":"hold.jpg"}`)
+		if w.StatusCode != 201 {
+			t.Fatalf("hold create: %d %s", w.StatusCode, body)
+		}
+		var ch struct{ ID string }
+		_ = json.Unmarshal([]byte(body), &ch)
+		if w, _ := do("POST", "/s/uploads", ann, `{"size":100,"filename":"extra.jpg"}`); w.StatusCode != 429 {
+			t.Fatalf("in-flight should reserve daily quota: got %d, want 429", w.StatusCode)
+		}
+		do("DELETE", "/s/uploads/"+ch.ID, ann, "")
+		if w, body := do("POST", "/s/uploads", ann, `{"size":100,"filename":"after-abort.jpg"}`); w.StatusCode != 201 {
+			t.Fatalf("abort should release daily quota: got %d %s", w.StatusCode, body)
+		} else {
+			var ca struct{ ID string }
+			_ = json.Unmarshal([]byte(body), &ca)
+			do("DELETE", "/s/uploads/"+ca.ID, ann, "")
+		}
+
+		// Raster image validator enforces 30 MB cap even if uploadMax is higher.
+		tmpImg := filepath.Join(t.TempDir(), "fake.jpg")
+		os.WriteFile(tmpImg, img1, 0o600)
+		f, _ := os.Open(tmpImg)
+		defer f.Close()
+		var gotTooLarge bool
+		for _, v := range uploadValidators {
+			f.Seek(0, 0)
+			_, matched, err := v(f, "huge.jpg", 31<<20)
+			if matched && errors.Is(err, errUploadTooLarge) {
+				gotTooLarge = true
+			}
+		}
+		if !gotTooLarge {
+			t.Error("validateImageUpload did not reject 31 MB raster image with errUploadTooLarge")
+		}
+	}
+
+	// 5. Newcomer account (mod_join): gets 50 MB/day cap and can PATCH chunks > 300 KB (newBytes).
+	if hasModule("join") {
+		s.uploadDaily = 0 // default 250 MB regular, 50 MB new account
+		newTok := account(t, s, "newbie", false)
+		_, _ = s.w.Exec(`insert or replace into joined(name, made, state) values(?,?,?)`, "newbie", time.Now().Unix(), "")
+		if got := s.effectiveDailyQuota(&User{Name: "newbie"}); got != defaultUploadNewDailyBytes {
+			t.Fatalf("newcomer daily quota: got %d, want %d", got, defaultUploadNewDailyBytes)
+		}
+		// Newcomer uploading a 400 KB chunk (> newBytes 300 KB) must not be blocked by joinGuard.
+		bigChunk := bytes.Repeat([]byte("a"), 400<<10)
+		w, body := do("POST", "/s/uploads", newTok, `{"size":`+strconv.Itoa(len(bigChunk))+`,"filename":"big.txt"}`)
+		if w.StatusCode != 201 {
+			t.Fatalf("newcomer create 400 KB: %d %s", w.StatusCode, body)
+		}
+		var cn struct{ ID string }
+		_ = json.Unmarshal([]byte(body), &cn)
+		if w, out := do("PATCH", "/s/uploads/"+cn.ID, newTok, string(bigChunk), "Upload-Offset", "0"); w.StatusCode != 204 {
+			t.Fatalf("newcomer PATCH 400 KB chunk blocked: %d %s", w.StatusCode, out)
+		}
+		do("DELETE", "/s/uploads/"+cn.ID, newTok, "")
+	}
+}
+

@@ -67,6 +67,9 @@ func main() {
 	files := flag.String("files", "", "folder with images")
 	name := flag.String("name", "Naiad", "name of the wiki")
 	cache := flag.Int("cache", 32, "database cache in MB, for all readers together")
+	uploadMax := flag.Int("upload-max", defaultUploadMaxMB, "largest chunked upload in MB (0 disables)")
+	uploadDaily := flag.Int("upload-daily", defaultUploadDailyMB, "daily upload limit per account in MB (0 disables)")
+	uploadMinFree := flag.Int("upload-min-free", defaultUploadMinFreePct, "keep at least this percent of the disk free on uploads (0 disables)")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage+moreUsage()); flag.PrintDefaults() }
 	flag.Parse()
 	if flag.Arg(0) == "layout" { // the server starts this itself, see layout.go
@@ -75,6 +78,7 @@ func main() {
 		}
 		return
 	}
+	setUploadLimits(*uploadMax, *uploadDaily, *uploadMinFree)
 	err := runCLI(flag.Args(), *db, *addr, *files, *name, *cache)
 	if errors.Is(err, errUsage) {
 		flag.Usage()
@@ -92,7 +96,14 @@ func runCLI(args []string, db, addr, files, name string, cache int) error {
 		return err
 	}
 	defer st.Close()
-	s := &Server{Store: st, name: name, files: files}
+	s := &Server{
+		Store:         st,
+		name:          name,
+		files:         files,
+		uploadMax:     cliUploadMax,
+		uploadDaily:   cliUploadDaily,
+		uploadMinFree: cliUploadMinFree,
+	}
 	switch args[0] {
 	case "serve":
 		if _, err := static.ReadFile("static/editor.js"); err != nil {
