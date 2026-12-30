@@ -56,7 +56,36 @@ func (s *Sheet) collectVals(args []exprNode, depth int, ignoreTextInRange bool) 
 	return out, ""
 }
 
+func isMemoAgg(fn string) bool {
+	switch fn {
+	case "SUM", "AVERAGE", "COUNT", "COUNTA", "MIN", "MAX", "MEDIAN", "PRODUCT":
+		return true
+	}
+	return false
+}
+
 func (s *Sheet) evalCall(c callExpr, depth int) Val {
+	if len(c.args) == 1 && isMemoAgg(c.name) {
+		if rng, ok := c.args[0].(rangeExpr); ok {
+			c1, r1, c2, r2, ec := s.rangeBounds(rng)
+			if ec != "" {
+				return ErrVal(ec)
+			}
+			ak := aggCacheKey{fn: c.name, c1: c1, r1: r1, c2: c2, r2: r2}
+			if v, hit := s.aggs[ak]; hit {
+				return v
+			}
+			v := s.evalCallBody(c, depth)
+			if !s.overLimit() && !(v.Kind == ValErr && (v.Str == ErrCycle || v.Str == ErrLimit)) {
+				s.aggs[ak] = v
+			}
+			return v
+		}
+	}
+	return s.evalCallBody(c, depth)
+}
+
+func (s *Sheet) evalCallBody(c callExpr, depth int) Val {
 	switch c.name {
 	// ---- Logic & Errors (short-circuiting!) ----
 	case "IF":
@@ -527,7 +556,11 @@ func (s *Sheet) evalCall(c callExpr, depth int) Val {
 		}
 		var sb strings.Builder
 		for _, v := range vals {
-			sb.WriteString(v.String())
+			str := v.String()
+			if sb.Len()+len(str) > maxText {
+				return ErrVal(ErrLimit)
+			}
+			sb.WriteString(str)
 		}
 		return StrVal(sb.String())
 	case "TEXTJOIN":
@@ -551,14 +584,18 @@ func (s *Sheet) evalCall(c callExpr, depth int) Val {
 			return ErrVal(ec2)
 		}
 		var parts []string
+		sep, size := delim.String(), 0
 		for _, v := range vals {
 			str := v.String()
 			if ignoreEmpty && str == "" {
 				continue
 			}
+			if size += len(str) + len(sep); size-len(sep) > maxText {
+				return ErrVal(ErrLimit)
+			}
 			parts = append(parts, str)
 		}
-		return StrVal(strings.Join(parts, delim.String()))
+		return StrVal(strings.Join(parts, sep))
 	case "SUBSTITUTE":
 		if len(c.args) < 3 || len(c.args) > 4 {
 			return ErrVal(ErrValue)
@@ -572,7 +609,11 @@ func (s *Sheet) evalCall(c callExpr, depth int) Val {
 			}
 		}
 		if len(c.args) == 3 {
-			return StrVal(strings.ReplaceAll(text.String(), oldV.String(), newV.String()))
+			t, o, n := text.String(), oldV.String(), newV.String()
+			if len(t)+strings.Count(t, o)*(len(n)-len(o)) > maxText {
+				return ErrVal(ErrLimit)
+			}
+			return StrVal(strings.ReplaceAll(t, o, n))
 		}
 		instF, ec := s.evalNumArg(c.args[3], depth)
 		if ec != "" || instF < 1 {
@@ -591,6 +632,9 @@ func (s *Sheet) evalCall(c callExpr, depth int) Val {
 			}
 			count++
 			if count == target {
+				if len(src)+len(newS)-len(oldS) > maxText {
+					return ErrVal(ErrLimit)
+				}
 				pos := off + idx
 				return StrVal(src[:pos] + newS + src[pos+len(oldS):])
 			}

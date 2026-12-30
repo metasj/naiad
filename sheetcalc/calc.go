@@ -7,6 +7,7 @@ package sheetcalc
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -215,6 +216,11 @@ type lookupIndexKey struct {
 	col, r1, r2 int
 }
 
+type aggCacheKey struct {
+	fn             string
+	c1, r1, c2, r2 int
+}
+
 type lookupNormKey struct {
 	kind ValKind
 	num  float64
@@ -249,6 +255,7 @@ type Sheet struct {
 	cache   map[CellKey]Val
 	state   map[CellKey]evalState
 	lookups map[lookupIndexKey]map[lookupNormKey]int // first matching row (0-based)
+	aggs    map[aggCacheKey]Val                      // memoized single-range aggregates (e.g. SUM(all(Cost)))
 	maxRow  int
 	maxCol  int
 	steps   int
@@ -271,6 +278,7 @@ func NewSheet() *Sheet {
 		cache:   make(map[CellKey]Val),
 		state:   make(map[CellKey]evalState),
 		lookups: make(map[lookupIndexKey]map[lookupNormKey]int),
+		aggs:    make(map[aggCacheKey]Val),
 	}
 }
 
@@ -280,6 +288,14 @@ func (s *Sheet) step(n int) bool {
 		return false
 	}
 	return s.Budget.Consume(n)
+}
+
+// maxText is the longest text a formula may make, in bytes; as in Excel.
+const maxText = 32_767
+
+// text reports whether a formula may make a text of n bytes, and charges its length as work.
+func (s *Sheet) text(n int) bool {
+	return n <= maxText && s.step(n/16)
 }
 
 func (s *Sheet) overLimit() bool {
@@ -381,14 +397,25 @@ func parseRawCell(input string) parsedCell {
 	return parsedCell{literal: StrVal(input)}
 }
 
-// Recalc clears memoized values and evaluates all cells in the sheet.
+// Recalc clears memoized values and evaluates all cells in the sheet in row order.
 func (s *Sheet) Recalc() {
 	clear(s.cache)
 	clear(s.state)
 	clear(s.lookups)
+	clear(s.aggs)
 	s.steps = 0
 	s.dirty = false
+	keys := make([]CellKey, 0, len(s.raw))
 	for k := range s.raw {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b CellKey) int {
+		if a.Row != b.Row {
+			return a.Row - b.Row
+		}
+		return a.Col - b.Col
+	})
+	for _, k := range keys {
 		if s.overLimit() {
 			return
 		}
@@ -404,6 +431,7 @@ func (s *Sheet) Eval(col, row int) Val {
 		clear(s.cache)
 		clear(s.state)
 		clear(s.lookups)
+		clear(s.aggs)
 		s.steps = 0
 		s.dirty = false
 	}
@@ -425,6 +453,7 @@ func (s *Sheet) EvalFormula(formula string) Val {
 		clear(s.cache)
 		clear(s.state)
 		clear(s.lookups)
+		clear(s.aggs)
 		s.steps = 0
 		s.dirty = false
 	}
@@ -914,7 +943,11 @@ func (s *Sheet) evalExpr(node exprNode, depth int) Val {
 	case binExpr:
 		return s.evalBin(n, depth)
 	case callExpr:
-		return s.evalCall(n, depth)
+		v := s.evalCall(n, depth)
+		if v.Kind == ValStr && !s.text(len(v.Str)) { // LOWER, TRIM, LEFT and others copy a text
+			return ErrVal(ErrLimit)
+		}
+		return v
 	default:
 		return ErrVal(ErrValue)
 	}
@@ -995,7 +1028,11 @@ func (s *Sheet) evalBin(n binExpr, depth int) Val {
 	}
 	switch n.op {
 	case tokAmp:
-		return StrVal(lv.String() + rv.String())
+		l, r := lv.String(), rv.String()
+		if !s.text(len(l) + len(r)) {
+			return ErrVal(ErrLimit)
+		}
+		return StrVal(l + r)
 	case tokEq:
 		return BoolVal(compareVals(lv, rv) == 0)
 	case tokNEq:

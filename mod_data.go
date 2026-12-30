@@ -492,18 +492,21 @@ doneRows:
 			template.HTMLEscapeString(strings.Join(allHeaders, ", ")))
 	}
 
-	// Charge table size against the page-wide budget before building or evaluating.
-	if !budget.Consume(len(bodyRows) * max(1, len(cols))) {
+	// Charge table size against the page-wide budget before evaluating formulas.
+	limitHit := !budget.Consume(len(bodyRows) * max(1, len(cols)))
+	if limitHit && budget != nil && budget.Used > budget.Limit+100_000 {
 		return sheetLimitMsg(sourceTitle)
 	}
 
-	// Extract stored raw cells and AST cells per body row.
+	// Extract stored raw cells and plain text per body row.
 	storedGrid := make([][]string, len(bodyRows))
 	storedPlain := make([][]string, len(bodyRows))
+	hasCellFormula := false
 	for r, row := range bodyRows {
 		for c := row.FirstChild(); c != nil; c = c.NextSibling() {
 			if cell, ok := c.(*extast.TableCell); ok {
 				if f, ok := formulaCodeSpan(cell, src); ok {
+					hasCellFormula = true
 					storedGrid[r] = append(storedGrid[r], f)
 					storedPlain[r] = append(storedPlain[r], f)
 				} else {
@@ -519,6 +522,13 @@ doneRows:
 	evalGrid = append(evalGrid, allHeaders)
 	rawCells := make([][]string, len(bodyRows))
 	plainCells := make([][]string, len(bodyRows))
+	hasSchemaFormula := false
+	for _, cd := range cols {
+		if cd.Formula != "" {
+			hasSchemaFormula = true
+			break
+		}
+	}
 	for r := range bodyRows {
 		rowVals := make([]string, len(cols))
 		rawRow := make([]string, len(cols))
@@ -544,28 +554,42 @@ doneRows:
 		plainCells[r] = plainRow
 	}
 
-	sc, vals, _, fcount := sheetcalc.EvalTableFooterWith(evalGrid, len(evalGrid), textCols, budget)
-	if budget.Exceeded() {
-		return sheetLimitMsg(sourceTitle)
+	hasTotals := len(schema.Totals) > 0
+	needEval := hasSchemaFormula || hasCellFormula || opts.Where != "" || len(opts.Sort) > 0 || hasTotals
+	var sc *sheetcalc.Sheet
+	var vals [][]sheetcalc.Val
+	fcount := 0
+	if !limitHit && needEval {
+		sc, vals, _, fcount = sheetcalc.EvalTableFooterWith(evalGrid, len(evalGrid), textCols, budget)
+		if budget.Exceeded() {
+			limitHit = true
+		}
 	}
 
-	// Filter rows with where= (if set).
+	// Filter rows with where= (if set). If the limit is hit, keep all stored rows and show the note above them.
 	kept := make([]int, 0, len(bodyRows))
-	for r := 1; r <= len(bodyRows); r++ {
-		if opts.Where == "" {
-			kept = append(kept, r)
-			continue
-		}
-		if cm.EvalWhere(sc, opts.Where, r, len(bodyRows)) {
+	if limitHit || opts.Where == "" {
+		for r := 1; r <= len(bodyRows); r++ {
 			kept = append(kept, r)
 		}
-		if budget.Exceeded() {
-			return sheetLimitMsg(sourceTitle)
+	} else {
+		for r := 1; r <= len(bodyRows); r++ {
+			if cm.EvalWhere(sc, opts.Where, r, len(bodyRows)) {
+				kept = append(kept, r)
+			}
+			if budget.Exceeded() {
+				limitHit = true
+				kept = kept[:0]
+				for k := 1; k <= len(bodyRows); k++ {
+					kept = append(kept, k)
+				}
+				break
+			}
 		}
 	}
 
 	// Sort kept rows with sort= (if set); empty cells always sort last.
-	if len(opts.Sort) > 0 && len(kept) > 1 {
+	if !limitHit && len(opts.Sort) > 0 && len(kept) > 1 && vals != nil {
 		type resolvedSort struct {
 			col  int
 			desc bool
@@ -594,11 +618,20 @@ doneRows:
 	}
 
 	// Recompute evaluated grid + optional totals: footer over the kept rows so totals match filtered views.
-	hasTotals := len(schema.Totals) > 0
 	footerStart := len(kept) + 1
 	var totalRawRow []string
 	var subVals [][]sheetcalc.Val
-	if !hasTotals && opts.Where == "" && len(opts.Sort) == 0 && len(kept) == len(bodyRows) {
+	if hasTotals {
+		totalRawRow = make([]string, len(cols))
+		for c, cd := range cols {
+			if tv, ok := schema.Totals[strings.ToLower(cd.Name)]; ok {
+				totalRawRow[c] = tv
+			}
+		}
+	}
+	if limitHit || !needEval {
+		subVals = nil
+	} else if !hasTotals && opts.Where == "" && len(opts.Sort) == 0 && len(kept) == len(bodyRows) {
 		subVals = vals
 	} else {
 		subGrid := make([][]string, 0, len(kept)+2)
@@ -607,17 +640,11 @@ doneRows:
 			subGrid = append(subGrid, evalGrid[r])
 		}
 		if hasTotals {
-			totalRawRow = make([]string, len(cols))
-			for c, cd := range cols {
-				if tv, ok := schema.Totals[strings.ToLower(cd.Name)]; ok {
-					totalRawRow[c] = tv
-				}
-			}
 			subGrid = append(subGrid, totalRawRow)
 		}
 		_, subVals, _, fcount = sheetcalc.EvalTableFooterWith(subGrid, footerStart, textCols, budget)
 		if budget.Exceeded() {
-			return sheetLimitMsg(sourceTitle)
+			limitHit = true
 		}
 	}
 
@@ -695,6 +722,9 @@ doneRows:
 	}
 
 	var b bytes.Buffer
+	if limitHit {
+		b.WriteString(sheetLimitMsg(sourceTitle))
+	}
 	b.WriteString(`<div class="sheet-box">`)
 	b.WriteString(`<div class="sheet-bar">`)
 	if sourceTitle != "" {
@@ -741,8 +771,13 @@ doneRows:
 		for vc, c := range visCols {
 			cd := cols[c]
 			raw := rawCells[origR-1][c]
-			v := subVals[rowIdx][c]
 			isFormula := cd.Formula != "" || strings.HasPrefix(raw, "=")
+			var v sheetcalc.Val
+			if subVals != nil && rowIdx < len(subVals) && c < len(subVals[rowIdx]) {
+				v = subVals[rowIdx][c]
+			} else if isFormula {
+				v = sheetcalc.ErrVal(sheetcalc.ErrLimit)
+			}
 			var disp string
 			switch {
 			case isFormula:
@@ -826,8 +861,13 @@ doneRows:
 			if vc == 0 && raw == "" && cols[c].Type != "number" && cols[c].Formula == "" {
 				raw = "Total"
 			}
-			v := subVals[footerStart][c]
 			isFormula := strings.HasPrefix(raw, "=")
+			var v sheetcalc.Val
+			if subVals != nil && footerStart < len(subVals) && c < len(subVals[footerStart]) {
+				v = subVals[footerStart][c]
+			} else if isFormula {
+				v = sheetcalc.ErrVal(sheetcalc.ErrLimit)
+			}
 			disp := raw
 			if isFormula {
 				disp = formatSheetVal(v)
