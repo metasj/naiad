@@ -77,6 +77,23 @@ export function suggestDerivedName(file) {
   return `${stem} crop${ext}`
 }
 
+// updateDerivedPage gives a file page other steps and leaves the rest of it as its editors wrote it.
+export function updateDerivedPage(text, { turn = 0, flip = "", crop = null }) {
+  const page = String(text).replace(/\r\n/g, "\n")
+  const m = /^---\n([\s\S]*?)\n---(?=\n|$)/.exec(page)
+  if (!m) return null
+  const steps = []
+  if (turn === 90 || turn === 180 || turn === 270) steps.push(["turn", turn])
+  if (flip === "h" || flip === "v") steps.push(["flip", flip])
+  if (crop && crop.length === 4 && crop[2] > 0 && crop[3] > 0) steps.push(["crop", crop.map(n => Math.max(0, Math.round(n))).join(",")])
+  const head = m[1].split("\n").filter(l => !/^(?:turn|flip|crop|steps)\s*:/i.test(l))
+  const at = head.findIndex(l => /^from\s*:/i.test(l))
+  if (at < 0 || !steps.length) return null
+  head.splice(at + 1, 0, ...steps.map(([k, v]) => `${k}: ${v}`))
+  const rest = page.slice(m[0].length).replace(/^- \*\*Steps:\*\* `[^`\n]*`$/m, () => "- **Steps:** `" + steps.map(x => x.join("=")).join("|") + "`")
+  return "---\n" + head.join("\n") + "\n---" + rest
+}
+
 export function formatDerivedPage({ title, from, turn = 0, flip = "", crop = null }) {
   const fm = ["---", "type: file", `from: ${from}`]
   const steps = []
@@ -355,7 +372,15 @@ export async function openImageEditor({ file, previewURL, naturalW = 0, naturalH
         extra: formatTransformOptions({ turn, flip, crop: finalCrop, other: init.other }),
       }
     }
-    const applyAndClose = () => finish(curResult(derived ? "update-derived" : "inline", file))
+    const applyAndClose = () => {
+      const res = curResult(derived ? "update-derived" : "inline", file)
+      if (derived && !res.turn && !res.flip && !res.crop) { // a file page without a step shows no picture
+        saveBar.hidden = false
+        saveErr.textContent = "Crop, turn, or flip first."
+        return
+      }
+      finish(res)
+    }
 
     const saveBar = document.createElement("div")
     saveBar.className = "imged-savebar"
