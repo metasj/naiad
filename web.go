@@ -48,12 +48,13 @@ type Server struct {
 	from        string // where its list of contents begins
 	asStandard  bool   // the text is a standard one, and not the page's own
 	embedded    bool   // the text is shown on another page
+	previewing  bool   // true during authenticated POST /s/preview
 }
 
 // on gives a server that shows the text of one page.
 func (s *Server) on(title string) *Server {
 	c := *s
-	c.page, c.inside, c.from, c.asStandard, c.embedded = title, "", "", false, false
+	c.page, c.inside, c.from, c.asStandard, c.embedded, c.previewing = title, "", "", false, false, false
 	if title != "" {
 		c.inside = insideOf(s.Store, title)
 	}
@@ -1163,6 +1164,9 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 
 func basicFile(s *Server, w http.ResponseWriter, r *http.Request) {
 	f := r.PathValue("file")
+	if s.serveBlobFile(w, r, f) {
+		return
+	}
 	if s.files == "" || !imageRe.MatchString(f) || strings.ContainsAny(f, `/\`) {
 		http.NotFound(w, r)
 		return
@@ -1265,7 +1269,9 @@ func (s *Server) handler() http.Handler {
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
-		h, err := s.on(cleanTitle(r.PostFormValue("in"))).render(text)
+		pv := s.on(cleanTitle(r.PostFormValue("in")))
+		pv.previewing = true
+		h, err := pv.render(text)
 		if err != nil {
 			fail(w, err)
 			return

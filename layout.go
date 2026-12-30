@@ -262,7 +262,7 @@ var arriving = struct {
 
 // bounded limits what a request may hold: little from someone without an account, and only a few large texts at once.
 func (s *Server) bounded(w http.ResponseWriter, r *http.Request, serve func()) {
-	if r.URL.Path == "/s/upload" || r.URL.Path == "/s/batch" { // these have limits of their own
+	if r.URL.Path == "/s/upload" || r.URL.Path == "/s/batch" || r.URL.Path == "/s/uploads" || strings.HasPrefix(r.URL.Path, "/s/uploads/") { // these have limits of their own
 		serve()
 		return
 	}

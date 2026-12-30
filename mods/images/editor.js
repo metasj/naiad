@@ -56,8 +56,26 @@ function change(view,rect,b){
   const extra=b.extra?.length?"|"+b.extra.join("|"):""
   const save=()=>{close();view.dispatch({changes:{from:at,to:at+b.to-b.from,insert:`![[${b.file}${size.s.value}${place.s.value}${extra}]]`}});view.focus()}
   const drop=()=>{close();view.dispatch({changes:{from:at,to:Math.min((b.cap?at+b.cap.to-b.from:at+b.to-b.from)+1,view.state.doc.length)}});view.focus()}
+  const cropBtn=button("Crop / turn",async()=>{
+    cropBtn.disabled=true
+    try{
+      const imgeditURL="/s/static/imgedit.js"
+      const [mod,meta]=await Promise.all([
+        import(imgeditURL),
+        fetch("/s/image-meta?file="+encodeURIComponent(b.file)).then(r=>r.ok?r.json():{}).catch(()=>({}))
+      ])
+      if(meta.animated){alert("Animated GIFs cannot be cropped or turned.");cropBtn.disabled=false;return}
+      close()
+      const res=await mod.openImageEditor({file:b.file,previewURL:src(b.file,1440),naturalW:meta.w||0,naturalH:meta.h||0,extra:b.extra||[]})
+      if(res){
+        const nextExtra=res.extra?.length?"|"+res.extra.join("|"):""
+        view.dispatch({changes:{from:at,to:at+b.to-b.from,insert:`![[${b.file}${size.s.value}${place.s.value}${nextExtra}]]`}})
+      }
+      view.focus()
+    }catch(e){cropBtn.disabled=false;alert(e.message||"Could not open image editor.")}
+  })
   const page=el("a","","Open its page");page.href="/w/"+encodeURIComponent(b.file).replaceAll("%20","_");page.target="_blank";page.rel="noopener"
-  const row=el("div","bar"),bar=el("div","bar");row.append(size.l,place.l);bar.append(button("Save",save),button("Remove image",drop),button("Cancel",()=>{close();view.focus()}),page)
+  const row=el("div","bar"),bar=el("div","bar");row.append(size.l,place.l);bar.append(button("Save",save),cropBtn,button("Remove image",drop),button("Cancel",()=>{close();view.focus()}),page)
   box.append(row,bar);size.s.focus({preventScroll:true})}
 
 // ---- Images shown in the page: ![[name.jpg|440|right]], with a paragraph in italics below as the caption
@@ -70,7 +88,9 @@ class Image extends WidgetType{
     if(b.px||b.side)i.style.width=(b.px||260)+"px";if(b.side)d.classList.add(b.side)
     i.onload=()=>view.requestMeasure()
     i.onerror=()=>{i.replaceWith(el("span","dim","Image not found: "+b.file));view.requestMeasure()}
-    d.append(i);i.title="Click to change this image"
+    d.append(i);i.title="Click to change, crop, or turn this image"
+    const xf=(b.extra||[]).filter(x=>/^(?:turn|flip|crop)=/i.test(x))
+    if(xf.length){const tag=d.appendChild(el("div","dim",xf.join(" · ")));tag.style.fontSize="12px"}
     d.onmousedown=e=>{e.preventDefault();const at=view.posAtDOM(d)
       if(e.target.closest(".addcap")){const t="\n\n**";view.dispatch({changes:{from:at+b.to-b.from,insert:t},selection:{anchor:at+b.to-b.from+3}});view.focus();return}
       change(view,(i.isConnected?i:d).getBoundingClientRect(),{...b,at:()=>at})}
@@ -79,10 +99,17 @@ class Image extends WidgetType{
 }
 hooks.kinds.push({name:"image",solid:true,
   match(doc,l){const m=l.text.startsWith("![[")&&l.text.match(IMAGE);if(!m)return null
-    const o=m[2].split("|").map(x=>x.trim());let k=l.number+1;while(k<=doc.lines&&!doc.line(k).text.trim())k++
+    const o=m[2].split("|").map(x=>x.trim()).filter(Boolean);let k=l.number+1;while(k<=doc.lines&&!doc.line(k).text.trim())k++
     const c=k>l.number+1&&k<=doc.lines&&CAPTION.test(doc.line(k).text)&&(k==doc.lines||!doc.line(k+1).text.trim())?doc.line(k):null
-    const px=+o.find(x=>/^\d+$/.test(x))||0, side=o.find(x=>x=="left"||x=="right")||""
-    const extra=o.filter(x=>x&&!/^\d+$/.test(x)&&x!="left"&&x!="right")
+    let px=0,side="",sawPos=false;const extra=[]
+    for(const x of o){
+      if(x.includes("=")){extra.push(x);continue}
+      const low=x.toLowerCase()
+      if(low=="left"||low=="right"){side=low;continue}
+      if(low=="thumb"){extra.push(x);continue}
+      if(!sawPos){sawPos=true;const n=low.match(/^(\d+)(?:px)?$/);if(n&&+n[1]>0){px=+n[1];continue}}
+      extra.push(x)
+    }
     return {from:l.from,to:l.to,file:m[1],px,side,extra,cap:c&&{from:c.from,to:c.to}}},
   widget:b=>new Image(b),
   lines:b=>b.cap?[Decoration.line({class:"caption",attributes:b.side?{style:`width:${b.px||260}px;${b.side=="right"?"margin-left:auto":""}`}:{}}).range(b.cap.from)]:[]})

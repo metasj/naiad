@@ -1,0 +1,229 @@
+// Thin vanilla JS for mod/video: seamless caption switching without pausing,
+// live-synced clickable transcript, #t= moment deep-links, and resumable chunked upload UI.
+
+const CAP_KEY = "naiad-cap-lang"
+
+function parseT(hash) {
+  const m = /(?:^|[#&])t=(\d+(?:\.\d+)?)(?:,(\d+(?:\.\d+)?))?/i.exec(hash || "")
+  return m ? { start: +m[1], end: m[2] ? +m[2] : 0 } : null
+}
+
+function fmtTS(sec) {
+  const t = Math.max(0, Math.floor(sec))
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60
+  const pad = n => (n < 10 ? "0" : "") + n
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`
+}
+
+for (const fig of document.querySelectorAll(".naiad-video")) {
+  const media = fig.querySelector("video,audio")
+  if (!media) continue
+  const sel = fig.querySelector(".nv-lang")
+  const editLink = fig.querySelector(".nv-editcap")
+  const trans = fig.querySelector(".nv-trans")
+  const list = trans?.querySelector(".nv-cues")
+  const sum = trans?.querySelector("summary")
+  let rows = [...(list?.querySelectorAll("li[data-t]") || [])]
+  let activeEnd = +(media.dataset.end || 0)
+  let pendingStart = +(media.dataset.start || 0)
+
+  // Apply caption language strictly via TextTrack.mode (never pauses or seeks playback!).
+  const setLang = (lang, persist) => {
+    const tracks = media.textTracks
+    for (let i = 0; i < tracks.length; i++) {
+      tracks[i].mode = (lang && tracks[i].language === lang) ? "showing" : "disabled"
+    }
+    if (persist) {
+      try { localStorage.setItem(CAP_KEY, lang) } catch {}
+    }
+  }
+
+  // Restore saved caption language if available on this video.
+  if (sel) {
+    let saved = null
+    try { saved = localStorage.getItem(CAP_KEY) } catch {}
+    if (saved !== null && [...sel.options].some(o => o.value === saved)) {
+      sel.value = saved
+      setLang(saved, false)
+    } else if (sel.value) {
+      setLang(sel.value, false)
+    }
+    sel.addEventListener("change", async () => {
+      const lang = sel.value
+      const opt = sel.selectedOptions[0]
+      setLang(lang, true)
+      if (editLink && opt?.dataset.page) editLink.href = opt.dataset.page
+      if (!lang || !opt?.dataset.json || !list) return
+      try {
+        const r = await fetch(opt.dataset.json)
+        if (!r.ok) return
+        const d = await r.json()
+        list.dir = d.dir === "rtl" ? "rtl" : "auto"
+        list.replaceChildren(...(d.cues || []).map(c => {
+          const li = document.createElement("li")
+          li.dataset.t = c.t
+          li.dataset.end = c.end
+          const btn = document.createElement("button")
+          btn.type = "button"
+          btn.className = "nv-ts"
+          btn.textContent = c.ts || fmtTS(c.t)
+          btn.setAttribute("aria-label", "Jump to " + btn.textContent)
+          const sp = document.createElement("span")
+          sp.className = "nv-txt"
+          sp.dir = "auto"
+          sp.textContent = c.text
+          li.append(btn, sp)
+          return li
+        }))
+        rows = [...list.querySelectorAll("li[data-t]")]
+        if (sum) sum.textContent = `Transcript (${d.label || lang}, ${rows.length} lines)`
+      } catch {}
+    })
+  }
+
+  // Jump & play when user clicks any transcript cue or timestamp button.
+  list?.addEventListener("click", e => {
+    const li = e.target.closest("li[data-t]")
+    if (!li) return
+    const t = +li.dataset.t
+    activeEnd = 0
+    if (media.readyState >= 1) {
+      media.currentTime = t
+      media.play().catch(() => {})
+    } else {
+      pendingStart = t
+      media.play().catch(() => {})
+    }
+  })
+
+  // Apply deferred start time once metadata arrives (keeps preload="none" strictly intact!).
+  media.addEventListener("loadedmetadata", () => {
+    if (pendingStart > 0 && pendingStart < (media.duration || Infinity)) {
+      media.currentTime = pendingStart
+      pendingStart = 0
+    }
+  })
+
+  // Highlight active cue on timeupdate and honor optional #t=start,end end-stop once.
+  let lastNow = null
+  media.addEventListener("timeupdate", () => {
+    const t = media.currentTime
+    if (activeEnd > 0 && t >= activeEnd) {
+      activeEnd = 0
+      media.pause()
+    }
+    let hit = null
+    for (const r of rows) {
+      const on = t >= +r.dataset.t && t <= +r.dataset.end
+      if (on) hit = r
+      r.classList.toggle("now", on)
+    }
+    if (hit && hit !== lastNow) {
+      lastNow = hit
+      if (trans?.open && list) {
+        const top = hit.offsetTop - list.offsetTop
+        if (top < list.scrollTop || top + hit.offsetHeight > list.scrollTop + list.clientHeight) {
+          list.scrollTop = Math.max(0, top - 32)
+        }
+      }
+    }
+  })
+
+  // Expose seek helper for #t= fragment links without triggering preload on page load.
+  fig._nvSeek = (start, end, autoPlay) => {
+    activeEnd = end || 0
+    fig.scrollIntoView({ behavior: "smooth", block: "nearest" })
+    if (rows.length) {
+      for (const r of rows) r.classList.toggle("now", start >= +r.dataset.t && start <= +r.dataset.end)
+    }
+    if (autoPlay) {
+      if (media.readyState >= 1) {
+        media.currentTime = start
+        media.play().catch(() => {})
+      } else {
+        pendingStart = start
+        media.play().catch(() => {})
+      }
+    } else {
+      pendingStart = start
+      if (media.readyState >= 1) media.currentTime = start
+    }
+  }
+}
+
+// Handle page-load #t=95[,120] fragments (no unsolicited autoplay) and in-page #t= clicks.
+function applyHashT(autoPlay) {
+  const frag = parseT(location.hash)
+  if (!frag) return
+  const first = document.querySelector(".naiad-video")
+  if (first?._nvSeek) first._nvSeek(frag.start, frag.end, autoPlay)
+}
+if (location.hash) applyHashT(false)
+window.addEventListener("hashchange", () => applyHashT(false))
+document.addEventListener("click", e => {
+  const a = e.target.closest("a[href*='#t=']")
+  if (!a) return
+  const u = new URL(a.href, location.href)
+  if (u.pathname !== location.pathname) return
+  const frag = parseT(u.hash)
+  if (!frag) return
+  const first = document.querySelector(".naiad-video")
+  if (!first?._nvSeek) return
+  e.preventDefault()
+  history.replaceState(null, "", u.hash)
+  first._nvSeek(frag.start, frag.end, true)
+})
+
+// Resumable chunked uploader helper on /f/ (uses shared /s/uploads seam with 4 MB chunks).
+const upForm = document.getElementById("nv-chunk-form")
+if (upForm) {
+  const fileIn = upForm.querySelector('input[type="file"]')
+  const srcIn = upForm.querySelector('input[name="source"]')
+  const capIn = upForm.querySelector('input[name="caption"]')
+  const out = upForm.querySelector(".nv-up-status")
+  const prog = upForm.querySelector("progress")
+  upForm.addEventListener("submit", async e => {
+    e.preventDefault()
+    const file = fileIn?.files?.[0]
+    if (!file) return
+    const say = msg => { if (out) out.textContent = msg }
+    try {
+      say("Starting upload…")
+      const cr = await fetch("/s/uploads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ size: file.size, filename: file.name, mime: file.type, source: srcIn?.value || "", caption: capIn?.value || "" }),
+      })
+      if (!cr.ok) throw new Error(await cr.text())
+      const { id, chunkSize = 4 << 20 } = await cr.json()
+      let off = 0
+      if (prog) { prog.hidden = false; prog.max = file.size; prog.value = 0 }
+      while (off < file.size) {
+        const chunk = file.slice(off, Math.min(off + chunkSize, file.size))
+        let pr = await fetch("/s/uploads/" + id, { method: "PATCH", headers: { "Upload-Offset": String(off) }, body: chunk }).catch(() => null)
+        if (!pr || pr.status === 409) {
+          // Dropped connection or offset mismatch: query authoritative Upload-Offset via HEAD and resume!
+          const hr = await fetch("/s/uploads/" + id, { method: "HEAD" })
+          if (!hr.ok) throw new Error("Upload interrupted.")
+          off = +(hr.headers.get("Upload-Offset") || 0)
+          continue
+        }
+        if (!pr.ok) throw new Error(await pr.text())
+        off = +(pr.headers.get("Upload-Offset") || (off + chunk.size))
+        if (prog) prog.value = off
+        say(`Uploaded ${Math.round((off * 100) / file.size)}%`)
+      }
+      say("Validating and saving…")
+      const fr = await fetch("/s/uploads/" + id + "/finish", { method: "POST" })
+      if (!fr.ok) throw new Error(await fr.text())
+      const res = await fr.json()
+      say("")
+      const a = document.createElement("a")
+      a.href = res.url
+      a.textContent = res.title
+      out.replaceChildren("Uploaded: ", a, res.warning ? " — " + res.warning : "")
+    } catch (err) {
+      say(err.message || "Upload failed.")
+    }
+  })
+}
