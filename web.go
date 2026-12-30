@@ -96,10 +96,14 @@ var imageRe = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|webp)$`)
 func imageWidth(opts string) int {
 	for opt := range strings.SplitSeq(opts, "|") {
 		opt = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(opt), `\`))
-		opt = strings.TrimSuffix(strings.ToLower(opt), "px")
-		if px, err := strconv.Atoi(opt); err == nil && px > 0 {
+		switch strings.ToLower(opt) {
+		case "left", "right", "thumb":
+			continue
+		}
+		if px, err := strconv.Atoi(strings.TrimSuffix(strings.ToLower(opt), "px")); err == nil && px > 0 {
 			return px
 		}
+		return 0
 	}
 	return 0
 }
@@ -251,7 +255,7 @@ func boxes(s string, keepLines bool) string {
 		for _, l := range c.Lines {
 			out = append(out, strings.TrimRight(l, " ")+"  ") // two spaces keep the line
 		}
-		return strings.Join(out, "\n") + "\n"
+		return "\n" + strings.Join(out, "\n") + "\n"
 	})
 }
 

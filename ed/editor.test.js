@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import {EditorState, EditorSelection, Text} from "@codemirror/state"
-import {cells, barePipe, find, IMAGE, INLINE_RE, INLINE_GROUPS, blocksField, cellWriteChange, delcolChanges, inline} from "./blocks.js"
+import {cells, barePipe, find, IMAGE, imgWidth, INLINE_RE, INLINE_GROUPS, blocksField, cellWriteChange, delcolChanges, inline} from "./blocks.js"
 import {cut, tagSummary, wrapChange, lineChanges} from "./format.js"
 import {exists, findLabelled, labelled, _resetLinkCache} from "./links.js"
 
@@ -309,3 +309,19 @@ test("labelled broadcasts /exists resolution to surviving views when requesting 
     _resetLinkCache()
   }
 })
+
+test("imgWidth skips only left/right/thumb and ignores numbers in captions", () => {
+  assert.equal(imgWidth("440|right"), 440)
+  assert.equal(imgWidth("right|440px"), 440)
+  assert.equal(imgWidth("thumb|left|220|Plate 4"), 220)
+  assert.equal(imgWidth("Plate 4|1808"), 0)
+  assert.equal(imgWidth("Figure|3|440"), 0)
+  assert.equal(imgWidth("left|Plate 4|1808"), 0)
+  const blocks = find(Text.of([
+    "![[up.jpg|right|440px]]",
+    "![[up.jpg|Plate 4|1808]]",
+    "![[up.jpg|Figure|3|440]]",
+  ]))
+  assert.deepEqual(blocks.map(b => b.px), [440, 0, 0])
+})
+

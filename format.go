@@ -5,15 +5,9 @@ import (
 	"strings"
 )
 
-// FrontmatterEntry holds one key/value pair inside an indented YAML block (such as columns: or totals:).
-type FrontmatterEntry struct {
-	Key, Val string
-}
-
-// Frontmatter is the parsed YAML top block of a page.
+// Frontmatter is the parsed top-level scalar YAML fields of a page.
 type Frontmatter struct {
-	Fields   map[string]string             // lowercase top-level scalar key -> trimmed value
-	Sections map[string][]FrontmatterEntry // lowercase top-level block key -> ordered entries
+	Fields map[string]string // lowercase top-level scalar key -> trimmed value
 }
 
 // Get returns the value of a top-level scalar frontmatter key (case-insensitive).
@@ -21,47 +15,24 @@ func (f Frontmatter) Get(key string) string {
 	return f.Fields[strings.ToLower(key)]
 }
 
-// parseFrontmatter parses top-level "key: value" lines and 2-level indented maps
-// (such as columns: or totals:) without external YAML dependencies.
+// parseFrontmatter parses top-level "key: value" lines without external YAML dependencies.
 func parseFrontmatter(head string) Frontmatter {
-	fm := Frontmatter{
-		Fields:   map[string]string{},
-		Sections: map[string][]FrontmatterEntry{},
-	}
+	fm := Frontmatter{Fields: map[string]string{}}
 	if head == "" {
 		return fm
 	}
-	section := ""
 	for _, raw := range strings.Split(head, "\n") {
+		if raw == "" || raw[0] == ' ' || raw[0] == '\t' {
+			continue
+		}
 		t := strings.TrimSpace(raw)
 		if t == "" || strings.HasPrefix(t, "#") {
 			continue
 		}
-		indented := len(raw) > 0 && (raw[0] == ' ' || raw[0] == '\t')
-		if !indented {
-			k, v, ok := strings.Cut(t, ":")
-			if !ok {
-				section = ""
-				continue
-			}
-			key := strings.ToLower(strings.TrimSpace(k))
-			val := strings.TrimSpace(v)
-			if val == "" {
-				section = key
-			} else {
-				fm.Fields[key] = unquoteTag(val)
-				section = ""
-			}
-			continue
-		}
-		if section == "" || strings.HasPrefix(t, "- ") {
-			continue
-		}
 		if k, v, ok := strings.Cut(t, ":"); ok {
-			key := unquoteTag(strings.TrimSpace(k))
-			val := unquoteTag(strings.TrimSpace(v))
-			if key != "" {
-				fm.Sections[section] = append(fm.Sections[section], FrontmatterEntry{Key: key, Val: val})
+			key := strings.ToLower(strings.TrimSpace(k))
+			if val := strings.TrimSpace(v); val != "" {
+				fm.Fields[key] = unquoteTag(val)
 			}
 		}
 	}

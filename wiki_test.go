@@ -348,6 +348,10 @@ func TestBrief(t *testing.T) {
 	for _, x := range [][3]string{
 		{"---\nid: 1\n---\n# Wheat\n*A note by script.*\n\n[[EB2|Britannica]], vol. 10. Published 1784.\n\n**WHEAT**, in botany.\n\nMore.", "WHEAT, in botany.", "Britannica, vol. 10. Published 1784."},
 		{"---\nsource: EB1\n---\n# Plough\n\n> [!infobox]\n> Made of: ash\n> Origin: Rotherham\n\n![[up.jpg]]\n\n| a | b |\n| - | - |\n\n[[Ash]] is used.", "Ash is used.", "EB1"},
+		{"# Barley\n\n> [!infobox] Barley\n> Kingdom: Plants\n>\n> ![[b.jpg]]\n\n> [!contents]\n\nBarley is a grain.", "Barley is a grain.", ""},
+		{"> [!Navbox]- Grains\n> [[Rye]]\n# Barley\nBarley is a grain.", "Barley is a grain.", ""},
+		{"> [!infobox] Barley\n> Kingdom: Plants", "", ""},
+		{"> [!note] Mind this\n\nBarley is a grain.", "> !note Mind this", ""},
 		{"[[Start]] here.", "Start here.", ""},
 		{"# Empty", "", ""},
 	} {
@@ -788,19 +792,21 @@ func TestBriefHTTPAndPagination(t *testing.T) {
 		t.Errorf("bad rev: %d", w.StatusCode)
 	}
 
-	// Safe <br> inside tables and order-independent image width options.
-	h, err := s.render("| Taxon | Media |\n| --- | --- |\n| *A. obscurus*<br>Gray, 1828<br />code `<br>` | ![[up.jpg|right|440px]] ![[up.jpg|thumb|220|cap]] |\n| Bad | <br onclick=\"x\"><script>alert(1)</script>ok |\n")
+	// Safe <br> inside tables, image width options (never reading caption numbers), and blank line before callout box.
+	h, err := s.render("| Taxon | Media |\n| --- | --- |\n| *A. obscurus*<br>Gray, 1828<br />code `<br>` | ![[up.jpg|right|440px]] ![[up.jpg|thumb|220|cap]] ![[up.jpg|Plate 4|1808]] ![[up.jpg|Figure|3|440]] |\n| Bad | <br onclick=\"x\"><script>alert(1)</script>ok |\n\nText above\n> [!infobox] Box Title\n> Made of: ash\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	hs := string(h)
-	for _, want := range []string{"<em>A. obscurus</em><br>", "<code>&lt;br&gt;</code>", `width="440"`, `width="220"`} {
+	for _, want := range []string{"<em>A. obscurus</em><br>", "<code>&lt;br&gt;</code>", `width="440"`, `width="220"`, "<p>Text above</p>", "<p>Box Title<br>"} {
 		if !strings.Contains(hs, want) {
-			t.Errorf("rendered table missing %q:\n%s", want, hs)
+			t.Errorf("rendered page missing %q:\n%s", want, hs)
 		}
 	}
-	if strings.Contains(hs, "onclick") || strings.Contains(hs, "<script>") {
-		t.Errorf("unsafe HTML leaked:\n%s", hs)
+	for _, nope := range []string{"onclick", "<script>", `width="1808"`, `width="3"`} {
+		if strings.Contains(hs, nope) {
+			t.Errorf("rendered page should not contain %q:\n%s", nope, hs)
+		}
 	}
 
 	// Cursor pagination on /list/tag and /list/links (> 200 pages triggers ?after= link).

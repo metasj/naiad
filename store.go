@@ -474,6 +474,13 @@ func tidy(text string) string {
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
+	if head, body := split(text); head != "" || (strings.HasPrefix(text, "---") && body != text) {
+		if head == "" {
+			text = "---\n---\n" + body
+		} else {
+			text = "---\n" + head + "\n---\n" + body
+		}
+	}
 	return text
 }
 
