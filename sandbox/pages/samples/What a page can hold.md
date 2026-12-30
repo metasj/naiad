@@ -41,8 +41,6 @@ The first wiki was made by Ward Cunningham.[^1]
 
 The lines below make a box at the side of the page in versions with infoboxes. Version 1 shows them as lines and keeps them exactly.
 
-:::infobox
-title: Tour bus
-Kind: a way to join wikis
-Kept by: MeatballWiki
-:::
+> [!infobox] Tour bus
+> Kind: a way to join wikis
+> Kept by: MeatballWiki
