@@ -104,78 +104,18 @@ var (
 type asideKey struct {
 	hash  [32]byte
 	page  string // modules lead links by the page they stand on
-	pages string
-	data  string // versions of any d: tables shown on the page (point 6.3)
+	state string
 }
 
-// pageSet changes whenever a page is made, deleted or brought back, by this program or by an import beside it.
-func (s *Store) pageSet() (x string, err error) {
-	err = s.r.QueryRow(`select (select ifnull(max(id),0) from pages)||' '||(select count(*)||' '||total(id) from pages where deleted=1)`).Scan(&x)
+// state changes with every edit, and whenever a page is made, deleted or brought back, by this program or by an import
+// beside it. A layout can show other pages: tables, navigation boxes, pages inside the page, where a redirect leads.
+func (s *Store) state() (x string, err error) {
+	err = s.r.QueryRow(`select (select ifnull(max(id),0) from revisions)||' '||(select ifnull(max(id),0) from pages)||' '||(select count(*)||' '||total(id) from pages where deleted=1)`).Scan(&x)
 	return
 }
 
-// dataRevs returns a deterministic key of the current revisions of every d: page
-// embedded via ![[d:...]] in text, so editing an embedded table invalidates cached layouts.
-func (s *Store) dataRevs(text string) (string, error) {
-	if !strings.Contains(text, "![[d:") {
-		return "", nil
-	}
-	seen := map[string]bool{}
-	var names []string
-	rest := text
-	for {
-		_, after, ok := strings.Cut(rest, "![[d:")
-		if !ok {
-			break
-		}
-		target, tail, closed := strings.Cut(after, "]]")
-		if !closed {
-			break
-		}
-		rest = tail
-		if i := strings.IndexAny(target, "|#\n"); i >= 0 {
-			target = target[:i]
-		}
-		target = strings.TrimSuffix(target, `\`)
-		if target == "" {
-			continue
-		}
-		f := fold("d:" + target)
-		if !seen[f] {
-			seen[f] = true
-			names = append(names, f)
-		}
-	}
-	if len(names) == 0 {
-		return "", nil
-	}
-	args := make([]any, len(names))
-	for i, n := range names {
-		args[i] = n
-	}
-	rows, err := s.r.Query(`select n.name, p.rev from pages p join names n on n.id=p.name where p.deleted=0 and n.name in (`+
-		strings.TrimRight(strings.Repeat("?,", len(names)), ",")+`) order by n.name`, args...)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	var b strings.Builder
-	for rows.Next() {
-		var name string
-		var rev int64
-		if err := rows.Scan(&name, &rev); err != nil {
-			return "", err
-		}
-		b.WriteString(name)
-		b.WriteByte('=')
-		b.WriteString(strconv.FormatInt(rev, 10))
-		b.WriteByte(';')
-	}
-	return b.String(), rows.Err()
-}
-
 // renderCache keeps rendered HTML of heavy pages so repeat views don't re-spawn a subprocess.
-// Keyed by the text, the set of pages (on which redlinks depend), and embedded d: table versions.
+// Keyed by the text, its page and the state of the wiki, since other pages can show in it.
 type renderCache struct {
 	sync.Mutex
 	m     map[asideKey]template.HTML
@@ -230,15 +170,11 @@ func (s *Server) aside(text string) (template.HTML, error) {
 	if _, ok := failed.Load(key); ok {
 		return tooHeavy, nil
 	}
-	set, err := s.pageSet()
+	state, err := s.state()
 	if err != nil {
 		return "", err
 	}
-	data, err := s.dataRevs(text)
-	if err != nil {
-		return "", err
-	}
-	ck := asideKey{key, s.page, set, data}
+	ck := asideKey{key, s.page, state}
 	if h, ok := s.asideCache.get(ck); ok {
 		return h, nil
 	}
@@ -267,10 +203,8 @@ func (s *Server) aside(text string) (template.HTML, error) {
 	out, err := c.Output()
 	if err == nil {
 		h := template.HTML(out)
-		if now, _ := s.pageSet(); now == set {
-			if nowData, err := s.dataRevs(text); err == nil && nowData == data {
-				s.asideCache.put(ck, h)
-			}
+		if now, _ := s.state(); now == state {
+			s.asideCache.put(ck, h)
 		}
 		return h, nil
 	}

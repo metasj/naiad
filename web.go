@@ -107,6 +107,7 @@ func (lineBreak) Parse(_ ast.Node, block text.Reader, _ parser.Context) ast.Node
 	t.SetHardLineBreak(true)
 	return t
 }
+
 type linkRenderer struct {
 	s     *Server
 	exist map[string]bool
