@@ -129,7 +129,7 @@ func joinGuard(s *Server, r *http.Request, u *User) error {
 	if fresh && !isUploadStart && !isUploadChunk && (r.ContentLength < 0 || r.ContentLength > newBytes) {
 		return Refused("A new account can send pages of up to " + strconv.Itoa(newBytes>>10) + " KB. Your text is still here: make it shorter, or ask an admin to lift the limits.")
 	}
-	if !fresh || isUploadChunk || r.URL.Path == "/s/preview" || r.URL.Path == "/s/exists" || r.URL.Path == "/s/welcome" || strings.HasPrefix(r.URL.Path, "/s/draft/") {
+	if !fresh || isUploadChunk || r.URL.Path == "/s/preview" || r.URL.Path == "/s/exists" || r.URL.Path == "/s/welcome" || strings.HasPrefix(r.URL.Path, "/s/draft/") || r.URL.Path == "/s/live/push" || r.URL.Path == "/s/live/cursor" {
 		return nil
 	}
 	if sends.add(u.Name) > newSends {
