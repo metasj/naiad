@@ -5,14 +5,18 @@ package main
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"time"
 )
 
 func init() {
-	register(Module{Name: "rename", Routes: func(s *Server, m *http.ServeMux) { m.HandleFunc("POST /s/rename", s.renamePage) },
+	register(Module{Name: "rename", Usage: `  rename FILE         give pages new titles, from lines "old title TAB new title"; a title given already is passed over
+`,
+		Commands: map[string]func(*Server, []string) error{"rename": renameList}, Routes: func(s *Server, m *http.ServeMux) { m.HandleFunc("POST /s/rename", s.renamePage) },
 		View: func(s *Server, w http.ResponseWriter, r *http.Request, p *Page, _ int64) bool {
 			if !r.URL.Query().Has("rename") {
 				return false
@@ -105,6 +109,45 @@ func (s *Store) rename(from, to, author string) (string, error) {
 		}
 	}
 	return to, tx.Commit()
+}
+
+// renameList renames the pages that a file names. Each keeps its history and its comments. Running it again changes nothing.
+func renameList(s *Server, args []string) error {
+	if len(args) != 1 {
+		return errors.New("give a file")
+	}
+	b, err := os.ReadFile(args[0])
+	if err != nil {
+		return err
+	}
+	n := 0
+	for i, l := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
+		old, title, ok := strings.Cut(strings.TrimSuffix(l, "\r"), "\t")
+		if !ok {
+			return fmt.Errorf("line %d has no tab", i+1)
+		}
+		p, err := pageAt(s.Store, old)
+		if err != nil {
+			return fmt.Errorf("%s: %w", old, err)
+		}
+		if t, _ := redirectOf(p.Text); t != "" && fold(t) == fold(title) {
+			continue
+		}
+		if _, err = s.rename(old, title, "import"); err != nil {
+			return fmt.Errorf("%s: %w", old, err)
+		}
+		n++
+	}
+	fmt.Println(n, "pages renamed")
+	return nil
+}
+
+func pageAt(s *Store, title string) (*Page, error) {
+	p, err := s.find(title)
+	if err == nil {
+		p.Text, _, err = s.text(p.Rev)
+	}
+	return p, err
 }
 
 var headingRe = regexp.MustCompile(`^#\s+|\s+$`)

@@ -4,6 +4,7 @@ package main
 
 import (
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 )
@@ -57,5 +58,30 @@ func TestRename(t *testing.T) {
 	}
 	if q, _ := s.load("plough"); q.Title != "PLOUGH" || !strings.Contains(q.Text, "# PLOUGH\n") {
 		t.Errorf("%q %q", q.Title, q.Text)
+	}
+}
+
+func TestRenameList(t *testing.T) {
+	s, _ := setup(t)
+	for _, x := range []string{"concepts/bias", "concepts/word-embeddings"} {
+		if _, _, err := s.save(x, "# "+x+"\n", "ann", "", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	was, _ := s.find("concepts/bias")
+	f := t.TempDir() + "/list"
+	if err := os.WriteFile(f, []byte("concepts/bias\tOmn/Bias and Fairness\nconcepts/word-embeddings\tOmn/Word Embeddings\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := renameList(s, []string{f}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p, err := s.find("Omn/Bias and Fairness"); err != nil || p.ID != was.ID {
+		t.Error("the page is not the same one", err)
+	}
+	if p, err := pageAt(s.Store, "concepts/bias"); err != nil || !isRedirect(p.Text) {
+		t.Error("the old title leads nowhere", err)
 	}
 }

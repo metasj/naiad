@@ -44,12 +44,13 @@ type Server struct {
 	inside      string // what the titles of the pages beside it begin with, or nothing
 	from        string // where its list of contents begins
 	asStandard  bool   // the text is a standard one, and not the page's own
+	embedded    bool   // the text is shown on another page
 }
 
 // on gives a server that shows the text of one page.
 func (s *Server) on(title string) *Server {
 	c := *s
-	c.page, c.inside, c.from, c.asStandard = title, "", "", false
+	c.page, c.inside, c.from, c.asStandard, c.embedded = title, "", "", false, false
 	if title != "" {
 		c.inside = insideOf(s.Store, title)
 	}
