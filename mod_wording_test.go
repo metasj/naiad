@@ -36,27 +36,27 @@ func TestWordingLevels(t *testing.T) {
 			}
 		}
 	}
-	id := post("/note", ann, 303, "title", "Plough", "text", "This is RUBBISH, who wrote it?")
-	calm := "/note/" + id + "/drama-free"
+	id := post("/s/note", ann, 303, "title", "Plough", "text", "This is RUBBISH, who wrote it?")
+	calm := "/s/note/" + id + "/drama-free"
 	post(calm, "", 401, "text", "x")
 	post(calm, bo, 400, "text", " ")
-	post("/note/"+id+"/loud", bo, 404, "text", "x")
-	post("/note/999/simplified", bo, 404, "text", "x")
-	post("/wording", bo, 400, "title", "Plough", "level", "loud")
+	post("/s/note/"+id+"/loud", bo, 404, "text", "x")
+	post("/s/note/999/simplified", bo, 404, "text", "x")
+	post("/s/wording", bo, 400, "title", "Plough", "level", "loud")
 	post(calm, bo, 303, "text", "I think this is wrong. <script>alert(1)</script>", "model", "Some model")
 
 	// The original stays what everyone gets who has not chosen a level.
 	sees(bo, nil, "RUBBISH", "I think this is wrong", `role="switch"`)
-	post("/wording", bo, 303, "title", "Plough", "level", "drama-free")
+	post("/s/wording", bo, 303, "title", "Plough", "level", "drama-free")
 	sees(bo, nil, "I think this is wrong", "<script>alert(1)")
 	sees(bo, nil, "RUBBISH")
 	sees(bo, nil, "by bo, with Some model")
 	sees("", nil, "RUBBISH", "I think this is wrong")
 	sees("", []string{"Cookie", "wording=drama-free"}, "I think this is wrong", "Add a drama-free")
 	sees("", []string{"Cookie", "wording=simplified"}, "0 of 1 comments", "I think this is wrong")
-	post("/wording", bo, 303, "title", "Plough", "level", "simplified")
+	post("/s/wording", bo, 303, "title", "Plough", "level", "simplified")
 	sees(bo, nil, "Add a simplified wording")
-	post("/note/"+id+"/simplified", bo, 303, "do", "fine")
+	post("/s/note/"+id+"/simplified", bo, 303, "do", "fine")
 	sees(bo, nil, "RUBBISH", "Add a simplified wording", `role="switch"`)
 
 	// The author's own wording stands; an admin can hide any version, and the one before comes back.
@@ -70,18 +70,18 @@ func TestWordingLevels(t *testing.T) {
 	if _, b := do("GET", calm, bo, ""); strings.Contains(b, "Who can check this") || !strings.Contains(b, "I think this is wrong") {
 		t.Error("hidden version on its page, or an earlier one missing")
 	}
-	if _, b := do("GET", "/recent", "", ""); !strings.Contains(b, "drama-free: I think this is wrong") || strings.Contains(b, "Who can check") {
+	if _, b := do("GET", "/s/recent", "", ""); !strings.Contains(b, "drama-free: I think this is wrong") || strings.Contains(b, "Who can check") {
 		t.Error("recent changes")
 	}
 
 	// A hidden comment takes its wordings with it.
-	post("/note/"+id, ad, 303, "do", "hide")
+	post("/s/note/"+id, ad, 303, "do", "hide")
 	sees("", h, "It turns the soil", "I think this is wrong")
 	if w, _ := do("GET", calm, bo, ""); w.StatusCode != 404 {
 		t.Error("wording of a hidden comment:", w.StatusCode)
 	}
 	post(calm, bo, 404, "text", "x")
-	if _, b := do("GET", "/recent", "", ""); strings.Contains(b, "I think this is wrong") {
+	if _, b := do("GET", "/s/recent", "", ""); strings.Contains(b, "I think this is wrong") {
 		t.Error("wording of a hidden comment in recent changes")
 	}
 }

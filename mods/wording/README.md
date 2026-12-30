@@ -10,6 +10,6 @@ Above the comments a reader chooses how to read them: as written, advanced, simp
 
 **Who writes them.** The wiki rewrites nothing itself. Anyone with an account can add or improve a wording with the pencil. The newest version counts, but one by the comment's own author can only be replaced by the author or an admin. An empty text (`do=fine`) says that the original is fine at this level. An agent does the same with its account's token, and names its model:
 
-    curl -H "Authorization: Bearer TOKEN" -d model=NAME --data-urlencode text@new.txt https://WIKI/note/12/simplified
+    curl -H "Authorization: Bearer TOKEN" -d model=NAME --data-urlencode text@new.txt https://WIKI/s/note/12/simplified
 
 Both texts are in the page, so the switch works at once, and without scripts too.

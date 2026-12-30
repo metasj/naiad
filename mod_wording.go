@@ -20,9 +20,9 @@ import (
 func init() {
 	register(Module{Name: "wording", Schema: wordingSchema, Data: wordingData,
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("POST /wording", s.pickWording)
-			m.HandleFunc("GET /note/{id}/{level}", s.wordingPage)
-			m.HandleFunc("POST /note/{id}/{level}", s.reword)
+			m.HandleFunc("POST /s/wording", s.pickWording)
+			m.HandleFunc("GET /s/note/{id}/{level}", s.wordingPage)
+			m.HandleFunc("POST /s/note/{id}/{level}", s.reword)
 		}})
 }
 
@@ -177,7 +177,7 @@ func (s *Server) reword(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
-		http.Redirect(w, r, fmt.Sprintf("/note/%d/%s", id, at.Code), http.StatusSeeOther)
+		http.Redirect(w, r, fmt.Sprintf("/s/note/%d/%s", id, at.Code), http.StatusSeeOther)
 		return
 	}
 	text := strings.TrimSpace(strings.ToValidUTF8(r.PostFormValue("text"), "\uFFFD"))
