@@ -53,7 +53,7 @@ func patrolGuard(s *Server, r *http.Request, u *User) error {
 		}
 		return nil
 	}
-	if u.Moderator || r.URL.Path == "/s/logout" || r.URL.Path == "/s/login" || r.URL.Path == "/s/exists" || r.URL.Path == "/s/welcome" {
+	if u.Moderator || strings.HasPrefix(r.URL.Path, "/s/uploads/") || r.URL.Path == "/s/logout" || r.URL.Path == "/s/login" || r.URL.Path == "/s/exists" || r.URL.Path == "/s/welcome" {
 		return nil
 	}
 	brake.Lock()

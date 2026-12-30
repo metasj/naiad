@@ -469,6 +469,10 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "This wiki has no folder for images.", http.StatusNotImplemented)
 		return
 	}
+	if err := s.checkDiskSpace(max(0, r.ContentLength)); err != nil {
+		http.Error(w, err.Error(), http.StatusInsufficientStorage)
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, uploadMost)
 	r.ParseMultipartForm(1 << 20) // the rest waits on disk; FormFile gives the error, if any
 	in, h, err := r.FormFile("file")
