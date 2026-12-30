@@ -416,3 +416,107 @@ func TestT3AUppercaseDeletedPageScalingAndBackfill(t *testing.T) {
 		t.Errorf("startImageCrops backfill missed crop: got %d, want 200", w.StatusCode)
 	}
 }
+
+func TestT3DerivedFilePages(t *testing.T) {
+	s, do := setup(t)
+	s.files = t.TempDir()
+	ed := account(t, s, "ed", false)
+	ad := account(t, s, "ad", true)
+
+	// Base 120x80 quadrant JPEG: TL=R, TR=G, BL=B, BR=Y.
+	os.WriteFile(filepath.Join(s.files, "Plate.jpg"), encodeWithEXIF(1), 0o600)
+	s.save("Plate.jpg", "---\ntype: file\n---\n# Plate.jpg\n", "ed", "", 0)
+
+	// 1. Create a derived file page via PUT /w/ (same request agents and editor use).
+	// Cropping the bottom-right quadrant (60,40,60,40) produces a 60x40 Yellow image.
+	derBody := "---\ntype: file\nfrom: Plate.jpg\ncrop: 60,40,60,40\n---\n# Plate detail.jpg\n\n![[Plate detail.jpg]]\n\n- **Derived from:** [[Plate.jpg]]\n"
+	if w, out := do("PUT", "/w/Plate_detail.jpg?comment=Derived", ed, derBody); w.StatusCode != 200 && w.StatusCode != 201 && w.StatusCode != 204 {
+		t.Fatalf("PUT derived page failed: %d %s", w.StatusCode, out)
+	}
+
+	// 2. Article embedding ![[Plate detail.jpg|320]] renders cache-busted /f/ URL with 60x40 data-size.
+	h, err := s.on("Article").render("![[Plate detail.jpg|320]]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := string(h)
+	if !strings.Contains(hs, `data-size="60,40"`) || !strings.Contains(hs, `/f/Plate%20detail.jpg?v=`) {
+		t.Fatalf("derived embed mismatch:\n%s", hs)
+	}
+
+	// 3. GET /f/Plate detail.jpg serves pixel-exact 60x40 Yellow crop + ETag 304.
+	w, body := do("GET", "/f/Plate%20detail.jpg", "", "")
+	if w.StatusCode != 200 {
+		t.Fatalf("GET derived file failed: %d %s", w.StatusCode, body)
+	}
+	img, _, err := image.Decode(strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("decode derived image: %v", err)
+	}
+	if img.Bounds().Dx() != 60 || img.Bounds().Dy() != 40 {
+		t.Errorf("derived dims = %dx%d, want 60x40", img.Bounds().Dx(), img.Bounds().Dy())
+	}
+	if got := dominantColor(img.At(30, 20)); got != "Y" {
+		t.Errorf("derived pixel = %s, want Y (BR quadrant)", got)
+	}
+	etag := w.Header.Get("ETag")
+	if etag == "" {
+		t.Fatal("missing ETag on derived image")
+	}
+	if w304, _ := do("GET", "/f/Plate%20detail.jpg", "", "", "If-None-Match", etag); w304.StatusCode != 304 {
+		t.Errorf("ETag conditional GET: got %d, want 304", w304.StatusCode)
+	}
+
+	// 4. /s/image-meta returns derived metadata pointing at the full original (120x80) and current steps.
+	w, metaBody := do("GET", "/s/image-meta?file=Plate+detail.jpg", "", "")
+	if w.StatusCode != 200 {
+		t.Fatalf("image-meta derived: %d %s", w.StatusCode, metaBody)
+	}
+	var meta struct {
+		File    string   `json:"file"`
+		Derived bool     `json:"derived"`
+		From    string   `json:"from"`
+		Rev     int64    `json:"rev"`
+		W       int      `json:"w"`
+		H       int      `json:"h"`
+		Extra   []string `json:"extra"`
+	}
+	if err := json.Unmarshal([]byte(metaBody), &meta); err != nil {
+		t.Fatal(err)
+	}
+	if !meta.Derived || meta.From != "Plate.jpg" || meta.W != 120 || meta.H != 80 || meta.Rev == 0 || strings.Join(meta.Extra, "|") != "crop=60,40,60,40" {
+		t.Fatalf("unexpected derived meta: %+v", meta)
+	}
+
+	// 5. /s/images?q=Plate+detail finds the derived file page for editor search.
+	if w, body := do("GET", "/s/images?q=detail", "", ""); w.StatusCode != 200 || !strings.Contains(body, "Plate detail.jpg") {
+		t.Errorf("/s/images missed derived file: %d %s", w.StatusCode, body)
+	}
+
+	// 6. Depth-1 cycle guard: derived page pointing at another derived page is rejected (404).
+	s.save("Chain.jpg", "---\ntype: file\nfrom: Plate detail.jpg\nturn: 90\n---\n# Chain.jpg\n", "ed", "", 0)
+	if w, _ := do("GET", "/f/Chain.jpg", "", ""); w.StatusCode != 404 {
+		t.Errorf("chained derived image should 404, got %d", w.StatusCode)
+	}
+
+	// 7. Privacy: deleting the source original hides the derived image from readers (404)
+	// and serves no-store to admins; restoring brings it back.
+	do("POST", "/s/deleted", ad, "title=Plate.jpg&do=delete", "Content-Type", "application/x-www-form-urlencoded")
+	if w, _ := do("GET", "/f/Plate%20detail.jpg", "", ""); w.StatusCode != 404 {
+		t.Errorf("derived image leaked after source deleted: %d", w.StatusCode)
+	}
+	if w, _ := do("GET", "/s/image-meta?file=Plate+detail.jpg", "", ""); w.StatusCode != 404 {
+		t.Errorf("derived image-meta leaked after source deleted: %d", w.StatusCode)
+	}
+	if w, _ := do("GET", "/f/Plate%20detail.jpg", ad, ""); w.StatusCode != 200 || w.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("admin access to deleted-source derived image: %d %q", w.StatusCode, w.Header.Get("Cache-Control"))
+	}
+	do("POST", "/s/deleted", ad, "title=Plate.jpg&do=restore", "Content-Type", "application/x-www-form-urlencoded")
+
+	// Deleting the derived page itself hides it from readers.
+	do("POST", "/s/deleted", ad, "title=Plate+detail.jpg&do=delete", "Content-Type", "application/x-www-form-urlencoded")
+	if w, _ := do("GET", "/f/Plate%20detail.jpg", "", ""); w.StatusCode != 404 {
+		t.Errorf("deleted derived page leaked: %d", w.StatusCode)
+	}
+}
+
