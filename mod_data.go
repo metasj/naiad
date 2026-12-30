@@ -381,6 +381,9 @@ func parsePageCell(raw string) (target, label string) {
 	return cleanTitle(raw), raw
 }
 
+// limitRows is how many rows a table shows once its page is over the formula limit.
+const limitRows = 1000
+
 func sheetLimitMsg(sourceTitle string) string {
 	name := sourceTitle
 	if name == "" {
@@ -588,6 +591,8 @@ doneRows:
 		}
 	}
 
+	unfiltered := limitHit && (opts.Where != "" || len(opts.Sort) > 0)
+
 	// Sort kept rows with sort= (if set); empty cells always sort last.
 	if !limitHit && len(opts.Sort) > 0 && len(kept) > 1 && vals != nil {
 		type resolvedSort struct {
@@ -645,6 +650,18 @@ doneRows:
 		_, subVals, _, fcount = sheetcalc.EvalTableFooterWith(subGrid, footerStart, textCols, budget)
 		if budget.Exceeded() {
 			limitHit = true
+		}
+	}
+
+	// A page over its limit stays readable: long tables are cut, and the note says what is missing.
+	note := ""
+	if limitHit {
+		if unfiltered {
+			note = " It is shown without its filter and sorting."
+		}
+		if len(kept) > limitRows {
+			kept, subVals = kept[:limitRows], nil
+			note += fmt.Sprintf(" Only the first %d rows are shown.", limitRows)
 		}
 	}
 
@@ -723,7 +740,7 @@ doneRows:
 
 	var b bytes.Buffer
 	if limitHit {
-		b.WriteString(sheetLimitMsg(sourceTitle))
+		b.WriteString(strings.Replace(sheetLimitMsg(sourceTitle), "</p>", note+"</p>", 1))
 	}
 	b.WriteString(`<div class="sheet-box">`)
 	b.WriteString(`<div class="sheet-bar">`)
