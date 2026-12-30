@@ -105,8 +105,8 @@ func parseImageSpec(label string) imageSpec {
 				sp.Turn = deg
 			}
 		case "flip":
-			if kv[1] == "h" || kv[1] == "v" {
-				sp.Flip = kv[1]
+			if f := strings.ToLower(kv[1]); f == "h" || f == "v" {
+				sp.Flip = f
 			}
 		case "crop":
 			nums := strings.Split(kv[1], ",")

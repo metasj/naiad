@@ -558,6 +558,7 @@ type videoNode struct {
 	ast.BaseBlock
 	target   string
 	fragment string
+	poster   string
 	px       int
 	side     string
 	start    float64
@@ -614,9 +615,15 @@ func (videoEmbeds) Transform(doc *ast.Document, r text.Reader, _ parser.Context)
 			if lbl == target {
 				lbl = ""
 			}
-			px, side, _ := parseEmbedOptions(lbl, 1920)
+			px, side, named := parseEmbedOptions(lbl, 1920)
+			poster := ""
+			for _, kv := range named {
+				if kv[0] == "poster" || kv[0] == "thumb" {
+					poster = kv[1]
+				}
+			}
 			st, en := parseTimeFragment(frag)
-			vn := &videoNode{target: target, fragment: frag, px: px, side: side, start: st, end: en}
+			vn := &videoNode{target: target, fragment: frag, poster: poster, px: px, side: side, start: st, end: en}
 			parent.ReplaceChild(parent, n, vn)
 
 			// Attach optional *italic caption* paragraph directly below, matching figure conventions.
@@ -677,16 +684,85 @@ func (vr videoRenderer) resolveVideo(target string) (canonName, mime string, ok 
 	return "", "", false
 }
 
-func (vr videoRenderer) findPoster(canonName string) string {
-	for _, ext := range []string{".poster.jpg", ".poster.png", ".poster.webp"} {
-		cand := canonName + ext
-		if _, _, found := vr.s.blobDiskPath(cand); found {
-			return "/f/" + url.PathEscape(cand)
+// posterWidth picks the smallest standard thumbnail width >= showW so large photos
+// used as video thumbnails don't ship multi-megabyte originals as poster="...".
+func posterWidth(showW int) int {
+	for _, w := range []int{480, 960, 1440} {
+		if w >= showW {
+			return w
 		}
-		if vr.s.files != "" {
-			if _, err := os.Stat(filepath.Join(vr.s.files, cand)); err == nil {
-				return "/f/" + url.PathEscape(cand)
+	}
+	return 1440
+}
+
+func (vr videoRenderer) resolvePosterImage(name string, showW int) string {
+	name = strings.TrimSpace(name)
+	if name == "" || !imageRe.MatchString(name) || strings.ContainsAny(name, `/\`) || strings.HasPrefix(name, ".") {
+		return ""
+	}
+	canon := ""
+	if _, rec, found := vr.s.blobDiskPath(name); found {
+		canon = rec.File
+	} else if vr.s.files != "" {
+		for _, n := range []string{name, cleanTitle(name)} {
+			if _, err := os.Stat(filepath.Join(vr.s.files, n)); err == nil {
+				canon = n
+				break
 			}
+		}
+	}
+	if canon == "" {
+		return ""
+	}
+	if pg, err := vr.s.find(canon); err == nil && pg.Deleted {
+		return ""
+	}
+	u := "/f/" + url.PathEscape(canon)
+	if hasModule("images") && !strings.HasSuffix(strings.ToLower(canon), ".gif") {
+		u += "?w=" + strconv.Itoa(posterWidth(showW))
+	}
+	return u
+}
+
+func (vr videoRenderer) frontmatterPoster(canonName string) string {
+	if vr.s.r == nil {
+		return ""
+	}
+	p, err := vr.s.load(canonName)
+	if err != nil || p.Deleted {
+		return ""
+	}
+	head, _ := split(p.Text)
+	for line := range strings.SplitSeq(head, "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "poster", "thumbnail":
+			return strings.Trim(strings.TrimSpace(v), `"'`)
+		}
+	}
+	return ""
+}
+
+// findPoster resolves a thumbnail image in precedence order:
+// 1) explicit poster=/thumb= embed option, 2) video file page frontmatter poster:,
+// 3) sidecar <video>.poster.{jpg,png,webp}.
+func (vr videoRenderer) findPoster(canonName, explicit string, showW int) string {
+	if explicit != "" {
+		if u := vr.resolvePosterImage(explicit, showW); u != "" {
+			return u
+		}
+	}
+	if fm := vr.frontmatterPoster(canonName); fm != "" {
+		if u := vr.resolvePosterImage(fm, showW); u != "" {
+			return u
+		}
+	}
+	for _, ext := range []string{".poster.jpg", ".poster.png", ".poster.webp"} {
+		if u := vr.resolvePosterImage(canonName+ext, showW); u != "" {
+			return u
 		}
 	}
 	return ""
@@ -749,7 +825,7 @@ func (vr videoRenderer) renderVideo(w util.BufWriter, _ []byte, node ast.Node, e
 		if v.end > 0 {
 			fmt.Fprintf(w, ` data-end="%.3f"`, v.end)
 		}
-		if poster := vr.findPoster(canon); poster != "" {
+		if poster := vr.findPoster(canon, v.poster, showW); poster != "" {
 			fmt.Fprintf(w, ` poster="%s"`, esc(poster))
 		}
 		fmt.Fprintf(w, `><source src="%s" type="%s">`, esc(fileURL), esc(mime))

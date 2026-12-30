@@ -191,7 +191,7 @@ func parseEmbedOptions(label string, maxPx int) (px int, side string, named [][2
 			continue
 		}
 		if k, v, ok := strings.Cut(o, "="); ok {
-			named = append(named, [2]string{strings.ToLower(strings.TrimSpace(k)), strings.ToLower(strings.TrimSpace(v))})
+			named = append(named, [2]string{strings.ToLower(strings.TrimSpace(k)), strings.TrimSpace(v)})
 			continue
 		}
 		low := strings.ToLower(o)

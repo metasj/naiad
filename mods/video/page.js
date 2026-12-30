@@ -195,7 +195,9 @@ document.addEventListener("click", e => {
 // Resumable chunked uploader helper on /f/ (uses shared /s/uploads seam with 4 MB chunks).
 const upForm = document.getElementById("nv-chunk-form")
 if (upForm) {
-  const fileIn = upForm.querySelector('input[type="file"]')
+  const fileIn = upForm.querySelector('input[name="file"]') || upForm.querySelector('input[type="file"]')
+  const posterIn = upForm.querySelector('input[name="poster"]')
+  const autoPosterIn = upForm.querySelector('input[name="autoposter"]')
   const srcIn = upForm.querySelector('input[name="source"]')
   const capIn = upForm.querySelector('input[name="caption"]')
   const submitBtn = upForm.querySelector('button[type="submit"]')
@@ -204,6 +206,64 @@ if (upForm) {
   const prog = upForm.querySelector("progress")
   let activeID = null
   let aborted = false
+
+  // Extract a JPEG thumbnail frame locally in the browser (zero server ffmpeg).
+  const captureVideoThumb = file => new Promise(resolve => {
+    const url = URL.createObjectURL(file)
+    const v = document.createElement("video")
+    v.muted = true; v.playsInline = true; v.preload = "auto"
+    const done = blob => { URL.revokeObjectURL(url); resolve(blob) }
+    v.onerror = () => done(null)
+    v.onloadedmetadata = () => {
+      const target = Number.isFinite(v.duration) && v.duration > 0 ? Math.min(1.5, v.duration / 3) : 0
+      v.currentTime = target
+    }
+    v.onseeked = () => {
+      try {
+        const w = Math.min(v.videoWidth || 640, 960), h = Math.max(1, Math.round((v.videoHeight || 360) * w / (v.videoWidth || 640)))
+        const cv = document.createElement("canvas")
+        cv.width = w; cv.height = h
+        cv.getContext("2d").drawImage(v, 0, 0, w, h)
+        cv.toBlob(b => done(b), "image/jpeg", 0.84)
+      } catch { done(null) }
+    }
+    v.src = url
+  })
+
+  const uploadBlob = async (blob, filename, mime, source, caption, onProg) => {
+    const cr = await fetch("/s/uploads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ size: blob.size, filename, mime, source, caption }),
+    })
+    if (!cr.ok) throw new Error(await cr.text())
+    const { id, chunkSize = 4 << 20 } = await cr.json()
+    activeID = id
+    let off = 0, retries = 0
+    while (off < blob.size) {
+      if (aborted) throw new Error("Upload canceled.")
+      const chunk = blob.slice(off, Math.min(off + chunkSize, blob.size))
+      const pr = await fetch("/s/uploads/" + id, { method: "PATCH", headers: { "Upload-Offset": String(off) }, body: chunk }).catch(() => null)
+      if (!pr || pr.status === 409) {
+        if (++retries > MAX_RETRIES) throw new Error("Upload failed after repeated retries.")
+        await new Promise(r => setTimeout(r, 300 * retries))
+        if (aborted) throw new Error("Upload canceled.")
+        const hr = await fetch("/s/uploads/" + id, { method: "HEAD" }).catch(() => null)
+        if (!hr || !hr.ok) throw new Error("Upload interrupted.")
+        off = +(hr.headers.get("Upload-Offset") || 0)
+        continue
+      }
+      if (!pr.ok) throw new Error(await pr.text())
+      retries = 0
+      off = +(pr.headers.get("Upload-Offset") || (off + chunk.size))
+      if (onProg) onProg(off)
+    }
+    if (aborted) throw new Error("Upload canceled.")
+    const fr = await fetch("/s/uploads/" + id + "/finish", { method: "POST" })
+    activeID = null
+    if (!fr.ok) throw new Error(await fr.text())
+    return fr.json()
+  }
 
   cancelBtn?.addEventListener("click", async () => {
     aborted = true
@@ -224,46 +284,30 @@ if (upForm) {
     if (cancelBtn) cancelBtn.hidden = false
     try {
       say("Starting upload…")
-      const cr = await fetch("/s/uploads", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ size: file.size, filename: file.name, mime: file.type, source: srcIn?.value || "", caption: capIn?.value || "" }),
-      })
-      if (!cr.ok) throw new Error(await cr.text())
-      const { id, chunkSize = 4 << 20 } = await cr.json()
-      activeID = id
-      let off = 0, retries = 0
       if (prog) { prog.hidden = false; prog.max = file.size; prog.value = 0 }
-      while (off < file.size) {
-        if (aborted) throw new Error("Upload canceled.")
-        const chunk = file.slice(off, Math.min(off + chunkSize, file.size))
-        let pr = await fetch("/s/uploads/" + id, { method: "PATCH", headers: { "Upload-Offset": String(off) }, body: chunk }).catch(() => null)
-        if (!pr || pr.status === 409) {
-          if (++retries > MAX_RETRIES) throw new Error("Upload failed after repeated retries.")
-          await new Promise(r => setTimeout(r, 300 * retries))
-          if (aborted) throw new Error("Upload canceled.")
-          const hr = await fetch("/s/uploads/" + id, { method: "HEAD" }).catch(() => null)
-          if (!hr || !hr.ok) throw new Error("Upload interrupted.")
-          off = +(hr.headers.get("Upload-Offset") || 0)
-          continue
-        }
-        if (!pr.ok) throw new Error(await pr.text())
-        retries = 0
-        off = +(pr.headers.get("Upload-Offset") || (off + chunk.size))
+      const res = await uploadBlob(file, file.name, file.type, srcIn?.value || "", capIn?.value || "", off => {
         if (prog) prog.value = off
         say(`Uploaded ${Math.round((off * 100) / file.size)}%`)
+      })
+      let posterNote = ""
+      if (!aborted && res.mime?.startsWith("video/")) {
+        let thumbBlob = posterIn?.files?.[0] || null
+        let ext = thumbBlob ? (thumbBlob.name.match(/\.(?:jpe?g|png|webp)$/i)?.[0]?.toLowerCase() || ".jpg") : ".jpg"
+        if (!thumbBlob && autoPosterIn?.checked) {
+          say("Capturing thumbnail…")
+          thumbBlob = await captureVideoThumb(file)
+        }
+        if (thumbBlob && thumbBlob.size > 0) {
+          say("Uploading thumbnail…")
+          const pres = await uploadBlob(thumbBlob, `${res.title}.poster${ext}`, thumbBlob.type || "image/jpeg", srcIn?.value || "", `Thumbnail for ${res.title}`, null)
+          posterNote = ` (thumbnail: ${pres.title})`
+        }
       }
-      if (aborted) throw new Error("Upload canceled.")
-      say("Validating and saving…")
-      const fr = await fetch("/s/uploads/" + id + "/finish", { method: "POST" })
-      activeID = null
-      if (!fr.ok) throw new Error(await fr.text())
-      const res = await fr.json()
       say("")
       const a = document.createElement("a")
       a.href = res.url
       a.textContent = res.title
-      out.replaceChildren("Uploaded: ", a, res.warning ? " — " + res.warning : "")
+      out.replaceChildren("Uploaded: ", a, posterNote, res.warning ? " — " + res.warning : "")
     } catch (err) {
       if (activeID && !aborted) {
         await fetch("/s/uploads/" + activeID, { method: "DELETE" }).catch(() => {})

@@ -149,11 +149,15 @@ func TestVideoPreloadNoneCaptionsTranscriptAndSecurity(t *testing.T) {
 	if csp := w.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "media-src 'self'") {
 		t.Errorf("CSP missing media-src 'self': %q", csp)
 	}
+	wantPoster := `poster="/f/talk.webm.poster.jpg"`
+	if hasModule("images") {
+		wantPoster = `poster="/f/talk.webm.poster.jpg?w=960"`
+	}
 	for _, want := range []string{
 		`<figure class="naiad-video right" style="width:480px"`,
 		`<video controls preload="none" playsinline width="640" height="360"`,
 		`data-start="95.000" data-end="120.000"`,
-		`poster="/f/talk.webm.poster.jpg"`,
+		wantPoster,
 		`<source src="/f/talk.webm" type="video/webm">`,
 		`<track kind="captions" srclang="en" label="English" src="/s/vtt/talk.webm/en?rev=` + strconv.FormatInt(enPage.Rev, 10) + `" default>`,
 		`srclang="fr"`,
@@ -278,5 +282,57 @@ func TestVideoEdgeCasesAndEmbedPrecedence(t *testing.T) {
 	// Audio Ogg upload sets audio/ogg MIME.
 	if w, body := upload("Interview.ogg", append([]byte("OggS\x00\x02vorbis"), bytes.Repeat([]byte{0x11}, 32)...)); w.StatusCode != 201 || !strings.Contains(body, `"audio/ogg"`) {
 		t.Fatalf("audio ogg upload failed: status=%d body=%s", w.StatusCode, body)
+	}
+}
+
+func TestVideoPosterPrecedenceAndPrivacy(t *testing.T) {
+	s, do := setup(t)
+	s.files = t.TempDir()
+	ad := account(t, s, "ad", true)
+
+	os.WriteFile(filepath.Join(s.files, "lecture.webm"), makeSyntheticWebM(true), 0o600)
+	jpg := uploadTestJPEG(320, 180)
+	os.WriteFile(filepath.Join(s.files, "lecture.webm.poster.jpg"), jpg, 0o600)
+	os.WriteFile(filepath.Join(s.files, "FrontPoster.jpg"), jpg, 0o600)
+	os.WriteFile(filepath.Join(s.files, "CustomThumb.jpg"), jpg, 0o600)
+
+	wantQuery := ""
+	if hasModule("images") {
+		wantQuery = "?w=480"
+	}
+
+	// 1. Sidecar fallback when no frontmatter or explicit poster is set (320px sidebar -> ?w=480).
+	h, err := s.on("P1").render("![[lecture.webm|320|right]]\n")
+	if err != nil || !strings.Contains(string(h), `poster="/f/lecture.webm.poster.jpg`+wantQuery+`"`) {
+		t.Fatalf("sidecar poster mismatch: err=%v\n%s", err, h)
+	}
+
+	// 2. Video file-page frontmatter poster: overrides sidecar (640px -> ?w=960).
+	if _, _, err := s.save("lecture.webm", "---\ntype: file\nposter: FrontPoster.jpg\n---\n# lecture.webm\n", "ad", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	want640 := ""
+	if hasModule("images") {
+		want640 = "?w=960"
+	}
+	h, err = s.on("P2").render("![[lecture.webm|640]]\n")
+	if err != nil || !strings.Contains(string(h), `poster="/f/FrontPoster.jpg`+want640+`"`) {
+		t.Fatalf("frontmatter poster mismatch: err=%v\n%s", err, h)
+	}
+
+	// 3. Explicit poster= and thumb= embed options override frontmatter poster.
+	for _, opt := range []string{"poster=CustomThumb.jpg", "thumb=CustomThumb.jpg"} {
+		h, err = s.on("P3").render("![[lecture.webm|640|" + opt + "]]\n")
+		if err != nil || !strings.Contains(string(h), `poster="/f/CustomThumb.jpg`+want640+`"`) {
+			t.Fatalf("%s mismatch: err=%v\n%s", opt, err, h)
+		}
+	}
+
+	// 4. Deleting a poster's file page suppresses it and falls back cleanly (never leaks deleted image).
+	s.save("CustomThumb.jpg", "# CustomThumb.jpg\n", "ad", "", 0)
+	do("POST", "/s/deleted", ad, "title=CustomThumb.jpg&do=delete", "Content-Type", "application/x-www-form-urlencoded")
+	h, err = s.on("P4").render("![[lecture.webm|640|poster=CustomThumb.jpg]]\n")
+	if err != nil || strings.Contains(string(h), "CustomThumb.jpg") || !strings.Contains(string(h), `poster="/f/FrontPoster.jpg`+want640+`"`) {
+		t.Fatalf("deleted poster should fall back to frontmatter poster: err=%v\n%s", err, h)
 	}
 }
