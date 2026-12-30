@@ -1,0 +1,674 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"naiad/blobstore"
+)
+
+// ---- Shared Uploads Seam
+//
+// Provides resumable, constant-RAM (64 KB buffer) chunked uploads backed by the
+// 2-level SHA-256 sharded CAS store in package blobstore. Media modules (images,
+// video, audio, etc.) plug format validators in via registerUploadValidator and
+// resolve committed blobs via blobDiskPath without duplicating upload protocol
+// or disk-streaming logic.
+
+const (
+	uploadMaxBytes     = 1 << 30 // 1 GiB per file
+	uploadChunkMax     = 8 << 20 // 8 MiB per PATCH chunk (well inside pace() 1 min window)
+	uploadChunkDefault = 4 << 20 // 4 MiB suggested client chunk size
+	uploadStagingMax   = 4 << 30 // 4 GiB total uncommitted bytes on disk
+	uploadPerUserMax   = 8       // max concurrent in-flight upload sessions per user
+	uploadTTL          = 24 * time.Hour
+	uploadEmptyTTL     = 5 * time.Minute
+)
+
+const uploadSchema = `
+create table if not exists blob_files(
+  file   text primary key,
+  fold   text not null,
+  sha256 text not null,
+  mime   text not null,
+  size   integer not null,
+  meta   text not null default ''
+);
+create index if not exists blob_files_fold on blob_files(fold);
+create index if not exists blob_files_sha on blob_files(sha256);
+
+create table if not exists upload_sessions(
+  id       text primary key,
+  author   text not null,
+  filename text not null,
+  caption  text not null default '',
+  source   text not null default '',
+  created  integer not null
+);
+create index if not exists upload_sessions_author on upload_sessions(author);
+`
+
+// uploadCheck describes a validated staged upload accepted by a media module.
+type uploadCheck struct {
+	Ext     string // canonical extension including leading dot, e.g. ".jpg", ".webm"
+	MIME    string // canonical MIME type, e.g. "image/jpeg", "video/webm"
+	Tag     string // default file page tag, e.g. "image", "video"
+	Details string // extra markdown lines appended to the generated file page
+	Meta    string // optional JSON metadata saved in blob_files.meta
+	Warning string // optional non-fatal warning returned to the uploader
+	// CustomPage optionally builds the complete wiki page markdown for title.
+	CustomPage func(title, sha256 string, size int64, caption, source string) string
+}
+
+// uploadValidator inspects a staged file (already sought to offset 0).
+// Return (check, true, nil) to accept, (zero, false, nil) to pass to the next
+// validator, or (zero, true, err) to reject (use errUploadTooLarge for 413,
+// Refused("...") for 415 user-facing rejections, or another error for 500).
+type uploadValidator func(f *os.File, filename string, size int64) (uploadCheck, bool, error)
+
+var (
+	errUploadTooLarge    = errors.New("upload exceeds format limits")
+	errUploadUnsupported = errors.New("Unsupported file type.")
+	uploadValidators     []uploadValidator
+)
+
+func registerUploadValidator(v uploadValidator) {
+	uploadValidators = append(uploadValidators, v)
+}
+
+func init() {
+	register(Module{
+		Name:   "uploads",
+		Schema: uploadSchema,
+		Routes: func(s *Server, m *http.ServeMux) {
+			m.HandleFunc("POST /s/uploads", s.uploadCreate)
+			m.HandleFunc("HEAD /s/uploads/{id}", s.uploadStat)
+			m.HandleFunc("PATCH /s/uploads/{id}", s.uploadPatch)
+			m.HandleFunc("POST /s/uploads/{id}/finish", s.uploadFinish)
+			m.HandleFunc("DELETE /s/uploads/{id}", s.uploadAbort)
+		},
+	})
+}
+
+type blobHub struct {
+	store     *blobstore.Store
+	commitMu  sync.Mutex // serializes filename dedup/insert into blob_files
+	sweepMu   sync.Mutex
+	lastSweep time.Time
+}
+
+var blobHubs sync.Map // clean(s.files) -> *blobHub
+
+func (s *Server) blobHub() (*blobHub, error) {
+	if s.files == "" {
+		return nil, errors.New("This wiki has no folder for files.")
+	}
+	key := filepath.Clean(s.files)
+	if v, ok := blobHubs.Load(key); ok {
+		return v.(*blobHub), nil
+	}
+	bs, err := blobstore.Open(blobstore.Config{
+		RootDir:         filepath.Join(key, ".blobs"),
+		MaxUploadBytes:  uploadMaxBytes,
+		MaxChunkBytes:   uploadChunkMax,
+		MaxStagingBytes: uploadStagingMax,
+		StagingTTL:      uploadTTL,
+		EmptyTTL:        uploadEmptyTTL,
+		MaxPerVisitor:   uploadPerUserMax,
+	})
+	if err != nil {
+		return nil, err
+	}
+	h := &blobHub{store: bs}
+	actual, _ := blobHubs.LoadOrStore(key, h)
+	return actual.(*blobHub), nil
+}
+
+func (s *Server) maybeSweepUploads(h *blobHub) {
+	h.sweepMu.Lock()
+	if time.Since(h.lastSweep) < 10*time.Minute {
+		h.sweepMu.Unlock()
+		return
+	}
+	h.lastSweep = time.Now()
+	h.sweepMu.Unlock()
+	now := time.Now()
+	h.store.Sweep(now)
+	// Prune SQLite session rows whose backing staging record no longer exists.
+	rows, err := s.r.Query(`select id from upload_sessions where created < ?`, now.Add(-uploadEmptyTTL).Unix())
+	if err != nil {
+		return
+	}
+	var stale []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			if _, err := h.store.Stat(id); errors.Is(err, blobstore.ErrNotFound) {
+				stale = append(stale, id)
+			}
+		}
+	}
+	rows.Close()
+	for _, id := range stale {
+		_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
+	}
+}
+
+// ---- Shared media helpers (reused by uploads, mod_images, mod_images_crop, mod_video)
+
+// fileAccess checks whether the caller may read a file or derivative associated with title.
+// Deleted pages are hidden from non-moderators (ok=false) and served with no-store to moderators.
+func (s *Server) fileAccess(r *http.Request, title, normalCache string) (ok bool, cache string) {
+	cache = normalCache
+	if p, err := s.find(title); err == nil && p.Deleted {
+		if u := s.user(r); u == nil || !u.Moderator {
+			return false, ""
+		}
+		cache = "no-store"
+	}
+	return true, cache
+}
+
+// parseEmbedOptions parses pipe-separated media embed options following FORMAT.md:
+// positional width is read only from the first non-named token after skipping
+// left/right/thumb (and any caller-specified bare flag words such as loop/muted),
+// so numbers inside a caption never become a width.
+func parseEmbedOptions(label string, maxPx int, flagWords ...string) (px int, side string, named [][2]string, flags map[string]bool) {
+	sawPos := false
+	for raw := range strings.SplitSeq(label, "|") {
+		o := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), `\`))
+		if o == "" {
+			continue
+		}
+		if k, v, ok := strings.Cut(o, "="); ok {
+			named = append(named, [2]string{strings.ToLower(strings.TrimSpace(k)), strings.TrimSpace(v)})
+			continue
+		}
+		low := strings.ToLower(o)
+		switch low {
+		case "left", "right":
+			side = low
+			continue
+		case "thumb":
+			continue
+		}
+		isFlag := false
+		for _, fw := range flagWords {
+			if low == fw {
+				if flags == nil {
+					flags = map[string]bool{}
+				}
+				flags[low] = true
+				isFlag = true
+				break
+			}
+		}
+		if isFlag {
+			continue
+		}
+		if !sawPos {
+			sawPos = true
+			if v, err := strconv.Atoi(strings.TrimSuffix(low, "px")); err == nil && v > 0 {
+				px = min(v, maxPx)
+			}
+		}
+	}
+	return px, side, named, flags
+}
+
+// parseCropRect parses "x,y,w,h" pixel crop coordinates (reused by T3A images and mod/video).
+func parseCropRect(val string) ([4]int, bool) {
+	nums := strings.Split(val, ",")
+	if len(nums) != 4 {
+		return [4]int{}, false
+	}
+	var c [4]int
+	for i := range 4 {
+		n, err := strconv.Atoi(strings.TrimSpace(nums[i]))
+		if err != nil || n < 0 {
+			return [4]int{}, false
+		}
+		c[i] = n
+	}
+	if c[2] <= 0 || c[3] <= 0 {
+		return [4]int{}, false
+	}
+	return c, true
+}
+
+// cleanUploadStem turns a client filename into a safe wiki page stem (without extension).
+func cleanUploadStem(raw, fallback string) string {
+	base := raw
+	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+		base = base[i+1:]
+	}
+	if dot := strings.LastIndexByte(base, '.'); dot > 0 {
+		base = base[:dot]
+	}
+	name := cleanTitle(strings.Map(func(c rune) rune {
+		if strings.ContainsRune(`/\[]|#<>:`, c) || c < ' ' {
+			return ' '
+		}
+		return c
+	}, base))
+	name = strings.TrimLeft(name, ". ")
+	for len(name) > 120 {
+		r := []rune(name)
+		name = strings.TrimSpace(string(r[:len(r)-1]))
+	}
+	if name == "" {
+		return fallback
+	}
+	return name
+}
+
+func cleanSingleLine(v string) string {
+	return strings.Join(strings.Fields(strings.ToValidUTF8(v, "")), " ")
+}
+
+func formatBytes(n int64) string {
+	switch {
+	case n < 1<<20:
+		return fmt.Sprintf("%d KB", (n+1023)/1024)
+	case n < 1<<30:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	default:
+		return fmt.Sprintf("%.2f GB", float64(n)/(1<<30))
+	}
+}
+
+func filePageMarkdown(title, sha256Hex, tag, caption, source, details string, size int64) string {
+	if tag == "" {
+		tag = "file"
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "---\ntype: file\nfile: %q\n", strings.ReplaceAll(title, `"`, "'"))
+	if sha256Hex != "" {
+		fmt.Fprintf(&sb, "sha256: %q\n", sha256Hex)
+	}
+	fmt.Fprintf(&sb, "tags: [%s]\n---\n\n# %s\n\n![[%s]]\n\n", tag, title, title)
+	if caption != "" {
+		fmt.Fprintf(&sb, "- **Caption:** %s\n", caption)
+	}
+	if source != "" {
+		fmt.Fprintf(&sb, "- **Source:** %s\n", source)
+	}
+	if details != "" {
+		sb.WriteString(details)
+	} else {
+		fmt.Fprintf(&sb, "- **Size:** %s\n", formatBytes(size))
+	}
+	return sb.String()
+}
+
+// blobRecord describes a file stored in CAS via the uploads seam.
+type blobRecord struct {
+	File   string
+	SHA256 string
+	MIME   string
+	Size   int64
+	Meta   string
+}
+
+func (s *Server) findBlob(name string) (blobRecord, bool) {
+	if s.r == nil || name == "" || strings.ContainsAny(name, `/\`) || strings.HasPrefix(name, ".") {
+		return blobRecord{}, false
+	}
+	var rec blobRecord
+	err := s.r.QueryRow(
+		`select file, sha256, mime, size, meta from blob_files where fold=? or fold=? limit 1`,
+		fold(name), fold(cleanTitle(name)),
+	).Scan(&rec.File, &rec.SHA256, &rec.MIME, &rec.Size, &rec.Meta)
+	if err != nil {
+		return blobRecord{}, false
+	}
+	return rec, true
+}
+
+func (s *Server) blobDiskPath(name string) (diskPath string, rec blobRecord, ok bool) {
+	rec, ok = s.findBlob(name)
+	if !ok {
+		return "", blobRecord{}, false
+	}
+	h, err := s.blobHub()
+	if err != nil {
+		return "", blobRecord{}, false
+	}
+	p, err := h.store.BlobPath(rec.SHA256)
+	if err != nil {
+		return "", blobRecord{}, false
+	}
+	if _, err := os.Stat(p); err != nil {
+		return "", blobRecord{}, false
+	}
+	return p, rec, true
+}
+
+// serveBlobFile streams a CAS-backed file with Range support and deleted-page access control.
+func (s *Server) serveBlobFile(w http.ResponseWriter, r *http.Request, name string) bool {
+	rec, ok := s.findBlob(name)
+	if !ok {
+		return false
+	}
+	h, err := s.blobHub()
+	if err != nil {
+		return false
+	}
+	f, fi, err := h.store.OpenBlob(rec.SHA256)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	allowed, cache := s.fileAccess(r, rec.File, "max-age=86400")
+	if !allowed {
+		http.NotFound(w, r)
+		return true
+	}
+	if rec.MIME != "" {
+		w.Header().Set("Content-Type", rec.MIME)
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", cache)
+	http.ServeContent(w, r, rec.File, fi.ModTime(), f)
+	return true
+}
+
+func (s *Server) uploadCreate(w http.ResponseWriter, r *http.Request) {
+	u := s.user(r)
+	if u == nil {
+		http.Error(w, "Sign in first.", http.StatusUnauthorized)
+		return
+	}
+	h, err := s.blobHub()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotImplemented)
+		return
+	}
+	s.maybeSweepUploads(h)
+
+	var req struct {
+		Size     int64  `json:"size"`
+		Filename string `json:"filename"`
+		MIME     string `json:"mime"`
+		Caption  string `json:"caption"`
+		Source   string `json:"source"`
+	}
+	if v := r.Header.Get("Upload-Length"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 {
+			http.Error(w, "Invalid Upload-Length.", http.StatusBadRequest)
+			return
+		}
+		req.Size = n
+		req.Filename = r.Header.Get("Upload-Filename")
+		req.MIME = r.Header.Get("Upload-Mime")
+		req.Caption = r.Header.Get("Upload-Caption")
+		req.Source = r.Header.Get("Upload-Source")
+	} else {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil || req.Size <= 0 {
+			http.Error(w, "Invalid upload request.", http.StatusBadRequest)
+			return
+		}
+	}
+
+	// Per-visitor cap and lazy sweep of expired 0-byte/stale uploads live in blobstore (74bd49c).
+	sess, err := h.store.CreateFor(u.Name, req.Size, req.MIME)
+	if err != nil {
+		switch {
+		case errors.Is(err, blobstore.ErrTooLarge):
+			http.Error(w, "The file exceeds the 1 GB upload limit.", http.StatusRequestEntityTooLarge)
+		case errors.Is(err, blobstore.ErrTooManyUploads):
+			http.Error(w, "Too many uploads in progress. Finish or cancel an existing upload first.", http.StatusTooManyRequests)
+		case errors.Is(err, blobstore.ErrQuotaExceeded):
+			http.Error(w, "Upload staging quota exceeded. Try again later.", http.StatusInsufficientStorage)
+		default:
+			fail(w, err)
+		}
+		return
+	}
+	if _, err := s.w.Exec(
+		`insert into upload_sessions(id, author, filename, caption, source, created) values(?,?,?,?,?,?)`,
+		sess.ID, u.Name, strings.TrimSpace(req.Filename), strings.TrimSpace(req.Caption), strings.TrimSpace(req.Source), sess.Created,
+	); err != nil {
+		_ = h.store.Abort(sess.ID)
+		fail(w, err)
+		return
+	}
+	w.Header().Set("Location", "/s/uploads/"+sess.ID)
+	w.Header().Set("Upload-Offset", "0")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"id":        sess.ID,
+		"size":      sess.Size,
+		"offset":    sess.Offset,
+		"chunkSize": uploadChunkDefault,
+	})
+}
+
+type uploadSessionRow struct {
+	author, filename, caption, source string
+}
+
+func (s *Server) ownUpload(w http.ResponseWriter, r *http.Request) (id string, u *User, row uploadSessionRow, h *blobHub, ok bool) {
+	u = s.user(r)
+	if u == nil {
+		http.Error(w, "Sign in first.", http.StatusUnauthorized)
+		return "", nil, uploadSessionRow{}, nil, false
+	}
+	h, err := s.blobHub()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotImplemented)
+		return "", nil, uploadSessionRow{}, nil, false
+	}
+	id = r.PathValue("id")
+	err = s.r.QueryRow(`select author, filename, caption, source from upload_sessions where id=?`, id).
+		Scan(&row.author, &row.filename, &row.caption, &row.source)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.NotFound(w, r)
+		return "", nil, uploadSessionRow{}, nil, false
+	}
+	if err != nil {
+		fail(w, err)
+		return "", nil, uploadSessionRow{}, nil, false
+	}
+	if row.author != u.Name && !u.Moderator {
+		http.Error(w, "Forbidden.", http.StatusForbidden)
+		return "", nil, uploadSessionRow{}, nil, false
+	}
+	return id, u, row, h, true
+}
+
+func (s *Server) uploadStat(w http.ResponseWriter, r *http.Request) {
+	id, _, _, h, ok := s.ownUpload(w, r)
+	if !ok {
+		return
+	}
+	sess, err := h.store.Stat(id)
+	if err != nil {
+		_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Upload-Offset", strconv.FormatInt(sess.Offset, 10))
+	w.Header().Set("Upload-Length", strconv.FormatInt(sess.Size, 10))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) uploadPatch(w http.ResponseWriter, r *http.Request) {
+	id, _, _, h, ok := s.ownUpload(w, r)
+	if !ok {
+		return
+	}
+	off, err := strconv.ParseInt(r.Header.Get("Upload-Offset"), 10, 64)
+	if err != nil || off < 0 {
+		http.Error(w, "Missing or invalid Upload-Offset.", http.StatusBadRequest)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, uploadChunkMax+1024)
+	newOff, err := h.store.WriteChunk(id, off, r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		switch {
+		case errors.Is(err, blobstore.ErrNotFound):
+			_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
+			http.NotFound(w, r)
+		case errors.Is(err, blobstore.ErrOffsetMismatch):
+			w.Header().Set("Upload-Offset", strconv.FormatInt(newOff, 10))
+			http.Error(w, "Upload offset mismatch.", http.StatusConflict)
+		case errors.Is(err, blobstore.ErrTooLarge) || errors.As(err, &maxErr):
+			http.Error(w, "Chunk exceeds size limit.", http.StatusRequestEntityTooLarge)
+		case errors.Is(err, blobstore.ErrQuotaExceeded):
+			http.Error(w, "Staging disk quota exceeded.", http.StatusInsufficientStorage)
+		default:
+			fail(w, err)
+		}
+		return
+	}
+	w.Header().Set("Upload-Offset", strconv.FormatInt(newOff, 10))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) uploadFinish(w http.ResponseWriter, r *http.Request) {
+	id, u, row, h, ok := s.ownUpload(w, r)
+	if !ok {
+		return
+	}
+	sess, err := h.store.Stat(id)
+	if err != nil {
+		_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
+		http.NotFound(w, r)
+		return
+	}
+	var chosen uploadCheck
+	meta, err := h.store.FinishValidate(id, func(f *os.File) (string, error) {
+		for _, v := range uploadValidators {
+			if _, serr := f.Seek(0, io.SeekStart); serr != nil {
+				return "", serr
+			}
+			chk, matched, verr := v(f, row.filename, sess.Size)
+			if verr != nil {
+				return "", verr
+			}
+			if matched {
+				chosen = chk
+				return chk.MIME, nil
+			}
+		}
+		return "", errUploadUnsupported
+	})
+	if err != nil {
+		var refused Refused
+		switch {
+		case errors.Is(err, blobstore.ErrNotFound):
+			_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
+			http.NotFound(w, r)
+		case errors.Is(err, blobstore.ErrIncomplete):
+			http.Error(w, "Upload is incomplete.", http.StatusConflict)
+		case errors.Is(err, errUploadTooLarge):
+			_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
+			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+		case errors.Is(err, errUploadUnsupported) || errors.Is(err, blobstore.ErrDisallowedMIME) || errors.As(err, &refused):
+			_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
+			http.Error(w, err.Error(), http.StatusUnsupportedMediaType)
+		default:
+			// Unexpected I/O or server error: return 500 without leaking filesystem details.
+			fail(w, err)
+		}
+		return
+	}
+	_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
+
+	// Serialize dedup lookup, unique title selection, and insert so concurrent finishes
+	// for the same filename or SHA-256 never clobber an existing blob_files mapping.
+	h.commitMu.Lock()
+	var existingTitle string
+	if err := s.r.QueryRow(`select file from blob_files where sha256=? limit 1`, meta.SHA256).Scan(&existingTitle); err == nil && existingTitle != "" {
+		h.commitMu.Unlock()
+		if pg, err := s.find(existingTitle); err == nil && pg.Deleted {
+			http.Error(w, "This file was deleted from the wiki.", http.StatusConflict)
+			return
+		}
+		s.writeUploadResult(w, existingTitle, meta, true, chosen.Warning)
+		return
+	}
+
+	stem := cleanUploadStem(row.filename, "file")
+	title := stem + chosen.Ext
+	for i := 2; ; i++ {
+		_, blobExists := s.findBlob(title)
+		_, diskErr := os.Stat(filepath.Join(s.files, title))
+		_, pageErr := s.find(title)
+		if !blobExists && diskErr != nil && pageErr != nil {
+			break
+		}
+		title = fmt.Sprintf("%s %d%s", stem, i, chosen.Ext)
+	}
+
+	if _, err := s.w.Exec(
+		`insert into blob_files(file, fold, sha256, mime, size, meta) values(?,?,?,?,?,?)`,
+		title, fold(title), meta.SHA256, meta.MIME, meta.Size, chosen.Meta,
+	); err != nil {
+		h.commitMu.Unlock()
+		fail(w, err)
+		return
+	}
+	h.commitMu.Unlock()
+
+	if _, err := s.find(title); err != nil {
+		capText := cleanSingleLine(row.caption)
+		srcText := cleanSingleLine(row.source)
+		var body string
+		if chosen.CustomPage != nil {
+			body = chosen.CustomPage(title, meta.SHA256, meta.Size, capText, srcText)
+		} else {
+			body = filePageMarkdown(title, meta.SHA256, chosen.Tag, capText, srcText, chosen.Details, meta.Size)
+		}
+		if _, _, err := s.save(title, body, u.Name, "Uploaded", 0); err != nil {
+			fail(w, err)
+			return
+		}
+	}
+	s.writeUploadResult(w, title, meta, meta.Reused, chosen.Warning)
+}
+
+func (s *Server) writeUploadResult(w http.ResponseWriter, title string, meta blobstore.BlobMeta, reused bool, warning string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Location", pageURL(title))
+	w.WriteHeader(http.StatusCreated)
+	resp := map[string]any{
+		"title":   title,
+		"url":     pageURL(title),
+		"fileURL": "/f/" + url.PathEscape(title),
+		"sha256":  meta.SHA256,
+		"size":    meta.Size,
+		"mime":    meta.MIME,
+		"reused":  reused,
+	}
+	if warning != "" {
+		resp["warning"] = warning
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (s *Server) uploadAbort(w http.ResponseWriter, r *http.Request) {
+	id, _, _, h, ok := s.ownUpload(w, r)
+	if !ok {
+		return
+	}
+	_ = h.store.Abort(id)
+	_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
+	w.WriteHeader(http.StatusNoContent)
+}

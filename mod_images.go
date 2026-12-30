@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
@@ -37,11 +38,15 @@ import (
 
 func init() {
 	embedImage = func(s *Server, w util.BufWriter, target, label string, exist bool) {
-		px, side := imageOptions(label)
-		s.picture(w, target, px, side, exist)
+		sp := parseImageSpec(label)
+		s.picture(w, target, sp, exist)
 	}
 	sendImage = (*Server).file
+	registerUploadValidator(validateImageUpload)
 	register(Module{Name: "images",
+		Schema: imageCropSchema,
+		Start:  startImageCrops,
+		Index:  indexImageCrops,
 		Markdown: func(*Server, map[string]bool) []goldmark.Option {
 			return []goldmark.Option{goldmark.WithParserOptions(parser.WithASTTransformers(util.Prioritized(figures{}, 500))),
 				goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(figureRenderer{}, 199)))}
@@ -62,6 +67,7 @@ func init() {
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /f/{$}", s.filesPage)
 			m.HandleFunc("GET /s/images", s.images)
+			m.HandleFunc("GET /s/image-meta", s.imageMeta)
 			m.HandleFunc("POST /s/upload", s.upload)
 		}})
 }
@@ -81,8 +87,8 @@ var widths = []int{240, 480, 960, 1440}
 
 // dims is what a page needs to know of a picture. One that is big gets no smaller copies.
 type dims struct {
-	w, h, turn int
-	big        bool
+	w, h, turn    int
+	big, animated bool
 }
 
 var (
@@ -94,35 +100,96 @@ func fileName(t string) (string, bool) {
 	return t, imageRe.MatchString(t) && !strings.ContainsAny(t, `/\`) && !strings.HasPrefix(t, ".")
 }
 
-// original finds an image on disk. Names in links may use _ or a space.
-func (s *Server) original(name string) (string, dims, bool) {
+// original finds an image on disk (either flat in -files or CAS-backed via blob_files).
+// Names in links may use _ or a space. Returns (diskPath, canonicalTitle, dims, ok).
+func (s *Server) original(name string) (string, string, dims, bool) {
 	if name, ok := fileName(name); ok && s.files != "" {
-		for _, n := range []string{name, cleanTitle(name)} {
-			p := filepath.Join(s.files, n)
+		probe := func(p, canon string) (string, string, dims, bool) {
 			if d, ok := known.Load(p); ok {
-				return p, d.(dims), true
+				return p, canon, d.(dims), true
 			}
 			f, err := os.Open(p)
 			if err != nil {
-				continue
+				return "", "", dims{}, false
 			}
 			defer f.Close()
-			c, _, err := image.DecodeConfig(f)
+			c, kind, err := image.DecodeConfig(f)
 			if err != nil {
-				return p, dims{}, true
+				return p, canon, dims{}, true
 			}
 			f.Seek(0, 0)
 			head := make([]byte, 128<<10)
 			n, _ := io.ReadFull(f, head)
-			d := dims{c.Width, c.Height, orientation(head[:n]), tooBig(c, head[:n])}
+			d := dims{w: c.Width, h: c.Height, turn: orientation(head[:n]), big: tooBig(c, head[:n])}
 			if d.turn > 4 {
 				d.w, d.h = d.h, d.w
 			}
+			if kind == "gif" && !d.big {
+				f.Seek(0, 0)
+				d.animated = moving(f)
+			}
 			known.Store(p, d)
-			return p, d, true
+			return p, canon, d, true
+		}
+		for _, n := range []string{name, cleanTitle(name)} {
+			if p, canon, d, ok := probe(filepath.Join(s.files, n), n); ok {
+				return p, canon, d, true
+			}
+		}
+		if p, rec, ok := s.blobDiskPath(name); ok {
+			if p, canon, d, ok := probe(p, rec.File); ok {
+				return p, canon, d, true
+			}
 		}
 	}
-	return "", dims{}, false
+	return "", "", dims{}, false
+}
+
+// moving tells whether a GIF has a second picture. It reads the lengths of the blocks and decodes nothing: a
+// file of 2 MB can hold gigabytes of pictures.
+func moving(f io.Reader) bool {
+	r := bufio.NewReader(f)
+	var h [13]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil {
+		return false
+	}
+	colors := func(b byte) int {
+		if b&0x80 == 0 {
+			return 0
+		}
+		return 3 << (b&7 + 1)
+	}
+	r.Discard(colors(h[10]))
+	for n := 0; ; {
+		b, err := r.ReadByte()
+		switch {
+		case err != nil || b == 0x3B:
+			return false
+		case b == 0x21:
+			r.Discard(1)
+		case b == 0x2C:
+			if n++; n > 1 {
+				return true
+			}
+			var d [9]byte
+			if _, err := io.ReadFull(r, d[:]); err != nil {
+				return false
+			}
+			r.Discard(colors(d[8]) + 1)
+		default:
+			return false
+		}
+		for {
+			k, err := r.ReadByte()
+			if err != nil {
+				return false
+			}
+			if k == 0 {
+				break
+			}
+			r.Discard(int(k))
+		}
+	}
 }
 
 // tooBig tells whether reading a picture would take too much memory, more than about 200 MB. Two
@@ -213,9 +280,9 @@ func (t turned) At(x, y int) color.Color {
 
 // thumb gives the path of a copy of the wanted width. The first time, it reads the picture once
 // and makes the copies of all widths, each from the one before.
-func (s *Server) thumb(path string, d dims, want int) (string, error) {
+func (s *Server) thumb(path, canonName string, d dims, want int) (string, error) {
 	place := func(w int) string {
-		return filepath.Join(s.files, "thumb", strconv.Itoa(w), filepath.Base(path))
+		return filepath.Join(s.files, "thumb", strconv.Itoa(w), canonName)
 	}
 	if _, err := os.Stat(place(want)); err == nil {
 		return place(want), nil
@@ -255,7 +322,7 @@ func (s *Server) thumb(path string, d dims, want int) (string, error) {
 			out = turned{dst, d.turn, w, h}
 		}
 		var b bytes.Buffer
-		if strings.HasSuffix(strings.ToLower(path), ".png") || !dst.Opaque() {
+		if strings.HasSuffix(strings.ToLower(canonName), ".png") || !dst.Opaque() {
 			err = png.Encode(&b, out)
 		} else {
 			err = jpeg.Encode(&b, out, &jpeg.Options{Quality: 82})
@@ -331,29 +398,37 @@ func writeNew(path string, b []byte) error {
 	return os.Rename(f.Name(), path)
 }
 
-// file sends an image: the original, or with ?w= a smaller copy.
+// file sends an image (original, ?w= thumbnail, or ?s= cropped/turned derivative),
+// a source text, or any CAS-backed blob (e.g. video/audio) with Range support.
 func (s *Server) file(w http.ResponseWriter, r *http.Request) {
-	if name := r.PathValue("file"); textRe.MatchString(name) {
+	name := r.PathValue("file")
+	if textRe.MatchString(name) {
+		if s.serveBlobFile(w, r, name) {
+			return
+		}
 		s.textFile(w, r, name)
 		return
 	}
-	path, d, ok := s.original(r.PathValue("file"))
+	path, canonName, d, ok := s.original(name)
 	if !ok {
+		if s.serveBlobFile(w, r, name) {
+			return
+		}
 		http.NotFound(w, r)
 		return
 	}
-	cache := "max-age=86400"
-	if p, err := s.find(filepath.Base(path)); err == nil && p.Deleted {
-		if u := s.user(r); u == nil || !u.Moderator {
-			http.NotFound(w, r)
-			return
-		}
-		cache = "no-store"
+	allowed, cache := s.fileAccess(r, canonName, "max-age=86400")
+	if !allowed {
+		http.NotFound(w, r)
+		return
 	}
-	if want, _ := strconv.Atoi(r.FormValue("w")); want > 0 && want < d.w && !d.big && !strings.HasSuffix(strings.ToLower(path), ".gif") {
+	if s.serveCrop(w, r, path, canonName, d, cache) {
+		return
+	}
+	if want, _ := strconv.Atoi(r.FormValue("w")); want > 0 && want < d.w && !d.big && !strings.HasSuffix(strings.ToLower(canonName), ".gif") {
 		for _, x := range widths {
 			if x == want {
-				if t, err := s.thumb(path, d, want); err == nil {
+				if t, err := s.thumb(path, canonName, d, want); err == nil {
 					path = t
 				}
 			}
@@ -438,19 +513,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	if n := r.FormValue("name"); strings.TrimSpace(n) != "" {
 		name = n
 	}
-	name = cleanTitle(strings.Map(func(c rune) rune {
-		if strings.ContainsRune(`/\[]|#<>:`, c) || c < ' ' {
-			return ' '
-		}
-		return c
-	}, textRe.ReplaceAllString(imageRe.ReplaceAllString(name, ""), "")))
-	name = strings.TrimLeft(name, ". ")
-	for len(name) > 120 {
-		name = strings.TrimSpace(string([]rune(name)[:len([]rune(name))-1]))
-	}
-	if name == "" {
-		name = "image"
-	}
+	name = cleanUploadStem(textRe.ReplaceAllString(imageRe.ReplaceAllString(name, ""), ""), "image")
 	ending := kinds[kind]
 	if isTxt {
 		ending = ".txt"
@@ -461,7 +524,8 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		if err == nil && bytes.Equal(old, b) {
 			break // the same image again
 		}
-		if _, e := s.find(title); err != nil && e != nil {
+		_, blobExists := s.findBlob(title)
+		if _, e := s.find(title); err != nil && e != nil && !blobExists {
 			break
 		}
 		title = fmt.Sprintf("%s %d%s", name, i, ending)
@@ -471,16 +535,18 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.find(title); err != nil {
-		field := func(label, key string) string {
-			if v := strings.Join(strings.Fields(strings.ToValidUTF8(r.FormValue(key), "")), " "); v != "" {
-				return "- **" + label + ":** " + v + "\n"
-			}
-			return ""
-		}
-		t := "---\ntype: file\nfile: \"" + strings.ReplaceAll(title, `"`, "'") + "\"\ntags: [image]\n---\n\n# " + title + "\n\n![[" + title + "]]\n\n" +
-			field("Caption", "caption") + field("Source", "source") + fmt.Sprintf("- **Size:** %d × %d pixels, %s\n", c.Width, c.Height, bytesOf(len(b)))
+		capText := cleanSingleLine(r.FormValue("caption"))
+		srcText := cleanSingleLine(r.FormValue("source"))
+		var t string
 		if isTxt {
-			t = textPage(title, b, field("Source", "source"))
+			srcField := ""
+			if srcText != "" {
+				srcField = "- **Source:** " + srcText + "\n"
+			}
+			t = textPage(title, b, srcField)
+		} else {
+			details := fmt.Sprintf("- **Size:** %d × %d pixels, %s\n", c.Width, c.Height, formatBytes(int64(len(b))))
+			t = filePageMarkdown(title, "", "image", capText, srcText, details, int64(len(b)))
 		}
 		if _, _, err := s.save(title, t, u.Name, "Uploaded", 0); err != nil {
 			fail(w, err)
@@ -500,13 +566,6 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	io.WriteString(w, title)
 }
 
-func bytesOf(n int) string {
-	if n < 1<<20 {
-		return fmt.Sprintf("%d KB", (n+1023)/1024)
-	}
-	return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
-}
-
 // ---- Images in a page: ![[name.jpg|320|right]], with a paragraph in *italics* below as the caption
 
 var figureKind = ast.NewNodeKind("Figure")
@@ -522,16 +581,8 @@ func (f *figure) Dump(src []byte, level int) { ast.DumpHelper(f, src, level, nil
 
 // imageOptions reads what stands after the name: a width, and left or right.
 func imageOptions(label string) (px int, side string) {
-	if v := imageWidth(label); v > 0 {
-		px = min(v, 4000)
-	}
-	for o := range strings.SplitSeq(label, "|") {
-		switch low := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(o), `\`))); low {
-		case "left", "right":
-			side = low
-		}
-	}
-	return
+	sp := parseImageSpec(label)
+	return sp.Px, sp.Side
 }
 
 type figures struct{}
@@ -617,11 +668,11 @@ func (figureRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 	})
 }
 
-// picture writes the image of an embed, with smaller copies for the browser to choose from.
-func (s *Server) picture(w util.BufWriter, target string, px int, side string, exist bool) {
+// picture writes the image of an embed, with smaller copies and optional T3A crop/turn/flip derivatives.
+func (s *Server) picture(w util.BufWriter, target string, sp imageSpec, exist bool) {
 	esc := template.HTMLEscapeString
 	href := esc(pageURL(cleanTitle(target)))
-	path, d, ok := s.original(target)
+	_, canonName, d, ok := s.original(target)
 	if !ok {
 		class := ""
 		if !exist {
@@ -630,11 +681,12 @@ func (s *Server) picture(w util.BufWriter, target string, px int, side string, e
 		fmt.Fprintf(w, `<a href="%s"%s>%s</a>`, href, class, esc(target))
 		return
 	}
-	src := "/f/" + url.PathEscape(filepath.Base(path))
+	src := "/f/" + url.PathEscape(canonName)
 	about := s.page[strings.LastIndex(s.page, "/")+1:]
 	if stem := imageRe.ReplaceAllString(target, ""); fold(about) == fold(target) || fold(about) == fold(stem) {
 		href = esc(src) // on the picture's own page, to the full size
 	}
+	px, side := sp.Px, sp.Side
 	if px == 0 && side != "" {
 		px = 260
 	}
@@ -646,25 +698,41 @@ func (s *Server) picture(w util.BufWriter, target string, px int, side string, e
 		fmt.Fprintf(w, ` src="%s"></a>`, esc(src))
 		return
 	}
-	show := min(d.w, columnWide)
+	useXform := sp.hasTransform() && !d.big && !d.animated
+	outW, outH := d.w, d.h
+	if useXform {
+		_, _, rect := sp.outputDims(d)
+		outW, outH = rect.Dx(), rect.Dy()
+	}
+	show := min(outW, columnWide)
 	if px > 0 {
 		show = px
 	}
-	fmt.Fprintf(w, ` width="%d" height="%d" data-size="%d,%d"`, show, max(1, d.h*show/d.w), d.w, d.h) // data-size: the original, for marks on it
+	fmt.Fprintf(w, ` width="%d" height="%d" data-size="%d,%d"`, show, max(1, outH*show/outW), outW, outH) // data-size: displayed pixel dimensions
+	urlFor := func(w int) string {
+		if useXform {
+			return src + s.cropQuery(canonName, sp, w)
+		}
+		if w == 0 {
+			return src
+		}
+		return src + "?w=" + strconv.Itoa(w)
+	}
+	full := urlFor(0)
+	one := full
 	var set []string
-	one := src
-	if !strings.HasSuffix(strings.ToLower(path), ".gif") && !d.big {
+	if useXform || (!strings.HasSuffix(strings.ToLower(canonName), ".gif") && !d.big) {
 		for _, x := range widths {
-			if x < d.w {
-				u := src + "?w=" + strconv.Itoa(x)
+			if x < outW {
+				u := urlFor(x)
 				set = append(set, u+" "+strconv.Itoa(x)+"w")
-				if one == src && x >= show {
+				if one == full && x >= show {
 					one = u
 				}
 			}
 		}
-		if len(set) > 0 && d.w <= 2*widths[len(widths)-1] {
-			set = append(set, src+" "+strconv.Itoa(d.w)+"w")
+		if len(set) > 0 && outW <= 2*widths[len(widths)-1] {
+			set = append(set, full+" "+strconv.Itoa(outW)+"w")
 		}
 	}
 	if len(set) > 0 {
@@ -691,7 +759,7 @@ func (s *Server) images(w http.ResponseWriter, r *http.Request) {
 			l = append(l, h.Title)
 		}
 		for _, t := range l {
-			if _, _, ok := s.original(t); ok && !seen[t] && imageRe.MatchString(t) && len(out) < 8 {
+			if _, _, _, ok := s.original(t); ok && !seen[t] && imageRe.MatchString(t) && len(out) < 8 {
 				seen[t] = true
 				out = append(out, t)
 			}

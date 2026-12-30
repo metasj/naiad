@@ -164,6 +164,14 @@ const (
 	tooBusy  = `<p class="dim">The server is busy with other long pages. Please load this one again in a moment.</p>`
 )
 
+// The module images signs the addresses of cropped pictures in a preview. The second process needs the same key.
+const previewVar = "NAIAD_PREVIEW"
+
+var (
+	previewEnv  func() string
+	previewFrom func(string)
+)
+
 // aside lays out a text in a second process.
 func (s *Server) aside(text string) (template.HTML, error) {
 	key := sha256.Sum256([]byte(text))
@@ -174,8 +182,9 @@ func (s *Server) aside(text string) (template.HTML, error) {
 	if err != nil {
 		return "", err
 	}
+	signed := s.previewing && previewEnv != nil // its pictures have addresses that end soon, so it is not kept
 	ck := asideKey{key, s.page, state}
-	if h, ok := s.asideCache.get(ck); ok {
+	if h, ok := s.asideCache.get(ck); ok && !signed {
 		return h, nil
 	}
 	ctx, stop := context.WithTimeout(context.Background(), layoutWait)
@@ -186,7 +195,7 @@ func (s *Server) aside(text string) (template.HTML, error) {
 	case <-ctx.Done():
 		return tooBusy, nil
 	}
-	if h, ok := s.asideCache.get(ck); ok {
+	if h, ok := s.asideCache.get(ck); ok && !signed {
 		return h, nil
 	}
 	var db string
@@ -199,11 +208,14 @@ func (s *Server) aside(text string) (template.HTML, error) {
 	}
 	c := exec.CommandContext(ctx, program, "-db", db, "-files", s.files, "layout", s.page)
 	c.Env = append(os.Environ(), "GOMEMLIMIT="+strconv.Itoa(layoutData-96<<20), "NAIAD_LAYOUT=1")
+	if signed {
+		c.Env = append(c.Env, previewVar+"="+previewEnv())
+	}
 	c.Stdin = strings.NewReader(text)
 	out, err := c.Output()
 	if err == nil {
 		h := template.HTML(out)
-		if now, _ := s.state(); now == state {
+		if now, _ := s.state(); now == state && !signed {
 			s.asideCache.put(ck, h)
 		}
 		return h, nil
@@ -232,7 +244,12 @@ func layout(db, files, page string) error {
 	if err != nil {
 		return err
 	}
-	h, err := (&Server{Store: &Store{r: r, w: r}, files: files, page: page}).layOut(string(text))
+	s := &Server{Store: &Store{r: r, w: r}, files: files, page: page}
+	if k := os.Getenv(previewVar); k != "" && previewFrom != nil {
+		previewFrom(k)
+		s.previewing = true
+	}
+	h, err := s.layOut(string(text))
 	if err != nil || len(h) > layoutOutput {
 		return errors.Join(err, errors.New("no layout"))
 	}
@@ -262,7 +279,7 @@ var arriving = struct {
 
 // bounded limits what a request may hold: little from someone without an account, and only a few large texts at once.
 func (s *Server) bounded(w http.ResponseWriter, r *http.Request, serve func()) {
-	if r.URL.Path == "/s/upload" || r.URL.Path == "/s/batch" { // these have limits of their own
+	if r.URL.Path == "/s/upload" || r.URL.Path == "/s/batch" || r.URL.Path == "/s/uploads" || strings.HasPrefix(r.URL.Path, "/s/uploads/") { // these have limits of their own
 		serve()
 		return
 	}

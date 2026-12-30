@@ -172,11 +172,11 @@ func TestTurned(t *testing.T) {
 	exif := []byte("Exif\x00\x00II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00")
 	b := append([]byte{0xFF, 0xD8, 0xFF, 0xE1, 0, byte(len(exif) + 2)}, exif...)
 	os.WriteFile(filepath.Join(s.files, "t.jpg"), append(b, raw[2:]...), 0o600)
-	p, d, ok := s.original("t.jpg")
-	if !ok || d != (dims{300, 600, 6, false}) {
-		t.Fatal(d, ok)
+	p, canon, d, ok := s.original("t.jpg")
+	if !ok || canon != "t.jpg" || d != (dims{w: 300, h: 600, turn: 6}) {
+		t.Fatal(d, canon, ok)
 	}
-	out, err := s.thumb(p, d, 240)
+	out, err := s.thumb(p, canon, d, 240)
 	if err != nil {
 		t.Fatal(err)
 	}

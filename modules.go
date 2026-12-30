@@ -209,7 +209,7 @@ func asset(name string) ([]byte, bool) {
 				}
 				b = append(b, x...)
 			}
-		} else if err != nil && path.Ext(name) == ".woff2" {
+		} else if err != nil && (path.Ext(name) == ".woff2" || (path.Ext(name) == ".js" && name != "page.js" && name != "editor.js")) {
 			b, err = static.ReadFile(path.Join("mods", m.Name, name))
 		}
 	}

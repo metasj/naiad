@@ -170,7 +170,7 @@ hooks.kinds.push({name:"box",solid:true,
     return {from:l.from,to:doc.line(last).to,last}},
   widget:(b,state)=>new Box(state.sliceDoc(b.from,b.to),inline)})
 hooks.kinds.push({name:"nav",solid:true,
-  match(doc,l){const m=l.text.startsWith("![[")&&l.text.match(NAV);return m&&!PIC.test(m[1].trim())?{from:l.from,to:l.to,file:m[1].trim()}:null},
+  match(doc,l){const m=l.text.startsWith("![[")&&l.text.match(NAV);return m&&!PIC.test(m[1].trim())&&!/\.(?:webm|mp4|ogv|ogg)$/i.test(m[1].trim())?{from:l.from,to:l.to,file:m[1].trim()}:null},
   widget:b=>new Nav(b.file,inline)})
 hooks.buttons.push({name:"box",label:"Box",title:"Add an infobox or a navigation box",after:"table",
   run:ed=>{ed.leave();choose(ed.view,document.querySelector("#tb [data-do=box]").getBoundingClientRect())}})
