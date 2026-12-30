@@ -38,6 +38,11 @@ func TestEmbeddedPage(t *testing.T) {
 	if strings.Count(b, `class="embed"`) != 1 || strings.Contains(b, "tags:") || strings.Count(b, `id="Start"`) != 1 {
 		t.Error("shown too often, or with its details or the same heading twice\n", b)
 	}
+	put("Noted", "Own.[^1]\n\n![[Omn/Whale]]\n\n[^1]: Of this page.\n")
+	put("Omn/Whale", "# Whale\n\nBig.[^1]\n\n[^1]: Of the whale.\n")
+	if b = main("/w/Noted"); strings.Count(b, `id="fn:1"`) != 1 || strings.Count(b, `href="#Omn.2FWhale-fn:1"`) != 1 || strings.Count(b, `id="Omn.2FWhale-fn:1"`) != 1 {
+		t.Error("the notes of the two pages are mixed up\n", b)
+	}
 	put("Omn", "New words.\n")
 	if b = main("/w/index"); !strings.Contains(b, "New words.") || strings.Contains(b, "Old words.") || !strings.Contains(b, `<a href="/w/Omn">Omn</a></h2>`) {
 		t.Error("the shown page is not the current one\n", b)

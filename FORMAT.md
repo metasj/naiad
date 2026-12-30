@@ -15,6 +15,8 @@ Four marks say how far a rule is: **in use**; **next**, which is agreed and buil
   - `page=N` — 1-based page number for multi-page documents, as in `![[book.pdf|400|page=12]]`.
 - Any editor that changes one option (such as width or placement) keeps all other options untouched.
 
+**A page inside another** (**proposed**). `![[Title]]`, alone on its line, shows the current text of that page there, under a heading that leads to it. Its links mean what they mean on the page itself. A page shown this way shows no further pages, only links to them. A program that can't do this shows a link.
+
 **Fragments for time and regions** (**planned**). Links, embeds and annotations point at a moment in audio or video or a region of an image using W3C Media Fragments:
 
 - `#t=95` or `#t=95,120` — seconds (start, or start and end), as in `[[talk.webm#t=95|at 1:35]]` or `![[talk.webm#t=95|440]]`.

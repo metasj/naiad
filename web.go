@@ -268,7 +268,11 @@ func (s *Server) layOut(text string, more ...func(body, src string) goldmark.Opt
 	if err != nil {
 		return "", err
 	}
-	opts := []goldmark.Option{goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.Footnote, extension.TaskList),
+	var notes goldmark.Extender = extension.Footnote
+	if s.embedded { // the page around it has notes of its own, which begin with 1 too
+		notes = extension.NewFootnote(extension.WithFootnoteIDPrefix(strings.ReplaceAll(slug(s.page), "%", ".") + "-"))
+	}
+	opts := []goldmark.Option{goldmark.WithExtensions(extension.Table, extension.Strikethrough, notes, extension.TaskList),
 		goldmark.WithParserOptions(parser.WithAutoHeadingID(), parser.WithInlineParsers(util.Prioritized(&wikilink.Parser{}, 199)), parser.WithASTTransformers(util.Prioritized(pictures{}, 100))),
 		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(linkRenderer{s, exist, to}, 199)))}
 	for _, m := range modules {
