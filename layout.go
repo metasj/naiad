@@ -59,6 +59,15 @@ func heavy(text string) bool {
 	if len(text) > plainText {
 		return true
 	}
+	sheets := hasModule("sheets")
+	if sheets {
+		if strings.Contains(text, "![[d:") {
+			return true
+		}
+		if head, _ := split(text); strings.Contains(head, "columns:") {
+			return true
+		}
+	}
 	marks, cells, width, target := 0, 0, 0, 0
 	for line := range strings.Lines(text) {
 		for i := 0; i < len(line); i++ {
@@ -76,6 +85,9 @@ func heavy(text string) bool {
 			width = 0
 		case strings.Contains(l, "-") && strings.Trim(l, "|-: \t\r\n") == "": // every row of a table is filled up to its width
 			width = max(width, strings.Count(l, "|")+1)
+		}
+		if sheets && width > 0 && strings.Contains(line, "`=") {
+			return true
 		}
 		cells += width
 	}
