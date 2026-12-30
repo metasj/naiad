@@ -79,9 +79,6 @@ func open(path string, cacheMB int) (*Store, error) {
 			return nil, err
 		}
 	}
-	if err = (&Store{w, w}).move(true); err != nil {
-		return nil, err
-	}
 	for _, m := range modules {
 		if m.Start != nil {
 			if err = m.Start(&Store{w, w}); err != nil {
@@ -89,38 +86,8 @@ func open(path string, cacheMB int) (*Store, error) {
 			}
 		}
 	}
-	if err = (&Store{w, w}).move(false); err != nil {
-		return nil, err
-	}
 	r, err := openReaders(path, cacheMB*3/4, readers)
 	return &Store{r, w}, err
-}
-
-// move brings the names in an older wiki file up to date: first the titles, which modules read when they
-// start, and then what modules themselves have to move.
-func (s *Store) move(titles bool) error {
-	tx, err := s.w.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if titles {
-		if err = oldCharters(tx); err == nil { // it still needs the old names
-			err = moveNames(tx)
-		}
-		if err != nil {
-			return err
-		}
-		return tx.Commit()
-	}
-	for _, m := range modules {
-		if m.Move != nil {
-			if err = m.Move(tx); err != nil {
-				return err
-			}
-		}
-	}
-	return tx.Commit()
 }
 
 func dsn(path, extra string, cache int) string {

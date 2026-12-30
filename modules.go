@@ -23,7 +23,6 @@ type Module struct {
 	Name     string
 	Schema   string                                                                           // its own tables
 	Start    func(s *Store) error                                                             // brings an older wiki file up to date
-	Move     func(tx *sql.Tx) error                                                           // gives pages of an older wiki file their new names
 	Index    func(tx *sql.Tx, page int64, title, text string) error                           // the current text of a page has gone into links, tags and search
 	Exist    func(s *Store, names []string, have map[string]bool) error                       // marks more names as having something to show
 	Follow   func(*Server, []string, map[string]bool, map[string]string) error                // adds to what leads found: the title, or title#section, that a name stands for

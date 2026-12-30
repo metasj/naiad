@@ -22,7 +22,7 @@ import (
 // ---- Short entries
 //
 // Many entries of an old encyclopedia are definitions of a line or two, lost on a page of their own.
-// A subwiki whose charter says "definitions under: 200 words" shows them in the company they have in
+// A subwiki whose charter says "columns: 200" shows them in the company they have in
 // print: the address of an entry opens a page with its neighbours, and marks the one asked for.
 // Only the view changes. Each entry stays a page with its own text, address and history, and
 // ?alone shows it by itself, with its comments.
@@ -32,7 +32,7 @@ const (
 	shortAge  = time.Hour
 )
 
-var shortLine = regexp.MustCompile(`(?m)^(?:columns|definitions under):[ \t]*(\d+)`)
+var shortLine = regexp.MustCompile(`(?m)^columns:[ \t]*(\d+)`)
 
 func init() {
 	register(Module{Name: "short", View: showShort,

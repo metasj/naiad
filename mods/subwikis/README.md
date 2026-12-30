@@ -47,5 +47,3 @@ Salience is log10(length in bytes) - 2, and at least 0: 1 for a text of 1,000 by
 **Moving a wiki.** Write the articles about the works, then run `naiad subwikis FILE ...`. The files have the lines of `import-history` with one more field, `subwiki`. Versions that the wiki has are moved and keep their id. Others are added. The page itself, with its comments, goes to the first work named for its title. Versions that no line names stay at the old title. Running it again changes nothing. An old address such as `/w/Wheat?rev=ID` still opens that version.
 
 **Plain names.** `naiad rename-subwiki "Encyclopédie méthodique" Methodique fr` gives all pages under a page a new first name and takes `fr/` out of their titles. What repeats the name goes too: `Mort (Méthodique, Physique)` is `Methodique/Mort (Physique)`. Addresses and links with the old titles still work.
-
-**Older wikis** had this page at `subwiki:Britannica`, with `kind: source`, `draws on:` and `definitions under: 200 words`. The program gives them the new names when it opens the file, and old addresses and links still work.

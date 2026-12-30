@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"html/template"
 	"math/rand/v2"
 	"net/http"
@@ -31,13 +30,7 @@ import (
 
 const shortKinds = "td"
 
-// oldPrefix gives what the beginning of a title became. Links, files and programs may still have the
-// old one, so cleanTitle reads both. A module adds its own.
-var oldPrefix = map[string]string{"tag": "t:"}
-
-// oldCharters marks the pages of an older wiki that made subwikis by their titles.
-var oldCharters = func(tx *sql.Tx) error { return nil }
-
+// newPrefix gives the title that an address names, and takes the spaces after the letter of a tag or an item out.
 func newPrefix(t string) string {
 	if len(t) > 3 && t[0] == '/' && t[2] == '/' { // an address
 		if strings.Contains(shortKinds, t[1:2]) {
@@ -46,13 +39,8 @@ func newPrefix(t string) string {
 			return t[3:]
 		}
 	}
-	if i := strings.IndexByte(t, ':'); i > 0 && i < 10 && len(t) > i+1 {
-		if hasShort(t) {
-			return t[:2] + strings.TrimSpace(t[2:])
-		}
-		if p, ok := oldPrefix[strings.ToLower(t[:i])]; ok {
-			return p + strings.TrimSpace(t[i+1:])
-		}
+	if hasShort(t) {
+		return t[:2] + strings.TrimSpace(t[2:])
 	}
 	return t
 }
@@ -117,72 +105,6 @@ func shortRoutes(m *http.ServeMux, view, write http.HandlerFunc) {
 		m.HandleFunc("POST "+p+"{title...}", as(write))
 		m.HandleFunc("PUT "+p+"{title...}", as(write))
 	}
-}
-
-// moveNames gives the pages of an older wiki their new titles. Links follow, because they lead to the name.
-func moveNames(tx *sql.Tx) error {
-	for old := range oldPrefix {
-		rows, err := tx.Query(`select p.id, p.title, n.id, n.name from names n left join pages p on p.name=n.id where n.name>? and n.name<?`, old+":", old+";")
-		if err != nil {
-			return err
-		}
-		type row struct {
-			page  sql.NullInt64
-			title sql.NullString
-			id    int64
-			name  string
-		}
-		var l []row
-		for rows.Next() {
-			var x row
-			if err = rows.Scan(&x.page, &x.title, &x.id, &x.name); err != nil {
-				return err
-			}
-			l = append(l, x)
-		}
-		if err = rows.Err(); err != nil {
-			return err
-		}
-		for _, x := range l {
-			to, err := nameID(tx, fold(x.name))
-			if err != nil {
-				return err
-			}
-			if _, err = tx.Exec(`insert or ignore into links select ?, page from links where name=?`, to, x.id); err != nil {
-				return err
-			}
-			if _, err = tx.Exec(`delete from links where name=?`, x.id); err != nil {
-				return err
-			}
-			if !x.page.Valid {
-				continue
-			}
-			title := cleanTitle(x.title.String)
-			if err = makeWay(tx, title); err != nil {
-				return err
-			}
-			if _, err = tx.Exec(`update pages set title=?, name=? where id=?`, title, to, x.page.Int64); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// makeWay moves a page that already has a title which another page needs.
-func makeWay(tx *sql.Tx, title string) error {
-	p, err := findIn(tx, title)
-	if err == sql.ErrNoRows {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	to := p.Title + " (page)"
-	name, err := nameID(tx, fold(to))
-	if err == nil {
-		_, err = tx.Exec(`update pages set title=?, name=? where id=?`, to, name, p.ID)
-	}
-	return err
 }
 
 // with gives an address with one value of its query added, or taken out if it is there.

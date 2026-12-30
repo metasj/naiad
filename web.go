@@ -177,7 +177,7 @@ func basicImage(_ *Server, w util.BufWriter, target, label string, _ bool) {
 }
 
 // fixedPrefixes lists page prefixes whose titles are referenced by other pages and cannot be renamed.
-var fixedPrefixes = []string{"t:", "source:"}
+var fixedPrefixes = []string{"t:"}
 
 func hasFixedPrefix(t string) bool {
 	f := fold(t)

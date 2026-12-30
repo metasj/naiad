@@ -21,5 +21,3 @@ Needs `languages`, and with it `subwikis`. A text taken over from a book begins 
 - `hide` lists the sentences of the articles that this page makes needless. It may be empty. All others are kept, below the text.
 
 An article from a work without these lines looks as before. Only moderators can change such a page, because its top reaches thousands of articles.
-
-Older wikis had this on pages of its own, such as `source:Britannica 3rd Ed`, with `of`, `in`, `short` and `says`. The program moves what they say to the pages of the works when it opens the file, and leaves a link at the old title.

@@ -49,7 +49,7 @@ func TestShort(t *testing.T) {
 			t.Fatal(u, w.StatusCode, b)
 		}
 	}
-	change("/w/Britannica", strings.Replace(charter, "published\n", "published\ndefinitions under: 200 words\n", 1))
+	change("/w/Britannica", strings.Replace(charter, "published\n", "published\ncolumns: 200\n", 1))
 	made()
 	_, b := do("GET", "/w/Britannica/Steris", "", "")
 	for _, want := range []string{`class="defs"`, "vol. 17, pp. 2–3", `id="hit"`, ">STERIS</a>, a plant", ">STERN</a>-Mast", ">STOF</a>", "Zinc to Zinc"} {
@@ -111,7 +111,7 @@ func TestShortLinks(t *testing.T) {
 func TestShortLanguageNames(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", true)
-	do("PUT", "/w/Brockhaus", ann, "---\nkind: published\ndefinitions under: 200 words\n---\nTexts as published.\n")
+	do("PUT", "/w/Brockhaus", ann, "---\nkind: published\ncolumns: 200\n---\nTexts as published.\n")
 	const work = "Brockhaus, 14. Auflage"
 	var in []string
 	for i, x := range []string{"Aal", "Abart", "Abend", "Achse"} {

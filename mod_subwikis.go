@@ -39,7 +39,6 @@ import (
 // A line at the top of its page can say more. "kind: published" says that the pages under it hold texts
 // published elsewhere: every edit is a correction of the transcription and keeps the date of the text.
 // "kind: view" is for a look at other works, with "draws: Britannica, Encyclopedie" and "before: 1800".
-// Older wikis had this page at subwiki:Britannica, and "kind: source" for published texts.
 //
 // Pages with the same title under different pages are about one topic. /w/Wheat leads to the topic when the
 // wiki has no page Wheat that stands alone.
@@ -91,7 +90,6 @@ func init() {
 		return titlesOf(rows)
 	}
 	notArticles = `select page from charters`
-	oldPrefix["subwiki"], oldCharters = "", moveCharters
 	register(Module{Name: "subwikis", Schema: subwikiSchema,
 		Index: indexTopic, Exist: topicsExist, Suggest: suggestTopics, Missing: showTopic, Data: subwikiData, View: subwikiView, Markdown: liveMarkdown,
 		Saved: func(tx *sql.Tx, p *Page, was int64) error {
@@ -152,9 +150,6 @@ func init() {
 			return err
 		},
 		Routes: func(s *Server, m *http.ServeMux) {
-			m.HandleFunc("GET /subwikis", func(w http.ResponseWriter, r *http.Request) { // where lists were before
-				http.Redirect(w, r, pageURL("Contents"), http.StatusFound)
-			})
 			m.HandleFunc("/{title...}", s.everywhere)
 			m.HandleFunc("POST /s/elsewhere", func(w http.ResponseWriter, r *http.Request) {
 				c := &http.Cookie{Name: "elsewhere", Value: "1", Path: "/", MaxAge: 365 * 24 * 3600, SameSite: http.SameSiteLaxMode, HttpOnly: true}
@@ -163,15 +158,6 @@ func init() {
 				}
 				http.SetCookie(w, c)
 				http.Redirect(w, r, nextPage(r.FormValue("next")), http.StatusSeeOther)
-			})
-			m.HandleFunc("GET /subwikis/{name}", func(w http.ResponseWriter, r *http.Request) {
-				all, _ := s.subwikis()
-				of := renamed(all, cleanTitle(r.PathValue("name")))
-				to := pageURL(contentsOf(of))
-				if t, ok := strings.CutPrefix(r.FormValue("after"), fold(of)+"/"); ok {
-					to += "?from=" + url.QueryEscape(t)
-				}
-				http.Redirect(w, r, to, http.StatusFound)
 			})
 		},
 		Usage: `  subwikis FILE ...   move or load versions into the subwikis that a .jsonl or .jsonl.gz file names; needs their charters
@@ -222,7 +208,7 @@ func charterText(title, text string) bool {
 	return !strings.Contains(title, "/") && charterRe.MatchString(head)
 }
 
-var workSetting = regexp.MustCompile(`(?m)^(?:kind|title|language|curators|draws|draws on|before):.*$`)
+var workSetting = regexp.MustCompile(`(?m)^(?:kind|title|language|curators|draws|before):.*$`)
 
 // workSettings are the lines at the top of a page that hold for all pages under it.
 func workSettings(text string) string {
@@ -235,73 +221,11 @@ func isCharter(tx *sql.Tx, page int64) (is bool, err error) {
 	return
 }
 
-// moveCharters says at the top of each charter of an older wiki that it is one. moveNames then gives it its new title.
-func moveCharters(tx *sql.Tx) error {
-	rows, err := tx.Query(`select p.id, r.text from names n join pages p on p.name=n.id join revisions r on r.id=p.rev where n.name>'subwiki:' and n.name<'subwiki;'`)
-	if err != nil {
-		return err
-	}
-	texts := map[int64]string{}
-	for rows.Next() {
-		var id int64
-		var b []byte
-		if err = rows.Scan(&id, &b); err != nil {
-			return err
-		}
-		if texts[id], err = unpack(b); err != nil {
-			return err
-		}
-	}
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	for id, old := range texts {
-		text := newSettings(old)
-		if text != old {
-			r, err := tx.Exec(`insert into revisions(page,time,author,comment,size,text) values(?,?,'import','New names of settings',?,?)`, id, time.Now().Unix(), len(text), pack(text))
-			if err != nil {
-				return err
-			}
-			rev, _ := r.LastInsertId()
-			if _, err = tx.Exec(`update pages set rev=? where id=?`, rev, id); err != nil {
-				return err
-			}
-		}
-		if _, err = tx.Exec(`insert or ignore into charters values(?)`, id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-var oldKindRe = regexp.MustCompile(`(?m)^kind:.*\n`)
-var oldDrawsRe = regexp.MustCompile(`(?m)^draws on:`)
-var oldColumnsRe = regexp.MustCompile(`(?m)^definitions under:[ \t]*(\d+).*$`)
-var charterTagRe = regexp.MustCompile(`(?m)^tags:[ \t]*\[?charter\]?[ \t]*\n`)
-
-// newSettings writes the top of an older charter in the words used now.
-func newSettings(text string) string {
-	head, body := split(text)
-	kind := ""
-	if kindRe.MatchString(head) {
-		kind = "kind: published\n"
-	} else if viewRe.MatchString(head) {
-		kind = "kind: view\n"
-	}
-	head = strings.TrimSpace(oldKindRe.ReplaceAllString(head+"\n", ""))
-	head = oldColumnsRe.ReplaceAllString(oldDrawsRe.ReplaceAllString(head, "draws:"), "columns: $1")
-	head = charterTagRe.ReplaceAllString(head+"\n", "")
-	if head = kind + strings.TrimLeft(head, "\n"); head != "" {
-		head = "---\n" + head + "---\n"
-	}
-	return head + strings.TrimLeft(body, "\n")
-}
-
-var charterRe = regexp.MustCompile(`(?m)^kind:[ \t]*(published|view|source|overlay)[ \t]*$`)
-var kindRe = regexp.MustCompile(`(?m)^kind:[ \t]*(published|source)[ \t]*$`)
-var viewRe = regexp.MustCompile(`(?m)^kind:[ \t]*(view|overlay)[ \t]*$`)
+var charterRe = regexp.MustCompile(`(?m)^kind:[ \t]*(published|view)[ \t]*$`)
+var kindRe = regexp.MustCompile(`(?m)^kind:[ \t]*published[ \t]*$`)
+var viewRe = regexp.MustCompile(`(?m)^kind:[ \t]*view[ \t]*$`)
 var curatorsRe = regexp.MustCompile(`(?m)^curators:[ \t]*(.+)$`)
-var drawsOnRe = regexp.MustCompile(`(?m)^draws(?: on)?:[ \t]*(.+)$`)
+var drawsOnRe = regexp.MustCompile(`(?m)^draws:[ \t]*(.+)$`)
 var beforeRe = regexp.MustCompile(`(?m)^before:[ \t]*["']?(\d{4})\b`)
 
 // commaList reads "ann, bob" or [ann, bob] from the line of a charter.

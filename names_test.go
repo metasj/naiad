@@ -10,82 +10,24 @@ import (
 	"testing"
 )
 
-// A wiki file from before the short names opens with the new ones, and the old addresses and links still lead right.
-func TestOlderNames(t *testing.T) {
-	f := filepath.Join(t.TempDir(), "t.db")
-	st, err := open(f, 8)
-	if err != nil {
-		t.Fatal(err)
-	}
-	work := "Encyclopædia Britannica, third edition"
-	b := st.bulk()
-	for _, x := range [][2]string{
-		{"Britannica", "---\nkind: source\ndefinitions under: 200 words\ntags: [charter]\n---\n# Britannica\n\nTexts as published. See [[tag:grain]].\n"},
-		{"Britannica/Wheat", "---\ntags: [grain]\n---\n# Wheat\n*Transcribed.*\n\n[[" + work + "]], vol. 18, p. [2](https://x.org/2). Published 1797. Transcribed by Jim.\n\nA grain, [[tag:grain]], [[Britannica]].\n"},
-		{"Britannica/Britannica", "# Britannica\n\nA plant.\n"},
-		{"Britannica/" + work, "---\ntags: [works]\n---\n# " + work + "\n\nEighteen volumes.\n\n## Volumes\n\nMany.\n"},
-		{"source:Britannica 3rd Ed", "---\nof: " + work + "\nin: Britannica\nshort: 3rd Ed.\nsays:\n  - Transcribed by Jim\n---\n# Britannica, 3rd Ed.\n\nHow the texts came here.\n"},
-		{"/t/grain", "---\ntags: crops\n---\n# Grain\n"},
-		{"Page", "[[subwiki:Britannica]], [[tag:grain]], [[source:Britannica 3rd Ed]]\n"},
-	} {
-		if err := b.add(x[0], x[1]); err != nil {
-			t.Fatal(err)
+// The names from before the short ones have no meaning now: they are titles like any other.
+func TestNoOlderNames(t *testing.T) {
+	s, do := setup(t)
+	imported(t, s, "Britannica", "---\nkind: source\n---\nTexts.\n")
+	imported(t, s, "Britannica/Wheat", "---\ntags: [grain]\n---\n# Wheat\n\n[[tag:grain]], [[t:grain]], [[subwiki:Britannica]], [[source:Work]]\n")
+	for path, want := range map[string]int{"/w/tag:grain": 404, "/w/subwiki:Britannica": 404, "/w/source:Work": 404, "/w/t:grain": 302, "/t/grain": 200} {
+		if w, _ := do("GET", path, "", ""); w.StatusCode != want {
+			t.Errorf("%s answers %d, not %d", path, w.StatusCode, want)
 		}
 	}
-	b.done()
-	for _, x := range [][2]string{{"Britannica", "subwiki:Britannica"}, {"/t/grain", "tag:grain"}} {
-		if _, err := st.w.Exec(`update names set name=lower(?2) where name=lower(?1)`, x[0], x[1]); err != nil {
-			t.Fatal(err)
-		}
-		st.w.Exec(`update pages set title=?2 where title=?1`, x[0], x[1])
+	if _, b := do("GET", "/w/Britannica/Wheat", "", ""); strings.Count(b, `class="new"`) != 3 {
+		t.Error("the links with old names should be red:", b[strings.Index(b, "<article"):])
 	}
-	if _, err := st.w.Exec(`insert into names(name) values('britannica')`); err != nil { // the topic of the plant had this one
-		t.Fatal(err)
+	if all, err := s.subwikis(); err != nil || len(all) != 1 || all[0].Source {
+		t.Error("kind: source is still read:", all, err)
 	}
-	st.w.Exec(`update topics set name=(select id from names where name='britannica') where page=(select id from pages where title='Britannica/Britannica')`)
-	st.w.Exec(`drop table charters`)
-	st.w.Exec(`drop table editions`)
-	st.w.Close()
-	st.r.Close()
-	for range 2 { // the second time changes nothing
-		if st, err = open(f, 8); err != nil {
-			t.Fatal(err)
-		}
-		var n int
-		st.r.QueryRow(`select count(*) from revisions`).Scan(&n)
-		if n != 7+3 {
-			t.Error("versions:", n)
-		}
-		st.w.Close()
-		st.r.Close()
-	}
-	st, _ = open(f, 8)
-	s, do := serve(t, st)
-	_ = s
-	for path, want := range map[string]string{"/w/subwiki:Britannica": "/w/Britannica", "/w/tag:grain": "/t/grain", "/w/t:grain": "/t/grain", "/w/t/grain": "",
-		"/w/source:Britannica_3rd_Ed": "/w/Britannica/Encyclop%C3%A6dia_Britannica%2C_third_edition?redirect"} {
-		if w, _ := do("GET", path, "", ""); w.Header.Get("Location") != want {
-			t.Errorf("%s leads to %s (%d)", path, w.Header.Get("Location"), w.StatusCode)
-		}
-	}
-	for path, want := range map[string][]string{
-		"/w/Britannica":       {"Texts as published", `href="/t/grain"`, "an article on Britannica is in"},
-		"/w/Britannica?raw":   {"---\nkind: published\ncolumns: 200\n---\n# Britannica"},
-		"/w/Britannica/Wheat": {`<div class="srcline"><a href="/w/Britannica">Britannica</a>, <a href="/w/Britannica/Encyclop`, "3rd Ed.</a> (1797)", `href="/w/Britannica/Britannica"`, "<i>source</i>"},
-		"/t/grain":            {">Wheat</a> <span class=\"dim\">Britannica<", ">crops<", ">Grain</h1>"},
-		"/w/Page":             {`href="/w/Britannica"`, `href="/t/grain"`},
-		"/w/Contents":         {"Texts as published", `<a href="/w/Britannica/Contents">3 pages</a>`, `<a href="/w/Page">Page</a>`},
-		"/w/Britannica/" + strings.ReplaceAll(work, " ", "_") + "?raw": {"---\nlabel: 3rd Ed.\nhide:\n  - Transcribed by Jim\ntags: [works]\n---\n# " + work + "\n\nEighteen volumes.\n\nHow the texts came here.\n\n## Volumes"},
-	} {
-		w, b := do("GET", path, "", "")
-		for _, x := range want {
-			if !strings.Contains(b, x) {
-				t.Errorf("%s (%d) lacks %s\n%s", path, w.StatusCode, x, b[max(0, strings.Index(b, "<main")):])
-			}
-		}
-	}
-	if _, b := do("GET", "/w/Page", "", ""); strings.Contains(b, `class="new"`) {
-		t.Error("a link with an old name is red")
+	if _, b := do("GET", "/subwikis", "", ""); !strings.Contains(b, "subwikis") {
+		t.Error("/subwikis is not a topic")
 	}
 }
 

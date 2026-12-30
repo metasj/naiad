@@ -25,7 +25,6 @@ import (
 // Its top gives the short name of the work ("label:") and lists the sentences that hold for all of it
 // ("hide:"), which the articles then need not repeat. Whatever else their notes say stands small below
 // the text. The stored texts stay as they are, and a work without these two is shown as before.
-// Older wikis had this on a page of its own, such as source:Britannica 3rd Ed.
 
 func init() {
 	laidOut = shortHead
@@ -34,7 +33,6 @@ func init() {
 		Name:   "sources",
 		Data:   sourceData,
 		Schema: `create table if not exists editions(page integer primary key)`,
-		Move:   moveSources,
 		Index: func(tx *sql.Tx, page int64, title, text string) error {
 			_, err := tx.Exec(`delete from editions where page=?`, page)
 			if err == nil && editionText(title, text) {
@@ -246,8 +244,8 @@ func editionText(title, text string) bool {
 var archiveRe = regexp.MustCompile(`(?m)^(?:article|search|text|copy):`) // where the module listed fetches texts
 var workOf = regexp.MustCompile(`(?m)^work:[ \t]*"?([^"/\n]+?)"?[ \t]*$`)
 var editionRe = regexp.MustCompile(`(?m)^(?:label:[ \t]*\S|hide:[ \t]*$)`)
-var sourceField = regexp.MustCompile(`(?m)^(of|in|short|label):[ \t]*(.+?)[ \t]*$`)
-var saysRe = regexp.MustCompile(`(?m)^(?:says|hide):[ \t]*\n((?:[ \t]*- .*(?:\n|$))+)`)
+var labelRe = regexp.MustCompile(`(?m)^label:[ \t]*(.+?)[ \t]*$`)
+var saysRe = regexp.MustCompile(`(?m)^hide:[ \t]*\n((?:[ \t]*- .*(?:\n|$))+)`)
 
 func readSource(title, text string) (x Source) {
 	head, _ := split(text)
@@ -259,16 +257,8 @@ func readSource(title, text string) (x Source) {
 			x.In, x.Of = m[1], m[1]
 		}
 	}
-	for _, m := range sourceField.FindAllStringSubmatch(head+"\n", -1) {
-		v := strings.Trim(m[2], `"`)
-		switch m[1] {
-		case "of":
-			x.Of = v
-		case "in":
-			x.In = v
-		case "short", "label":
-			x.Short = v
-		}
+	if m := labelRe.FindStringSubmatch(head + "\n"); m != nil {
+		x.Short = strings.Trim(m[1], `"`)
 	}
 	if m := saysRe.FindStringSubmatch(head + "\n"); m != nil {
 		for _, l := range strings.Split(strings.TrimSpace(m[1]), "\n") {
@@ -543,120 +533,6 @@ func sourceData(s *Server, _ *http.Request, _ *User, page string, d map[string]a
 	}
 	d["Others"] = l
 	return nil
-}
-
-// ---- Older wikis
-
-// moveSources puts what the pages source:NAME said onto the pages of the works.
-func moveSources(tx *sql.Tx) error {
-	rows, err := tx.Query(`select p.id, p.title, r.text from names n join pages p on p.name=n.id join revisions r on r.id=p.rev where n.name>'source:' and n.name<'source;' and p.deleted=0`)
-	if err != nil {
-		return err
-	}
-	var l []*Page
-	for rows.Next() {
-		p := &Page{}
-		var b []byte
-		if err = rows.Scan(&p.ID, &p.Title, &b); err != nil {
-			return err
-		}
-		if p.Text, err = unpack(b); err != nil {
-			return err
-		}
-		l = append(l, p)
-	}
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	for _, p := range l {
-		head, body := split(p.Text)
-		if !strings.Contains("\n"+head, "\nof:") {
-			continue // moved already, or never one
-		}
-		x := readSource(p.Title, p.Text)
-		keys := ""
-		if x.Short != "" {
-			keys = "label: " + x.Short + "\n"
-		}
-		if keys += "hide:\n"; len(x.Says) > 0 {
-			for _, t := range x.Says {
-				keys += "  - " + yamlLine(t) + "\n"
-			}
-		}
-		title := x.Of
-		if x.In != "" {
-			title = x.In + "/" + x.Of
-		}
-		work, err := findIn(tx, title)
-		if err == sql.ErrNoRows {
-			if work.Name, err = nameID(tx, fold(title)); err != nil {
-				return err
-			}
-			r, err := tx.Exec(`insert into pages(title,name,rev) values(?,?,0)`, title, work.Name)
-			if err != nil {
-				return err
-			}
-			work.ID, _ = r.LastInsertId()
-			work.Title, work.Text = title, "# "+x.Of+"\n"
-		} else if err != nil {
-			return err
-		} else {
-			var b []byte
-			if err = tx.QueryRow(`select text from revisions where id=?`, work.Rev).Scan(&b); err != nil {
-				return err
-			}
-			if work.Text, err = unpack(b); err != nil {
-				return err
-			}
-		}
-		if _, err = tx.Exec(`update pages set deleted=0 where id=?`, work.ID); err != nil {
-			return err
-		}
-		if err = rewrite(tx, work, mergeEdition(work.Text, keys, body), "With what was on "+p.Title); err != nil {
-			return err
-		}
-		if err = rewrite(tx, p, "---\ntags: redirect\n---\nSee [["+work.Title+"]].\n", "Now on "+work.Title); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func yamlLine(t string) string {
-	if strings.ContainsAny(t, `:#"'`) {
-		return `"` + strings.ReplaceAll(t, `"`, `'`) + `"`
-	}
-	return t
-}
-
-// mergeEdition adds the keys to the top of a work's page, and the words about the import after its first paragraph.
-func mergeEdition(text, keys, more string) string {
-	head, body := split(text)
-	body = strings.TrimLeft(body, "\n")
-	title := ""
-	if strings.HasPrefix(body, "# ") {
-		title, body, _ = strings.Cut(body, "\n")
-		title += "\n\n"
-	}
-	more = strings.TrimSpace(more)
-	if strings.HasPrefix(more, "# ") {
-		_, more, _ = strings.Cut(more, "\n")
-	}
-	first, rest, _ := strings.Cut(strings.TrimSpace(body), "\n\n")
-	if strings.HasPrefix(first, "#") || strings.HasPrefix(first, "- ") || strings.HasPrefix(first, "|") {
-		first, rest = "", strings.TrimSpace(body)
-	}
-	out := "---\n" + keys
-	if head = strings.TrimSpace(head); head != "" {
-		out += head + "\n"
-	}
-	out += "---\n" + title
-	for _, p := range []string{first, strings.TrimSpace(more), rest} {
-		if p = strings.TrimSpace(p); p != "" {
-			out += p + "\n\n"
-		}
-	}
-	return strings.TrimRight(out, "\n") + "\n"
 }
 
 // rewrite adds a version of a page that keeps the date of the one before.

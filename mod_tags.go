@@ -108,7 +108,7 @@ func (s *Store) startTags() error {
 		}
 	}
 	rows, err := tx.Query(`select p.id, p.title, r.text from names n join pages p on p.name=n.id join revisions r on r.id=p.rev
-		where (n.name>='t:' and n.name<'t;' or n.name>='tag:' and n.name<'tag;') and p.deleted=0 and exists(select 1 from tags where page=p.id)`)
+		where n.name>='t:' and n.name<'t;' and p.deleted=0 and exists(select 1 from tags where page=p.id)`)
 	if err != nil {
 		return err
 	}
