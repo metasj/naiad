@@ -52,6 +52,8 @@ type Config struct {
 	AllowedMIMEs    []string // optional prefix/exact allowlist (e.g. "image/", "video/webm")
 }
 
+const maxPendingSessions = 1024
+
 // Session tracks an in-flight resumable upload.
 type Session struct {
 	ID       string `json:"id"`
@@ -59,6 +61,14 @@ type Session struct {
 	Offset   int64  `json:"offset"`
 	Declared string `json:"declared_mime,omitempty"`
 	Created  int64  `json:"created"`
+	Updated  int64  `json:"updated,omitempty"`
+}
+
+func (s Session) lastActive() int64 {
+	if s.Updated > s.Created {
+		return s.Updated
+	}
+	return s.Created
 }
 
 // BlobMeta describes a committed content-addressed blob.
@@ -69,14 +79,20 @@ type BlobMeta struct {
 	Reused bool   `json:"reused"`
 }
 
+type lockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // Store manages staging uploads and immutable SHA-256 sharded blobs.
 type Store struct {
 	cfg        Config
 	stagingDir string
 	blobsDir   string
 
-	mu    sync.Mutex
-	locks map[string]*sync.Mutex
+	mu       sync.Mutex
+	locks    map[string]*lockEntry
+	inFlight int64
 }
 
 // Open initializes or opens a blobstore rooted at cfg.RootDir.
@@ -100,7 +116,7 @@ func Open(cfg Config) (*Store, error) {
 		cfg:        cfg,
 		stagingDir: filepath.Join(cfg.RootDir, ".staging"),
 		blobsDir:   filepath.Join(cfg.RootDir, "blobs"),
-		locks:      make(map[string]*sync.Mutex),
+		locks:      make(map[string]*lockEntry),
 	}
 	if err := os.MkdirAll(s.stagingDir, 0o755); err != nil {
 		return nil, err
@@ -111,20 +127,26 @@ func Open(cfg Config) (*Store, error) {
 	return s, nil
 }
 
-func (s *Store) lockFor(id string) *sync.Mutex {
+func (s *Store) acquireLock(id string) *lockEntry {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	m, ok := s.locks[id]
+	e, ok := s.locks[id]
 	if !ok {
-		m = &sync.Mutex{}
-		s.locks[id] = m
+		e = &lockEntry{}
+		s.locks[id] = e
 	}
-	return m
+	e.refs++
+	s.mu.Unlock()
+	e.mu.Lock()
+	return e
 }
 
-func (s *Store) dropLock(id string) {
+func (s *Store) releaseLock(id string, e *lockEntry) {
+	e.mu.Unlock()
 	s.mu.Lock()
-	delete(s.locks, id)
+	e.refs--
+	if e.refs == 0 && s.locks[id] == e {
+		delete(s.locks, id)
+	}
 	s.mu.Unlock()
 }
 
@@ -151,26 +173,26 @@ func (s *Store) blobPath(hash string) (string, error) {
 	return filepath.Join(s.blobsDir, hash[0:2], hash[2:4], hash), nil
 }
 
-func (s *Store) stagingBytes() int64 {
+// stagingUsage returns the actual bytes currently stored in .part files
+// (including any orphaned .part files) and the count of active .json sessions.
+func (s *Store) stagingUsage() (bytesOnDisk int64, sessions int) {
 	entries, err := os.ReadDir(s.stagingDir)
 	if err != nil {
-		return 0
+		return 0, 0
 	}
-	var total int64
 	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".json") {
+		name := e.Name()
+		if strings.HasSuffix(name, ".json") {
+			sessions++
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(s.stagingDir, e.Name()))
-		if err != nil {
-			continue
-		}
-		var sess Session
-		if json.Unmarshal(b, &sess) == nil {
-			total += sess.Size
+		if strings.HasSuffix(name, ".part") {
+			if fi, err := e.Info(); err == nil {
+				bytesOnDisk += fi.Size()
+			}
 		}
 	}
-	return total
+	return bytesOnDisk, sessions
 }
 
 func (s *Store) writeMeta(sess Session) error {
@@ -209,8 +231,8 @@ func (s *Store) Create(size int64, declaredMIME string) (Session, error) {
 		return Session{}, ErrTooLarge
 	}
 	s.mu.Lock()
-	used := s.stagingBytes()
-	if used+size > s.cfg.MaxStagingBytes {
+	used, sessions := s.stagingUsage()
+	if sessions >= maxPendingSessions || used+size > s.cfg.MaxStagingBytes {
 		s.mu.Unlock()
 		return Session{}, ErrQuotaExceeded
 	}
@@ -251,9 +273,8 @@ func (s *Store) WriteChunk(id string, expectedOffset int64, r io.Reader) (int64,
 	if !validHex(id, 32) {
 		return 0, ErrNotFound
 	}
-	m := s.lockFor(id)
-	m.Lock()
-	defer m.Unlock()
+	lk := s.acquireLock(id)
+	defer s.releaseLock(id, lk)
 
 	sess, err := s.readMeta(id)
 	if err != nil {
@@ -264,6 +285,22 @@ func (s *Store) WriteChunk(id string, expectedOffset int64, r io.Reader) (int64,
 	}
 	remain := sess.Size - sess.Offset
 	maxRead := min(remain, s.cfg.MaxChunkBytes)
+
+	s.mu.Lock()
+	used, _ := s.stagingUsage()
+	avail := s.cfg.MaxStagingBytes - used - s.inFlight
+	if remain > 0 && avail <= 0 {
+		s.mu.Unlock()
+		return sess.Offset, ErrQuotaExceeded
+	}
+	readLimit := min(maxRead, avail)
+	s.inFlight += readLimit
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.inFlight -= readLimit
+		s.mu.Unlock()
+	}()
 
 	f, err := os.OpenFile(s.partPath(id), os.O_WRONLY, 0o600)
 	if err != nil {
@@ -277,8 +314,8 @@ func (s *Store) WriteChunk(id string, expectedOffset int64, r io.Reader) (int64,
 	bp := bufPool.Get().(*[]byte)
 	defer bufPool.Put(bp)
 
-	// Read up to maxRead+1 to detect oversized chunks without buffering in RAM.
-	lr := io.LimitReader(r, maxRead+1)
+	// Read up to readLimit+1 to detect oversized chunks or quota overrun without buffering in RAM.
+	lr := io.LimitReader(r, readLimit+1)
 	n, err := io.CopyBuffer(f, lr, *bp)
 	if err != nil {
 		// Truncate back to last clean offset so client can safely retry from sess.Offset.
@@ -289,7 +326,12 @@ func (s *Store) WriteChunk(id string, expectedOffset int64, r io.Reader) (int64,
 		_ = f.Truncate(sess.Offset)
 		return sess.Offset, ErrTooLarge
 	}
+	if n > avail {
+		_ = f.Truncate(sess.Offset)
+		return sess.Offset, ErrQuotaExceeded
+	}
 	sess.Offset += n
+	sess.Updated = time.Now().Unix()
 	if err := s.writeMeta(sess); err != nil {
 		return sess.Offset - n, err
 	}
@@ -328,12 +370,8 @@ func (s *Store) Finish(id string) (BlobMeta, error) {
 	if !validHex(id, 32) {
 		return BlobMeta{}, ErrNotFound
 	}
-	m := s.lockFor(id)
-	m.Lock()
-	defer func() {
-		m.Unlock()
-		s.dropLock(id)
-	}()
+	lk := s.acquireLock(id)
+	defer s.releaseLock(id, lk)
 
 	sess, err := s.readMeta(id)
 	if err != nil {
@@ -397,12 +435,8 @@ func (s *Store) Abort(id string) error {
 	if !validHex(id, 32) {
 		return ErrNotFound
 	}
-	m := s.lockFor(id)
-	m.Lock()
-	defer func() {
-		m.Unlock()
-		s.dropLock(id)
-	}()
+	lk := s.acquireLock(id)
+	defer s.releaseLock(id, lk)
 	if _, err := s.readMeta(id); err != nil {
 		return err
 	}
@@ -464,27 +498,69 @@ func (s *Store) ServeBlob(w http.ResponseWriter, r *http.Request, hash, mime str
 	return nil
 }
 
-// Sweep removes abandoned staging uploads older than StagingTTL.
+// Sweep removes staging uploads inactive for longer than StagingTTL, as well as
+// orphaned .part and temporary files left behind without a metadata record.
 func (s *Store) Sweep(now time.Time) (removed int, freedBytes int64) {
 	entries, err := os.ReadDir(s.stagingDir)
 	if err != nil {
 		return 0, 0
 	}
-	cutoff := now.Add(-s.cfg.StagingTTL).Unix()
+	cutoffTime := now.Add(-s.cfg.StagingTTL)
+	cutoff := cutoffTime.Unix()
 	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".json") {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		id := strings.TrimSuffix(e.Name(), ".json")
+		id := strings.TrimSuffix(name, ".json")
+		if !validHex(id, 32) {
+			continue
+		}
+		lk := s.acquireLock(id)
 		sess, err := s.readMeta(id)
-		if err != nil || sess.Created > cutoff {
+		if err != nil || sess.lastActive() > cutoff {
+			s.releaseLock(id, lk)
 			continue
 		}
 		if fi, err := os.Stat(s.partPath(id)); err == nil {
 			freedBytes += fi.Size()
 		}
-		if s.Abort(id) == nil {
-			removed++
+		_ = os.Remove(s.partPath(id))
+		_ = os.Remove(s.metaPath(id))
+		s.releaseLock(id, lk)
+		removed++
+	}
+	// Clean up orphaned .part files (missing .json) and stale .tmp files older than StagingTTL.
+	for _, e := range entries {
+		name := e.Name()
+		switch {
+		case strings.HasSuffix(name, ".part"):
+			id := strings.TrimSuffix(name, ".part")
+			p := filepath.Join(s.stagingDir, name)
+			var lk *lockEntry
+			if validHex(id, 32) {
+				lk = s.acquireLock(id)
+			}
+			_, metaErr := os.Stat(s.metaPath(id))
+			if os.IsNotExist(metaErr) {
+				if fi, err := os.Stat(p); err == nil && !fi.ModTime().After(cutoffTime) {
+					if os.Remove(p) == nil {
+						freedBytes += fi.Size()
+						removed++
+					}
+				}
+			}
+			if lk != nil {
+				s.releaseLock(id, lk)
+			}
+		case strings.HasSuffix(name, ".tmp"):
+			p := filepath.Join(s.stagingDir, name)
+			if fi, err := os.Stat(p); err == nil && !fi.ModTime().After(cutoffTime) {
+				if os.Remove(p) == nil {
+					freedBytes += fi.Size()
+					removed++
+				}
+			}
 		}
 	}
 	return removed, freedBytes
@@ -566,6 +642,8 @@ func (s *Store) Handler() http.Handler {
 					http.Error(w, err.Error(), http.StatusConflict)
 				case errors.Is(err, ErrTooLarge):
 					http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+				case errors.Is(err, ErrQuotaExceeded):
+					http.Error(w, err.Error(), http.StatusInsufficientStorage)
 				default:
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 				}

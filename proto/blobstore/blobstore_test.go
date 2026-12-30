@@ -153,10 +153,6 @@ func TestConcurrentChunkRaceQuotaAndSweep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Second 100 KB upload exceeds 128 KB staging quota.
-	if _, err := st.Create(100*1024, ""); err != ErrQuotaExceeded {
-		t.Fatalf("expected ErrQuotaExceeded, got %v", err)
-	}
 
 	// Two concurrent PATCH calls at offset 0: exactly one succeeds, one gets ErrOffsetMismatch.
 	var wg sync.WaitGroup
@@ -180,6 +176,11 @@ func TestConcurrentChunkRaceQuotaAndSweep(t *testing.T) {
 	}
 	if okCount != 1 || conflictCount != 1 {
 		t.Fatalf("concurrent race: errs=%v (want 1 nil, 1 ErrOffsetMismatch)", errs)
+	}
+
+	// With 50 KB actually on disk in a 128 KB staging cap, creating a 100 KB upload exceeds quota.
+	if _, err := st.Create(100*1024, ""); err != ErrQuotaExceeded {
+		t.Fatalf("expected ErrQuotaExceeded, got %v", err)
 	}
 
 	// Sweeper clears abandoned session after TTL.

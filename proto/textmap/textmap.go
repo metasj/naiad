@@ -107,15 +107,53 @@ func jaccard(a, b map[string]struct{}) float64 {
 	return float64(inter) / float64(len(a)+len(b)-inter)
 }
 
-func contextScore(oldLines, newLines []lineSpan, oi, ni int) float64 {
+func contextScore(oldLines, newLines []lineSpan, oldMatch []int, oi, ni int) float64 {
 	score := 0.0
-	if oi > 0 && ni > 0 && oldLines[oi-1].text == newLines[ni-1].text {
-		score += 1.0
+	if oi > 0 && ni > 0 {
+		if oldMatch[oi-1] == ni-1 {
+			score += 2.0
+		} else if oldLines[oi-1].text == newLines[ni-1].text {
+			score += 1.0
+		}
 	}
-	if oi+1 < len(oldLines) && ni+1 < len(newLines) && oldLines[oi+1].text == newLines[ni+1].text {
-		score += 1.0
+	if oi+1 < len(oldLines) && ni+1 < len(newLines) {
+		if oldMatch[oi+1] == ni+1 {
+			score += 2.0
+		} else if oldLines[oi+1].text == newLines[ni+1].text {
+			score += 1.0
+		}
 	}
 	return score
+}
+
+type matchPair struct{ o, n int }
+
+// lisMarks returns a boolean mask indicating which pairs (ordered by o) belong
+// to a longest strictly increasing subsequence in n.
+func lisMarks(pairs []matchPair) []bool {
+	inLIS := make([]bool, len(pairs))
+	if len(pairs) == 0 {
+		return inLIS
+	}
+	tails := make([]int, 0, len(pairs))
+	prev := make([]int, len(pairs))
+	for i, u := range pairs {
+		k := sort.Search(len(tails), func(t int) bool { return pairs[tails[t]].n >= u.n })
+		if k > 0 {
+			prev[i] = tails[k-1]
+		} else {
+			prev[i] = -1
+		}
+		if k == len(tails) {
+			tails = append(tails, i)
+		} else {
+			tails[k] = i
+		}
+	}
+	for cur := tails[len(tails)-1]; cur >= 0; cur = prev[cur] {
+		inLIS[cur] = true
+	}
+	return inLIS
 }
 
 // BuildMap computes a move-aware TextMap between old and now.
@@ -141,7 +179,6 @@ func BuildMap(old, now string) TextMap {
 	for i := range newMatch {
 		newMatch[i] = -1
 	}
-	movedLine := make([]bool, len(ol))
 
 	// Pass 1: Patience-style unique identical lines via LIS.
 	oldIdx := make(map[string][]int, len(ol))
@@ -152,49 +189,87 @@ func BuildMap(old, now string) TextMap {
 	for i, l := range nl {
 		newIdx[l.text] = append(newIdx[l.text], i)
 	}
-	type pair struct{ o, n int }
-	var uniq []pair
+	var uniq []matchPair
 	for i, l := range ol {
 		if len(oldIdx[l.text]) == 1 && len(newIdx[l.text]) == 1 {
-			uniq = append(uniq, pair{o: i, n: newIdx[l.text][0]})
+			uniq = append(uniq, matchPair{o: i, n: newIdx[l.text][0]})
 		}
 	}
-	// LIS on uniq[].n
+	var anchors []matchPair
+	var movedAnchors []matchPair
 	if len(uniq) > 0 {
-		tails := make([]int, 0, len(uniq))
-		prev := make([]int, len(uniq))
+		inLIS := lisMarks(uniq)
 		for i, u := range uniq {
-			k := sort.Search(len(tails), func(t int) bool { return uniq[tails[t]].n >= u.n })
-			if k > 0 {
-				prev[i] = tails[k-1]
-			} else {
-				prev[i] = -1
-			}
-			if k == len(tails) {
-				tails = append(tails, i)
-			} else {
-				tails[k] = i
-			}
-		}
-		inLIS := make([]bool, len(uniq))
-		for cur := tails[len(tails)-1]; cur >= 0; cur = prev[cur] {
-			inLIS[cur] = true
-			u := uniq[cur]
 			oldMatch[u.o] = u.n
 			newMatch[u.n] = u.o
-		}
-		// Out-of-order unique lines are unambiguous moves.
-		for i, u := range uniq {
-			if !inLIS[i] {
-				oldMatch[u.o] = u.n
-				newMatch[u.n] = u.o
-				movedLine[u.o] = true
+			if inLIS[i] {
+				anchors = append(anchors, u)
+			} else {
+				movedAnchors = append(movedAnchors, u)
 			}
 		}
 	}
 
-	// Pass 2: Remaining identical lines (handles duplicates & duplicate moves) with context tie detection.
-	for text, ois := range oldIdx {
+	// Pass 1b: Expand unambiguous prefix/suffix runs inside every anchor-bounded gap in O(N).
+	// Checking pre+suf <= min(oGap, nGap) prevents overlapping prefix/suffix runs from
+	// silently resolving an ambiguous deletion of one of two identical blocks.
+	bounds := make([]matchPair, 0, len(anchors)+2)
+	bounds = append(bounds, matchPair{o: -1, n: -1})
+	bounds = append(bounds, anchors...)
+	bounds = append(bounds, matchPair{o: len(ol), n: len(nl)})
+	for k := 0; k+1 < len(bounds); k++ {
+		oStart, oEnd := bounds[k].o+1, bounds[k+1].o
+		nStart, nEnd := bounds[k].n+1, bounds[k+1].n
+		oGap, nGap := oEnd-oStart, nEnd-nStart
+		if oGap <= 0 || nGap <= 0 {
+			continue
+		}
+		minGap := min(oGap, nGap)
+		pre := 0
+		for pre < minGap &&
+			oldMatch[oStart+pre] < 0 && newMatch[nStart+pre] < 0 &&
+			ol[oStart+pre].text == nl[nStart+pre].text {
+			pre++
+		}
+		suf := 0
+		for suf < minGap &&
+			oldMatch[oEnd-1-suf] < 0 && newMatch[nEnd-1-suf] < 0 &&
+			ol[oEnd-1-suf].text == nl[nEnd-1-suf].text {
+			suf++
+		}
+		if pre+suf <= minGap {
+			for d := 0; d < pre; d++ {
+				oldMatch[oStart+d] = nStart + d
+				newMatch[nStart+d] = oStart + d
+			}
+			for d := 0; d < suf; d++ {
+				oldMatch[oEnd-1-d] = nEnd - 1 - d
+				newMatch[nEnd-1-d] = oEnd - 1 - d
+			}
+		}
+	}
+	// Expand contiguous identical lines attached to moved unique anchors (e.g. a moved section).
+	for _, a := range movedAnchors {
+		for o, n := a.o+1, a.n+1; o < len(ol) && n < len(nl) && oldMatch[o] < 0 && newMatch[n] < 0 && ol[o].text == nl[n].text; o, n = o+1, n+1 {
+			oldMatch[o] = n
+			newMatch[n] = o
+		}
+		for o, n := a.o-1, a.n-1; o >= 0 && n >= 0 && oldMatch[o] < 0 && newMatch[n] < 0 && ol[o].text == nl[n].text; o, n = o-1, n-1 {
+			oldMatch[o] = n
+			newMatch[n] = o
+		}
+	}
+
+	// Pass 2: Remaining identical lines (handles duplicates & duplicate moves) with symmetric
+	// tie detection and O(N) handling for large identical-line groups.
+	seenText := make(map[string]struct{}, len(oldIdx))
+	for _, l := range ol {
+		text := l.text
+		if _, done := seenText[text]; done {
+			continue
+		}
+		seenText[text] = struct{}{}
+		ois := oldIdx[text]
 		nis := newIdx[text]
 		if len(nis) == 0 {
 			continue
@@ -213,44 +288,128 @@ func BuildMap(old, now string) TextMap {
 		if len(uo) == 0 || len(un) == 0 {
 			continue
 		}
-		// If identical count & strictly monotonic, check context; if ambiguous duplicates exist with equal context, flag.
-		usedN := make([]bool, len(un))
-		for _, oi := range uo {
-			bestIdx := -1
-			bestScore := -1.0
-			tied := false
+		if len(uo)*len(un) > 4096 {
+			// Large identical-line group: O(len(uo)+len(un)) context-bucket matching.
+			type ctxKey struct{ prev, next string }
+			keyOf := func(lines []lineSpan, idx int) ctxKey {
+				var k ctxKey
+				if idx > 0 {
+					k.prev = lines[idx-1].text
+				}
+				if idx+1 < len(lines) {
+					k.next = lines[idx+1].text
+				}
+				return k
+			}
+			oBuck := make(map[ctxKey][]int)
+			nBuck := make(map[ctxKey][]int)
+			for _, oi := range uo {
+				oBuck[keyOf(ol, oi)] = append(oBuck[keyOf(ol, oi)], oi)
+			}
+			for _, ni := range un {
+				nBuck[keyOf(nl, ni)] = append(nBuck[keyOf(nl, ni)], ni)
+			}
+			for k, os := range oBuck {
+				if ns := nBuck[k]; len(os) == 1 && len(ns) == 1 {
+					oldMatch[os[0]] = ns[0]
+					newMatch[ns[0]] = os[0]
+				}
+			}
+			var remUO, remUN []int
+			for _, oi := range uo {
+				if oldMatch[oi] < 0 {
+					remUO = append(remUO, oi)
+				}
+			}
+			for _, ni := range un {
+				if newMatch[ni] < 0 {
+					remUN = append(remUN, ni)
+				}
+			}
+			if len(remUO) == len(remUN) {
+				for k := range remUO {
+					oldMatch[remUO[k]] = remUN[k]
+					newMatch[remUN[k]] = remUO[k]
+				}
+			} else {
+				for _, oi := range remUO {
+					tm.ambiguousOld = append(tm.ambiguousOld, [2]int{ol[oi].from, ol[oi].to})
+				}
+			}
+			continue
+		}
+
+		// Small duplicate group: score all pairs and require an unambiguous mutual winner.
+		scores := make([][]float64, len(uo))
+		bestO := make([]float64, len(uo))
+		cntO := make([]int, len(uo))
+		bestN := make([]float64, len(un))
+		cntN := make([]int, len(un))
+		for i := range bestO {
+			bestO[i] = -1
+		}
+		for j := range bestN {
+			bestN[j] = -1
+		}
+		for i, oi := range uo {
+			scores[i] = make([]float64, len(un))
 			for j, ni := range un {
-				if usedN[j] {
-					continue
+				sc := contextScore(ol, nl, oldMatch, oi, ni)
+				scores[i][j] = sc
+				if sc > bestO[i] {
+					bestO[i] = sc
+					cntO[i] = 1
+				} else if sc == bestO[i] {
+					cntO[i]++
 				}
-				sc := contextScore(ol, nl, oi, ni)
-				if sc > bestScore {
-					bestScore = sc
-					bestIdx = j
-					tied = false
-				} else if sc == bestScore {
-					tied = true
+				if sc > bestN[j] {
+					bestN[j] = sc
+					cntN[j] = 1
+				} else if sc == bestN[j] {
+					cntN[j]++
 				}
 			}
-			if bestIdx < 0 {
+		}
+		type pairCand struct {
+			i, j  int
+			score float64
+		}
+		var pcands []pairCand
+		for i := range uo {
+			for j := range un {
+				if scores[i][j] == bestO[i] && scores[i][j] == bestN[j] && cntO[i] == 1 && cntN[j] == 1 {
+					pcands = append(pcands, pairCand{i: i, j: j, score: scores[i][j]})
+				}
+			}
+		}
+		sort.Slice(pcands, func(a, b int) bool { return pcands[a].score > pcands[b].score })
+		for _, pc := range pcands {
+			oi, ni := uo[pc.i], un[pc.j]
+			if oldMatch[oi] >= 0 || newMatch[ni] >= 0 {
 				continue
 			}
-			// If tied with zero distinguishing neighbor context and count > 1, mark ambiguous if order shifted or count mismatched.
-			if tied && bestScore == 0 && (len(uo) != len(un) || oi != un[bestIdx]) {
-				tm.ambiguousOld = append(tm.ambiguousOld, [2]int{ol[oi].from, ol[oi].to})
-				continue
-			}
-			ni := un[bestIdx]
-			usedN[bestIdx] = true
 			oldMatch[oi] = ni
 			newMatch[ni] = oi
-			if oi != ni {
-				movedLine[oi] = true
+		}
+		// Any remaining unmatched old occurrence that tied for a surviving new occurrence is ambiguous.
+		for _, oi := range uo {
+			if oldMatch[oi] >= 0 {
+				continue
+			}
+			hasUnmatchedNew := false
+			for _, ni := range un {
+				if newMatch[ni] < 0 {
+					hasUnmatchedNew = true
+					break
+				}
+			}
+			if hasUnmatchedNew {
+				tm.ambiguousOld = append(tm.ambiguousOld, [2]int{ol[oi].from, ol[oi].to})
 			}
 		}
 	}
 
-	// Pass 3: Fuzzy matching for edited paragraphs (best-score-first, tie detection).
+	// Pass 3: Fuzzy matching for edited paragraphs (best-score-first, symmetric tie detection).
 	var remO, remN []int
 	for i := range ol {
 		if oldMatch[i] < 0 {
@@ -285,14 +444,21 @@ func BuildMap(old, now string) TextMap {
 			}
 		}
 		sort.Slice(cands, func(a, b int) bool { return cands[a].score > cands[b].score })
-		// Detect near-equal ties per old line before committing.
+		// Detect near-equal ties per old line and per new line before committing.
 		bestPerO := make(map[int]float64)
 		tiedO := make(map[int]bool)
+		bestPerN := make(map[int]float64)
+		tiedN := make(map[int]bool)
 		for _, c := range cands {
 			if prev, ok := bestPerO[c.i]; !ok {
 				bestPerO[c.i] = c.score
 			} else if prev-c.score < 0.02 {
 				tiedO[c.i] = true
+			}
+			if prev, ok := bestPerN[c.j]; !ok {
+				bestPerN[c.j] = c.score
+			} else if prev-c.score < 0.02 {
+				tiedN[c.j] = true
 			}
 		}
 		for _, c := range cands {
@@ -300,19 +466,34 @@ func BuildMap(old, now string) TextMap {
 			if oldMatch[oi] >= 0 || newMatch[ni] >= 0 {
 				continue
 			}
-			if tiedO[c.i] {
+			if tiedO[c.i] || tiedN[c.j] {
 				tm.ambiguousOld = append(tm.ambiguousOld, [2]int{ol[oi].from, ol[oi].to})
 				continue
 			}
 			oldMatch[oi] = ni
 			newMatch[ni] = oi
-			if oi != ni {
-				movedLine[oi] = true
+		}
+	}
+
+	// Mark a matched line as moved only when it falls outside the LIS of all matched lines.
+	// Simply shifting down because lines were inserted above does not count as moved.
+	movedLine := make([]bool, len(ol))
+	var matched []matchPair
+	for oi, ni := range oldMatch {
+		if ni >= 0 {
+			matched = append(matched, matchPair{o: oi, n: ni})
+		}
+	}
+	if len(matched) > 0 {
+		inLIS := lisMarks(matched)
+		for i, m := range matched {
+			if !inLIS[i] {
+				movedLine[m.o] = true
 			}
 		}
 	}
 
-	// Emit segments for matched lines (exact full line or intra-line prefix/suffix/word matches).
+	// Emit segments for matched lines (exact full line or intra-line prefix/suffix matches).
 	var segs []Seg
 	for oi, ni := range oldMatch {
 		if ni < 0 {
@@ -352,15 +533,15 @@ func diffLineSegs(a, b string, aOff, bOff int, moved bool) []Seg {
 	for pre < len(a) && pre < len(b) && a[pre] == b[pre] {
 		pre++
 	}
-	for pre > 0 && !utf8.RuneStart(a[pre-1]) && pre < len(a) && !utf8.RuneStart(a[pre]) {
+	for pre > 0 && ((pre < len(a) && !utf8.RuneStart(a[pre])) || (pre < len(b) && !utf8.RuneStart(b[pre]))) {
 		pre--
 	}
-	// Common byte suffix.
+	// Common byte suffix (respecting UTF-8 rune boundaries).
 	suf := 0
 	for suf < len(a)-pre && suf < len(b)-pre && a[len(a)-1-suf] == b[len(b)-1-suf] {
 		suf++
 	}
-	for suf > 0 && !utf8.RuneStart(a[len(a)-suf]) {
+	for suf > 0 && (!utf8.RuneStart(a[len(a)-suf]) || !utf8.RuneStart(b[len(b)-suf])) {
 		suf--
 	}
 	var segs []Seg
@@ -876,14 +1057,14 @@ func DiffToChangeSet(old, now string) ChangeSet {
 	for pre < len(old) && pre < len(now) && old[pre] == now[pre] {
 		pre++
 	}
-	for pre > 0 && pre < len(old) && !utf8.RuneStart(old[pre]) {
+	for pre > 0 && ((pre < len(old) && !utf8.RuneStart(old[pre])) || (pre < len(now) && !utf8.RuneStart(now[pre]))) {
 		pre--
 	}
 	suf := 0
 	for suf < len(old)-pre && suf < len(now)-pre && old[len(old)-1-suf] == now[len(now)-1-suf] {
 		suf++
 	}
-	for suf > 0 && !utf8.RuneStart(old[len(old)-suf]) {
+	for suf > 0 && (!utf8.RuneStart(old[len(old)-suf]) || !utf8.RuneStart(now[len(now)-suf])) {
 		suf--
 	}
 
