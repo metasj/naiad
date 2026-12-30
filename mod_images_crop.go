@@ -590,6 +590,9 @@ func validateImageUpload(f *os.File, filename string, size int64) (uploadCheck, 
 	if err != nil || kinds[kind] == "" {
 		return uploadCheck{}, false, nil // not a raster image; let video/other validators inspect
 	}
+	if size == 0 || size > uploadMost {
+		return uploadCheck{}, true, fmt.Errorf("%w: The picture is larger than 30 MB.", errUploadTooLarge)
+	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return uploadCheck{}, true, err
 	}

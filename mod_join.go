@@ -53,6 +53,10 @@ var (
 )
 
 func init() {
+	isFreshAccount = func(r *sql.DB, name string) bool {
+		_, fresh := accountState(r, name)
+		return fresh
+	}
 	register(Module{Name: "join", Schema: joinSchema, Guard: joinGuard, Saved: joinSaved,
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /s/join", s.join)
@@ -120,17 +124,19 @@ func joinGuard(s *Server, r *http.Request, u *User) error {
 	if blocked {
 		return Refused("An admin has blocked this account, so it can only read.")
 	}
-	if fresh && r.URL.Path != "/s/upload" && (r.ContentLength < 0 || r.ContentLength > newBytes) {
+	isUploadStart := r.URL.Path == "/s/upload" || r.URL.Path == "/s/uploads"
+	isUploadChunk := strings.HasPrefix(r.URL.Path, "/s/uploads/")
+	if fresh && !isUploadStart && !isUploadChunk && (r.ContentLength < 0 || r.ContentLength > newBytes) {
 		return Refused("A new account can send pages of up to " + strconv.Itoa(newBytes>>10) + " KB. Your text is still here: make it shorter, or ask an admin to lift the limits.")
 	}
-	if !fresh || r.URL.Path == "/s/preview" || r.URL.Path == "/s/exists" || r.URL.Path == "/s/welcome" || strings.HasPrefix(r.URL.Path, "/s/draft/") {
+	if !fresh || isUploadChunk || r.URL.Path == "/s/preview" || r.URL.Path == "/s/exists" || r.URL.Path == "/s/welcome" || strings.HasPrefix(r.URL.Path, "/s/draft/") {
 		return nil
 	}
 	if sends.add(u.Name) > newSends {
 		return Refused("Not saved: a new account can save and comment " + strconv.Itoa(newSends) + " times an hour. Your text is still here, so try again later.")
 	}
-	if r.URL.Path == "/s/upload" && sends.add(u.Name+" files") > newFiles {
-		return Refused("A new account can upload " + strconv.Itoa(newFiles) + " pictures an hour. Please try again later.")
+	if isUploadStart && sends.add(u.Name+" files") > newFiles {
+		return Refused("A new account can upload " + strconv.Itoa(newFiles) + " files an hour. Please try again later.")
 	}
 	return nil
 }

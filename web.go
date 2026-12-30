@@ -47,8 +47,11 @@ type Server struct {
 	inside      string // what the titles of the pages beside it begin with, or nothing
 	from        string // where its list of contents begins
 	asStandard  bool   // the text is a standard one, and not the page's own
-	embedded    bool   // the text is shown on another page
-	previewing  bool   // true during authenticated POST /s/preview
+	embedded      bool  // the text is shown on another page
+	previewing    bool  // true during authenticated POST /s/preview
+	uploadMax     int64 // max single chunked upload in bytes (0 = default, <0 = disabled)
+	uploadDaily   int64 // daily upload quota per regular account in bytes (0 = default, <0 = unlimited)
+	uploadMinFree int   // minimum free disk percent to keep on uploads (0 = default, <0 = disabled)
 }
 
 // on gives a server that shows the text of one page.

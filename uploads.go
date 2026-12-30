@@ -27,23 +27,96 @@ import (
 // or disk-streaming logic.
 
 const (
-	uploadMaxBytes     = 1 << 30 // 1 GiB per file
-	uploadChunkMax     = 8 << 20 // 8 MiB per PATCH chunk (well inside pace() 1 min window)
-	uploadChunkDefault = 4 << 20 // 4 MiB suggested client chunk size
-	uploadStagingMax   = 4 << 30 // 4 GiB total uncommitted bytes on disk
-	uploadPerUserMax   = 8       // max concurrent in-flight upload sessions per user
-	uploadTTL          = 24 * time.Hour
-	uploadEmptyTTL     = 5 * time.Minute
+	// Default max single chunked upload: 40 MB (revisit after first testing;
+	// intentionally below the 50 MB/day new-account quota to avoid confusion).
+	defaultUploadMaxMB      = 40
+	defaultUploadDailyMB    = 250
+	defaultUploadMinFreePct = 10
+
+	defaultUploadMaxBytes      = defaultUploadMaxMB << 20
+	defaultUploadDailyBytes    = defaultUploadDailyMB << 20
+	defaultUploadNewDailyBytes = 50 << 20 // 50 MB / 24h for new accounts (under mod_join)
+	uploadMinFreeFloor         = 1 << 30  // always keep at least 1 GB free for SQLite WAL & backups
+	uploadChunkMax             = 8 << 20  // 8 MiB per PATCH chunk (well inside pace() 1 min window)
+	uploadChunkDefault         = 4 << 20  // 4 MiB suggested client chunk size
+	uploadMinStagingBytes      = 256 << 20
+	uploadPerUserMax           = 8 // max concurrent in-flight upload sessions per user
+	uploadTTL                  = 24 * time.Hour
+	uploadEmptyTTL             = 5 * time.Minute
 )
+
+var (
+	cliUploadMax     int64
+	cliUploadDaily   int64
+	cliUploadMinFree int
+
+	// Optional hooks wired by mod_join (when built) and overridable in tests.
+	isFreshAccount func(r *sql.DB, name string) bool
+	diskSpace      = statDiskSpace
+)
+
+func setUploadLimits(maxMB, dailyMB, minFreePct int) {
+	if maxMB <= 0 {
+		cliUploadMax = -1
+	} else {
+		cliUploadMax = int64(maxMB) << 20
+	}
+	if dailyMB <= 0 {
+		cliUploadDaily = -1
+	} else {
+		cliUploadDaily = int64(dailyMB) << 20
+	}
+	if minFreePct <= 0 {
+		cliUploadMinFree = -1
+	} else {
+		cliUploadMinFree = minFreePct
+	}
+}
+
+func (s *Server) effectiveUploadMax() int64 {
+	if s.uploadMax < 0 {
+		return -1
+	}
+	if s.uploadMax > 0 {
+		return s.uploadMax
+	}
+	return defaultUploadMaxBytes
+}
+
+func (s *Server) effectiveDailyQuota(u *User) int64 {
+	if u == nil || u.Moderator || s.uploadDaily < 0 {
+		return 0
+	}
+	daily := s.uploadDaily
+	if daily == 0 {
+		daily = defaultUploadDailyBytes
+	}
+	if isFreshAccount != nil && isFreshAccount(s.r, u.Name) && defaultUploadNewDailyBytes < daily {
+		return defaultUploadNewDailyBytes
+	}
+	return daily
+}
+
+func (s *Server) effectiveMinFreePct() int {
+	if s.uploadMinFree < 0 {
+		return 0
+	}
+	if s.uploadMinFree > 0 {
+		return s.uploadMinFree
+	}
+	return defaultUploadMinFreePct
+}
 
 const uploadSchema = `
 create table if not exists blob_files(
-  file   text primary key,
-  fold   text not null,
-  sha256 text not null,
-  mime   text not null,
-  size   integer not null,
-  meta   text not null default ''
+  file    text primary key,
+  fold    text not null,
+  sha256  text not null,
+  mime    text not null,
+  size    integer not null,
+  meta    text not null default '',
+  author  text not null default '',
+  created integer not null default 0
 );
 create index if not exists blob_files_fold on blob_files(fold);
 create index if not exists blob_files_sha on blob_files(sha256);
@@ -54,10 +127,26 @@ create table if not exists upload_sessions(
   filename text not null,
   caption  text not null default '',
   source   text not null default '',
+  size     integer not null default 0,
   created  integer not null
 );
 create index if not exists upload_sessions_author on upload_sessions(author);
 `
+
+func startUploads(st *Store) error {
+	// Migrate pre-9.8 databases safely (duplicate column errors are expected and ignored).
+	for _, q := range []string{
+		`alter table blob_files add column author text not null default ''`,
+		`alter table blob_files add column created integer not null default 0`,
+		`alter table upload_sessions add column size integer not null default 0`,
+	} {
+		if _, err := st.w.Exec(q); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			return err
+		}
+	}
+	_, err := st.w.Exec(`create index if not exists blob_files_author_time on blob_files(author, created)`)
+	return err
+}
 
 // uploadCheck describes a validated staged upload accepted by a media module.
 type uploadCheck struct {
@@ -91,6 +180,7 @@ func init() {
 	register(Module{
 		Name:   "uploads",
 		Schema: uploadSchema,
+		Start:  startUploads,
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("POST /s/uploads", s.uploadCreate)
 			m.HandleFunc("HEAD /s/uploads/{id}", s.uploadStat)
@@ -108,21 +198,33 @@ type blobHub struct {
 	lastSweep time.Time
 }
 
-var blobHubs sync.Map // clean(s.files) -> *blobHub
+type blobHubKey struct {
+	dir      string
+	maxBytes int64
+}
+
+var blobHubs sync.Map // blobHubKey -> *blobHub
 
 func (s *Server) blobHub() (*blobHub, error) {
 	if s.files == "" {
 		return nil, errors.New("This wiki has no folder for files.")
 	}
-	key := filepath.Clean(s.files)
+	maxBytes := s.effectiveUploadMax()
+	if maxBytes < 0 {
+		maxBytes = defaultUploadMaxBytes
+	}
+	key := blobHubKey{dir: filepath.Clean(s.files), maxBytes: maxBytes}
 	if v, ok := blobHubs.Load(key); ok {
 		return v.(*blobHub), nil
 	}
+	stagingMax := max(4*maxBytes, int64(uploadMinStagingBytes))
+	// RootDir is s.files directly so committed files live in files/blobs/ (backed up
+	// by Borg) while unfinished uploads live in files/.staging/ (excluded by files/.*).
 	bs, err := blobstore.Open(blobstore.Config{
-		RootDir:         filepath.Join(key, ".blobs"),
-		MaxUploadBytes:  uploadMaxBytes,
+		RootDir:         key.dir,
+		MaxUploadBytes:  maxBytes,
 		MaxChunkBytes:   uploadChunkMax,
-		MaxStagingBytes: uploadStagingMax,
+		MaxStagingBytes: stagingMax,
 		StagingTTL:      uploadTTL,
 		EmptyTTL:        uploadEmptyTTL,
 		MaxPerVisitor:   uploadPerUserMax,
@@ -133,6 +235,52 @@ func (s *Server) blobHub() (*blobHub, error) {
 	h := &blobHub{store: bs}
 	actual, _ := blobHubs.LoadOrStore(key, h)
 	return actual.(*blobHub), nil
+}
+
+func (s *Server) checkDiskSpace(needBytes int64) error {
+	pct := s.effectiveMinFreePct()
+	if pct <= 0 || s.files == "" {
+		return nil
+	}
+	avail, total, err := diskSpace(s.files)
+	if err != nil || total == 0 {
+		return nil
+	}
+	pctReserve := (total / 100) * uint64(pct)
+	floor := uint64(uploadMinFreeFloor)
+	if floor > total/2 {
+		floor = total / 2
+	}
+	reserve := max(pctReserve, floor)
+	var need uint64
+	if needBytes > 0 {
+		need = uint64(needBytes)
+	}
+	if avail < reserve || avail-reserve < need {
+		return fmt.Errorf("Not enough free disk space on the server (keeping at least %d%% free). Please try again later.", pct)
+	}
+	return nil
+}
+
+func (s *Server) checkDailyQuota(u *User, needBytes int64, excludeSessionID string) error {
+	limit := s.effectiveDailyQuota(u)
+	if limit <= 0 {
+		return nil
+	}
+	since := time.Now().Add(-24 * time.Hour).Unix()
+	var committed, inFlight int64
+	_ = s.r.QueryRow(`select coalesce(sum(size),0) from blob_files where author=? and created>=?`, u.Name, since).Scan(&committed)
+	if excludeSessionID != "" {
+		_ = s.r.QueryRow(`select coalesce(sum(size),0) from upload_sessions where author=? and created>=? and id<>?`, u.Name, since, excludeSessionID).Scan(&inFlight)
+	} else {
+		_ = s.r.QueryRow(`select coalesce(sum(size),0) from upload_sessions where author=? and created>=?`, u.Name, since).Scan(&inFlight)
+	}
+	used := committed + inFlight
+	if used+needBytes > limit {
+		rem := max(int64(0), limit-used)
+		return fmt.Errorf("Daily upload limit reached (%s per 24 hours; %s remaining). Please try again later.", formatBytes(limit), formatBytes(rem))
+	}
+	return nil
 }
 
 func (s *Server) maybeSweepUploads(h *blobHub) {
@@ -390,6 +538,11 @@ func (s *Server) uploadCreate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Sign in first.", http.StatusUnauthorized)
 		return
 	}
+	maxBytes := s.effectiveUploadMax()
+	if maxBytes < 0 {
+		http.Error(w, "Chunked uploads are disabled on this wiki.", http.StatusForbidden)
+		return
+	}
 	h, err := s.blobHub()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotImplemented)
@@ -422,12 +575,44 @@ func (s *Server) uploadCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if req.Size > maxBytes {
+		http.Error(w, fmt.Sprintf("The file is larger than %s.", formatBytes(maxBytes)), http.StatusRequestEntityTooLarge)
+		return
+	}
+	if err := s.checkDiskSpace(req.Size); err != nil {
+		http.Error(w, err.Error(), http.StatusInsufficientStorage)
+		return
+	}
+	if err := s.checkDailyQuota(u, req.Size, ""); err != nil {
+		// Prune any expired staging sessions for this account before rejecting.
+		h.store.Sweep(time.Now())
+		if rows, qerr := s.r.Query(`select id from upload_sessions where author=?`, u.Name); qerr == nil {
+			var stale []string
+			for rows.Next() {
+				var sid string
+				if rows.Scan(&sid) == nil {
+					if _, serr := h.store.Stat(sid); errors.Is(serr, blobstore.ErrNotFound) {
+						stale = append(stale, sid)
+					}
+				}
+			}
+			rows.Close()
+			for _, sid := range stale {
+				_, _ = s.w.Exec(`delete from upload_sessions where id=?`, sid)
+			}
+		}
+		if err = s.checkDailyQuota(u, req.Size, ""); err != nil {
+			http.Error(w, err.Error(), http.StatusTooManyRequests)
+			return
+		}
+	}
+
 	// Per-visitor cap and lazy sweep of expired 0-byte/stale uploads live in blobstore (74bd49c).
 	sess, err := h.store.CreateFor(u.Name, req.Size, req.MIME)
 	if err != nil {
 		switch {
 		case errors.Is(err, blobstore.ErrTooLarge):
-			http.Error(w, "The file exceeds the 1 GB upload limit.", http.StatusRequestEntityTooLarge)
+			http.Error(w, fmt.Sprintf("The file is larger than %s.", formatBytes(maxBytes)), http.StatusRequestEntityTooLarge)
 		case errors.Is(err, blobstore.ErrTooManyUploads):
 			http.Error(w, "Too many uploads in progress. Finish or cancel an existing upload first.", http.StatusTooManyRequests)
 		case errors.Is(err, blobstore.ErrQuotaExceeded):
@@ -438,8 +623,8 @@ func (s *Server) uploadCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.w.Exec(
-		`insert into upload_sessions(id, author, filename, caption, source, created) values(?,?,?,?,?,?)`,
-		sess.ID, u.Name, strings.TrimSpace(req.Filename), strings.TrimSpace(req.Caption), strings.TrimSpace(req.Source), sess.Created,
+		`insert into upload_sessions(id, author, filename, caption, source, size, created) values(?,?,?,?,?,?,?)`,
+		sess.ID, u.Name, strings.TrimSpace(req.Filename), strings.TrimSpace(req.Caption), strings.TrimSpace(req.Source), sess.Size, sess.Created,
 	); err != nil {
 		_ = h.store.Abort(sess.ID)
 		fail(w, err)
@@ -552,6 +737,14 @@ func (s *Server) uploadFinish(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if err := s.checkDiskSpace(0); err != nil {
+		http.Error(w, err.Error(), http.StatusInsufficientStorage)
+		return
+	}
+	if err := s.checkDailyQuota(u, sess.Size, id); err != nil {
+		http.Error(w, err.Error(), http.StatusTooManyRequests)
+		return
+	}
 	var chosen uploadCheck
 	meta, err := h.store.FinishValidate(id, func(f *os.File) (string, error) {
 		for _, v := range uploadValidators {
@@ -618,8 +811,8 @@ func (s *Server) uploadFinish(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if _, err := s.w.Exec(
-		`insert into blob_files(file, fold, sha256, mime, size, meta) values(?,?,?,?,?,?)`,
-		title, fold(title), meta.SHA256, meta.MIME, meta.Size, chosen.Meta,
+		`insert into blob_files(file, fold, sha256, mime, size, meta, author, created) values(?,?,?,?,?,?,?,?)`,
+		title, fold(title), meta.SHA256, meta.MIME, meta.Size, chosen.Meta, u.Name, time.Now().Unix(),
 	); err != nil {
 		h.commitMu.Unlock()
 		fail(w, err)
