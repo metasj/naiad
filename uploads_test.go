@@ -402,4 +402,3 @@ func TestUploadsDiskLimitsAndBackupLayout(t *testing.T) {
 		do("DELETE", "/s/uploads/"+cn.ID, newTok, "")
 	}
 }
-

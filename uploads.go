@@ -39,8 +39,8 @@ const (
 	uploadMinFreeFloor         = 1 << 30  // always keep at least 1 GB free for SQLite WAL & backups
 	uploadChunkMax             = 8 << 20  // 8 MiB per PATCH chunk (well inside pace() 1 min window)
 	uploadChunkDefault         = 4 << 20  // 4 MiB suggested client chunk size
-	uploadMinStagingBytes      = 256 << 20
-	uploadPerUserMax           = 8 // max concurrent in-flight upload sessions per user
+	uploadMinStagingBytes      = 1 << 30  // for all unfinished uploads: more than one account can hold in a day
+	uploadPerUserMax           = 8        // max concurrent in-flight upload sessions per user
 	uploadTTL                  = 24 * time.Hour
 	uploadEmptyTTL             = 5 * time.Minute
 )
@@ -607,6 +607,11 @@ func (s *Server) uploadCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if len(uploadValidators) == 0 { // no module here takes files
+		http.Error(w, "This wiki takes no files.", http.StatusForbidden)
+		return
+	}
+
 	// Per-visitor cap and lazy sweep of expired 0-byte/stale uploads live in blobstore (74bd49c).
 	sess, err := h.store.CreateFor(u.Name, req.Size, req.MIME)
 	if err != nil {
@@ -798,6 +803,14 @@ func (s *Server) uploadFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if p, err := h.store.BlobPath(meta.SHA256); err == nil {
+		if _, err = os.Stat(p); err != nil { // taken back just now, with the refused page of an equal file
+			h.commitMu.Unlock()
+			http.Error(w, "The file could not be stored. Please upload it again.", http.StatusConflict)
+			return
+		}
+	}
+
 	stem := cleanUploadStem(row.filename, "file")
 	title := stem + chosen.Ext
 	for i := 2; ; i++ {
@@ -818,8 +831,6 @@ func (s *Server) uploadFinish(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	h.commitMu.Unlock()
-
 	if _, err := s.find(title); err != nil {
 		capText := cleanSingleLine(row.caption)
 		srcText := cleanSingleLine(row.source)
@@ -830,10 +841,22 @@ func (s *Server) uploadFinish(w http.ResponseWriter, r *http.Request) {
 			body = filePageMarkdown(title, meta.SHA256, chosen.Tag, capText, srcText, chosen.Details, meta.Size)
 		}
 		if _, _, err := s.save(title, body, u.Name, "Uploaded", 0); err != nil {
+			// Without a page the file would be there unseen: take it back.
+			_, _ = s.w.Exec(`delete from blob_files where file=?`, title)
+			if p, perr := h.store.BlobPath(meta.SHA256); perr == nil {
+				_ = os.Remove(p)
+			}
+			h.commitMu.Unlock()
+			var refused Refused
+			if errors.As(err, &refused) {
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
 			fail(w, err)
 			return
 		}
 	}
+	h.commitMu.Unlock()
 	s.writeUploadResult(w, title, meta, meta.Reused, chosen.Warning)
 }
 
