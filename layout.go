@@ -91,6 +91,7 @@ var (
 
 type asideKey struct {
 	hash  [32]byte
+	page  string // modules lead links by the page they stand on
 	pages string
 }
 
@@ -160,7 +161,7 @@ func (s *Server) aside(text string) (template.HTML, error) {
 	if err != nil {
 		return "", err
 	}
-	ck := asideKey{key, set}
+	ck := asideKey{key, s.page, set}
 	if h, ok := s.asideCache.get(ck); ok {
 		return h, nil
 	}

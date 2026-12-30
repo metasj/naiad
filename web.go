@@ -580,7 +580,7 @@ func snippet(text, q string) string {
 	_, body := split(text)
 	words := strings.Fields(strings.ToLower(strings.NewReplacer(`"`, "", "*", "").Replace(q)))
 	if len(body) > 4096 {
-		body = around(body, words)
+		body = excerptAt(body, words)
 	}
 	t := unspace.Replace(strings.Join(strings.Fields(markup.ReplaceAllString(unseen.ReplaceAllString(body, " "), " ")), " "))
 	low := strings.ToLower(t)
@@ -604,8 +604,8 @@ func snippet(text, q string) string {
 	return string(x[:min(len(x), 240)])
 }
 
-// around cuts a long text down to the part near the first searched word it holds, or to its beginning.
-func around(body string, words []string) string {
+// excerptAt cuts a long text down to the part near the first searched word it holds, or to its beginning.
+func excerptAt(body string, words []string) string {
 	body = unseen.ReplaceAllString(body, " ")
 	low, at := strings.ToLower(body), 0
 	if len(low) == len(body) {

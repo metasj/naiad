@@ -105,8 +105,8 @@ func TestRenderCacheConcurrent(t *testing.T) {
 	var c renderCache
 	// Oversized items are skipped.
 	big := make([]byte, asideMaxItem+1)
-	c.put(asideKey{[32]byte{1}, ""}, template.HTML(big))
-	if _, ok := c.get(asideKey{[32]byte{1}, ""}); ok {
+	c.put(asideKey{[32]byte{1}, "", ""}, template.HTML(big))
+	if _, ok := c.get(asideKey{[32]byte{1}, "", ""}); ok {
 		t.Fatal("oversized item should not be cached")
 	}
 	// Eviction caps entry count at asideMaxEntries.
