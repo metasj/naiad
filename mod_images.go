@@ -522,12 +522,13 @@ func (f *figure) Dump(src []byte, level int) { ast.DumpHelper(f, src, level, nil
 
 // imageOptions reads what stands after the name: a width, and left or right.
 func imageOptions(label string) (px int, side string) {
-	for _, o := range strings.Split(label, "|") {
-		o = strings.TrimSpace(strings.TrimSuffix(o, `\`))
-		if v, err := strconv.Atoi(o); err == nil && v > 0 {
-			px = min(v, 4000)
-		} else if o == "left" || o == "right" {
-			side = o
+	if v := imageWidth(label); v > 0 {
+		px = min(v, 4000)
+	}
+	for o := range strings.SplitSeq(label, "|") {
+		switch low := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(o), `\`))); low {
+		case "left", "right":
+			side = low
 		}
 	}
 	return

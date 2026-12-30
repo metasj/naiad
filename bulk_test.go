@@ -97,6 +97,33 @@ func TestImportKeepsRules(t *testing.T) {
 	if n := len(s.mustSearch(t, "revivedbody")); n != 1 {
 		t.Errorf("search finds %d after bulk revive, want 1", n)
 	}
+
+	// UTF-8 BOM and trailing spaces on --- frontmatter lines are cleaned and parsed cleanly.
+	if err := load("BomPage", "\uFEFF--- \ntags: bomtag\n--- \nBody.\n"); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.load("BomPage"); err != nil || strings.HasPrefix(p.Text, "\uFEFF") {
+		t.Errorf("BOM not stripped: %q err=%v", p.Text, err)
+	}
+	var bomTagged int
+	if s.r.QueryRow(`select count(*) from tags where tag='bomtag'`).Scan(&bomTagged); bomTagged != 1 {
+		t.Errorf("BOM frontmatter tag count = %d, want 1", bomTagged)
+	}
+
+	// Case-variant titles during bulk import are recorded in Bulk.Dupes.
+	b := s.bulk()
+	if err := b.add("Plough", "One.\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.add("plough", "Two.\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.done(); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Dupes) != 1 || b.Dupes[0] != [2]string{"plough", "Plough"} {
+		t.Errorf("Bulk.Dupes = %+v, want [[plough Plough]]", b.Dupes)
+	}
 }
 
 func manyTags() string {

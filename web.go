@@ -120,6 +120,21 @@ func (l linkRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 
 var imageRe = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|webp)$`)
 
+func imageWidth(opts string) int {
+	for opt := range strings.SplitSeq(opts, "|") {
+		opt = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(opt), `\`))
+		switch strings.ToLower(opt) {
+		case "left", "right", "thumb":
+			continue
+		}
+		if px, err := strconv.Atoi(strings.TrimSuffix(strings.ToLower(opt), "px")); err == nil && px > 0 {
+			return px
+		}
+		return 0
+	}
+	return 0
+}
+
 func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter bool) (ast.WalkStatus, error) {
 	n := node.(*wikilink.Node)
 	target := string(n.Target)
@@ -170,12 +185,10 @@ func (l linkRenderer) render(w util.BufWriter, src []byte, node ast.Node, enter 
 	return ast.WalkContinue, nil
 }
 
-// basicImage writes an image. The label is its width.
+// basicImage writes an image. The label may carry width and placement options.
 func basicImage(_ *Server, w util.BufWriter, target, label string, _ bool) {
 	size := ""
-	label, _, _ = strings.Cut(label, "|") // what follows the width is for programs that know more
-	label = strings.TrimSuffix(label, `\`)
-	if px, err := strconv.Atoi(label); err == nil && px > 0 {
+	if px := imageWidth(label); px > 0 {
 		size = fmt.Sprintf(` width="%d"`, px)
 	}
 	fmt.Fprintf(w, `<a href="%s"><img loading="lazy" alt="%s" src="/f/%s"%s></a>`, template.HTMLEscapeString(pageURL(target)),
@@ -286,25 +299,31 @@ func tables(s string) string {
 }
 
 // basicBoxes shows a block that another version of Naiad gives a form as its plain lines: "> [!infobox]" with the
-// lines below it that begin with ">".
-func basicBoxes(s string) string {
-	if strings.Contains(s, "[!") {
-		s = quotedBox.ReplaceAllStringFunc(s, func(b string) string {
-			lines := strings.Split(b, "\n")
-			for i, l := range lines {
-				lines[i] = strings.TrimSpace(quoteMark.ReplaceAllString(l, "")) + "  "
-			}
-			return strings.TrimLeft(strings.Join(lines, "\n"), " \n") + "\n" // the blank line keeps the text after it apart
-		})
-	}
-	return s
-}
+// lines below it that begin with ">". mod_boxes replaces plainBoxes when enabled so there is a single reader.
+func basicBoxes(s string) string { return boxes(s, true) }
 
-var (
-	quotedBox = regexp.MustCompile(`(?m)^ {0,3}> ?\[!(?i:infobox|navbox)\].*(?:\n {0,3}>.*)*$`)
-	ownBox    = regexp.MustCompile(`(?m)^ {0,3}> ?\[!(?i:infobox|navbox|map|contents)\].*(?:\n {0,3}>.*)*$`)
-	quoteMark = regexp.MustCompile(`^ {0,3}> ?(?:\[!\w+\][+-]?)?`)
-)
+// boxes handles Obsidian-style callout blocks (> [!infobox], > [!navbox], etc.) outside code fences:
+// either showing their plain lines (keepLines=true, for rendering) or omitting them (keepLines=false, for brief summaries).
+func boxes(s string, keepLines bool) string {
+	return transformCallouts(s, func(kind string) bool {
+		if keepLines {
+			return kind == "infobox" || kind == "navbox"
+		}
+		return kind == "infobox" || kind == "navbox" || kind == "map" || kind == "contents"
+	}, func(c Callout) string {
+		if !keepLines {
+			return ""
+		}
+		var out []string
+		if c.Title != "" {
+			out = append(out, c.Title+"  ")
+		}
+		for _, l := range c.Lines {
+			out = append(out, strings.TrimRight(l, " ")+"  ") // two spaces keep the line
+		}
+		return "\n" + strings.Join(out, "\n") + "\n"
+	})
+}
 
 // render turns Markdown into HTML. More options can be given, made from the text and what goldmark gets to read.
 func (s *Server) render(text string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
@@ -666,19 +685,14 @@ func excerptAt(body string, words []string) string {
 	return strings.ToValidUTF8(body[at:min(len(body), at+4096)], "")
 }
 
-var (
-	sourceLine = regexp.MustCompile(`(?m)^source: *(.+)$`)
-	citeLine   = regexp.MustCompile(`^\[@[^\]\n]+\](?: |$)`) // such as "[@eb3, 4:308]" above a text
-)
+var citeLine = regexp.MustCompile(`^\[@[^\]\n]+\](?: |$)`) // such as "[@eb3, 4:308]" above a text
 
 // brief gives the first line of a page's own text, passing over notes in italics, pictures, tables and boxes, and its source:
 // the line "source:" at its top, or a line about a publication that comes before the text.
 func brief(text string) (first, source string) {
 	head, body := split(text)
-	if m := sourceLine.FindStringSubmatch(head); m != nil {
-		source = m[1]
-	}
-	for _, p := range strings.Split(unseen.ReplaceAllString(ownBox.ReplaceAllString(body, ""), ""), "\n\n") {
+	source = parseFrontmatter(head).Get("source")
+	for _, p := range strings.Split(unseen.ReplaceAllString(boxes(body, false), ""), "\n\n") {
 		p = strings.TrimSpace(p)
 		for strings.HasPrefix(p, "#") {
 			_, p, _ = strings.Cut(p, "\n")
