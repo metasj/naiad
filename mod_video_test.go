@@ -151,7 +151,7 @@ func TestVideoPreloadNoneCaptionsTranscriptAndSecurity(t *testing.T) {
 	}
 	for _, want := range []string{
 		`<figure class="naiad-video right" style="width:480px"`,
-		`<video controls preload="none" playsinline loading="lazy" width="640" height="360"`,
+		`<video controls preload="none" playsinline width="640" height="360"`,
 		`data-start="95.000" data-end="120.000"`,
 		`poster="/f/talk.webm.poster.jpg"`,
 		`<source src="/f/talk.webm" type="video/webm">`,
@@ -160,16 +160,16 @@ func TestVideoPreloadNoneCaptionsTranscriptAndSecurity(t *testing.T) {
 		`srclang="ar"`,
 		`Français (draft)`,
 		`<details class="nv-trans">`,
-		`In 1763, James Small alert(1)redesigned the plough.`,
+		`In 1763, James Small redesigned the plough.`,
 		`<figcaption>Demonstration of the Scottish swing plough.</figcaption>`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("rendered video page missing %q\n%s", want, html)
 		}
 	}
-	for _, bad := range []string{"<script>", "javascript:", "STYLE", "ignore this note"} {
+	for _, bad := range []string{"<script>", "alert(1)", "javascript:", "STYLE", "ignore this note", `loading="lazy"`} {
 		if strings.Contains(html, bad) {
-			t.Errorf("sanitization leaked %q into HTML", bad)
+			t.Errorf("sanitization/HTML leaked %q into HTML", bad)
 		}
 	}
 
@@ -178,7 +178,7 @@ func TestVideoPreloadNoneCaptionsTranscriptAndSecurity(t *testing.T) {
 	if w.StatusCode != 200 || !strings.HasPrefix(w.Header.Get("Content-Type"), "text/vtt") || !strings.Contains(w.Header.Get("Cache-Control"), "immutable") {
 		t.Fatalf("vtt headers wrong: %d %+v", w.StatusCode, w.Header)
 	}
-	if !strings.Contains(vtt, "00:00:01.000 --> 00:00:04.500") || strings.Contains(vtt, "<script>") || strings.Contains(vtt, "STYLE") {
+	if !strings.Contains(vtt, "00:00:01.000 --> 00:00:04.500") || strings.Contains(vtt, "<script>") || strings.Contains(vtt, "alert(1)") || strings.Contains(vtt, "STYLE") {
 		t.Fatalf("vtt body not cleanly normalized/sanitized:\n%s", vtt)
 	}
 
@@ -186,6 +186,12 @@ func TestVideoPreloadNoneCaptionsTranscriptAndSecurity(t *testing.T) {
 	w, jbody := do("GET", "/s/vtt/talk.webm/ar?format=json", "", "")
 	if w.StatusCode != 200 || !strings.Contains(jbody, `"dir":"rtl"`) {
 		t.Fatalf("arabic json failed: %d %s", w.StatusCode, jbody)
+	}
+
+	// Deleting a caption page hides it from non-admins even while the video remains live.
+	do("POST", "/s/deleted", ad, "title=talk.webm.fr.vtt&do=delete", "Content-Type", "application/x-www-form-urlencoded")
+	if w, _ := do("GET", "/s/vtt/talk.webm/fr", ed, ""); w.StatusCode != 404 {
+		t.Errorf("deleted caption page leaked to non-admin: %d", w.StatusCode)
 	}
 
 	// Deleting the video page hides its captions from non-admins too.
@@ -196,5 +202,81 @@ func TestVideoPreloadNoneCaptionsTranscriptAndSecurity(t *testing.T) {
 	}
 	if w, _ := do("GET", "/s/vtt/talk.webm/en", ad, ""); w.StatusCode != 200 || w.Header.Get("Cache-Control") != "no-store" {
 		t.Errorf("admin caption view on deleted video: %d %q", w.StatusCode, w.Header.Get("Cache-Control"))
+	}
+}
+
+func TestVideoEdgeCasesAndEmbedPrecedence(t *testing.T) {
+	s, do := setup(t)
+	s.files = t.TempDir()
+	ed := account(t, s, "ed", false)
+
+	// 1. Video file WITH an existing wiki file page must still render <video>, not mod_embed transclusion!
+	os.WriteFile(filepath.Join(s.files, "clip.webm"), makeSyntheticWebM(true), 0o600)
+	s.save("clip.webm", "---\ntype: file\n---\n# clip.webm\n\nUNIQUE_FILE_PAGE_MARKER\n", "ed", "", 0)
+	os.WriteFile(filepath.Join(s.files, "voice.ogg"), append([]byte("OggS\x00\x02vorbis"), bytes.Repeat([]byte{0x22}, 32)...), 0o600)
+
+	// 2. Nested embeds (blockquote & list item), audio .ogg, and missing video redlink.
+	article := "![[clip.webm|360]]\n\n> ![[clip.webm|280]]\n\n- ![[voice.ogg]]\n\n![[missing.webm]]\n"
+	h, err := s.on("Article").render(article)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := string(h)
+	if strings.Contains(hs, "UNIQUE_FILE_PAGE_MARKER") {
+		t.Fatalf("mod_embed hijacked video embed instead of videoEmbeds:\n%s", hs)
+	}
+	for _, want := range []string{
+		`style="width:360px"`,
+		`<blockquote>`,
+		`style="width:280px"`,
+		`<audio controls preload="none" data-file="voice.ogg"`,
+		`<figure class="naiad-video-missing"><a href="/w/missing.webm" class="new">missing.webm</a></figure>`,
+	} {
+		if !strings.Contains(hs, want) {
+			t.Errorf("missing %q in:\n%s", want, hs)
+		}
+	}
+
+	// 3. WebVTT escaping of math <, &, -->, REGION blocks, and reversed timestamps.
+	vttSrc := "WEBVTT\n\nREGION\nid:r1\n\n00:05.000 --> 00:02.000\nreversed ignored\n\n00:01.000 --> 00:03.000\nForce a < b & c > d and A --> B\n"
+	s.save("clip.webm.en.vtt", vttSrc, "ed", "", 0)
+	w, outVTT := do("GET", "/s/vtt/clip.webm/en", "", "")
+	if w.StatusCode != 200 || !strings.Contains(outVTT, "Force a &lt; b &amp; c &gt; d and A → B") || strings.Contains(outVTT, "reversed ignored") || strings.Contains(outVTT, "id:r1") {
+		t.Fatalf("VTT escaping/filtering failed:\n%s", outVTT)
+	}
+	if w, _ := do("GET", "/s/vtt/clip.webm/..bad", "", ""); w.StatusCode != 404 {
+		t.Errorf("invalid VTT lang should 404, got %d", w.StatusCode)
+	}
+
+	// 4. MP4 edge cases: disallowed brand (415), 64-bit extended box + unknown codec warning (201), audio .ogg upload.
+	upload := func(name string, payload []byte) (*http.Response, string) {
+		w, body := do("POST", "/s/uploads", ed, `{"size":`+strconv.Itoa(len(payload))+`,"filename":`+strconv.Quote(name)+`}`)
+		if w.StatusCode != 201 {
+			t.Fatalf("create %s: %d %s", name, w.StatusCode, body)
+		}
+		var sess struct{ ID string }
+		_ = json.Unmarshal([]byte(body), &sess)
+		do("PATCH", "/s/uploads/"+sess.ID, ed, string(payload), "Upload-Offset", "0")
+		return do("POST", "/s/uploads/"+sess.ID+"/finish", ed, "")
+	}
+	// Disallowed MP4 brand (neither major nor compatible in allowlist).
+	badBrand := append(makeBox("ftyp", []byte("xxxx\x00\x00\x00\x00yyyy")), makeBox("moov", []byte("avc1"))...)
+	if w, _ := upload("badbrand.mp4", badBrand); w.StatusCode != 415 {
+		t.Errorf("disallowed MP4 brand accepted: %d", w.StatusCode)
+	}
+	// 64-bit extended size mdat box + qt brand with unknown codec (apcn) -> accepted with codec warning.
+	var extMdat bytes.Buffer
+	_ = binary.Write(&extMdat, binary.BigEndian, uint32(1))
+	extMdat.WriteString("mdat")
+	_ = binary.Write(&extMdat, binary.BigEndian, uint64(16+32))
+	extMdat.Write(bytes.Repeat([]byte{0x33}, 32))
+	qtProRes := append(makeBox("ftyp", []byte("qt  \x00\x00\x00\x00qt  ")), extMdat.Bytes()...)
+	qtProRes = append(qtProRes, makeBox("moov", []byte("stsd....apcn...."))...)
+	if w, body := upload("camera.mov", qtProRes); w.StatusCode != 201 || !strings.Contains(body, `"warning"`) {
+		t.Fatalf("qt unknown-codec MP4 should warn: status=%d body=%s", w.StatusCode, body)
+	}
+	// Audio Ogg upload sets audio/ogg MIME.
+	if w, body := upload("Interview.ogg", append([]byte("OggS\x00\x02vorbis"), bytes.Repeat([]byte{0x11}, 32)...)); w.StatusCode != 201 || !strings.Contains(body, `"audio/ogg"`) {
+		t.Fatalf("audio ogg upload failed: status=%d body=%s", w.StatusCode, body)
 	}
 }

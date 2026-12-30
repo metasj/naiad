@@ -68,12 +68,6 @@ export function isFullCrop(c, maxW, maxH) {
   return !c || (c[0] <= 0 && c[1] <= 0 && c[2] >= maxW && c[3] >= maxH)
 }
 
-export function previewToNaturalCrop(viewRect, dispW, dispH, natW, natH) {
-  if (dispW <= 0 || dispH <= 0 || natW <= 0 || natH <= 0) return null
-  const sx = natW / dispW, sy = natH / dispH
-  return clampCrop([viewRect[0] * sx, viewRect[1] * sy, viewRect[2] * sx, viewRect[3] * sy], natW, natH)
-}
-
 // ---- Lazy modal CSS (injected once on first open)
 
 const CSS = `
@@ -104,7 +98,6 @@ function ensureStyle() {
 }
 
 const ASPECTS = [["Free", 0], ["1:1", 1], ["4:3", 4 / 3], ["3:2", 3 / 2], ["16:9", 16 / 9]]
-const HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"]
 
 export async function openImageEditor({ file, previewURL, naturalW = 0, naturalH = 0, extra = [] }) {
   ensureStyle()
@@ -285,7 +278,13 @@ export async function openImageEditor({ file, previewURL, naturalW = 0, naturalH
       draw()
     }
     const toggleFlip = axis => {
+      const prev = flip
       flip = flip === axis ? "" : axis
+      const { w, h } = curBounds()
+      if (crop && !isFullCrop(crop, w, h)) {
+        if (prev === "h" || flip === "h") crop = clampCrop([w - crop[0] - crop[2], crop[1], crop[2], crop[3]], w, h, 0)
+        if (prev === "v" || flip === "v") crop = clampCrop([crop[0], h - crop[1] - crop[3], crop[2], crop[3]], w, h, 0)
+      }
       draw()
     }
     const setAspect = a => {

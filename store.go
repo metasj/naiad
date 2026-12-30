@@ -469,7 +469,7 @@ func unindex(tx *sql.Tx, id int64) error {
 	return nil
 }
 func index(tx *sql.Tx, id int64, title, text string) error {
-	return indexWith(tx, id, title, prepared{links: linksOf(text), tags: tagsOf(text), body: plain(text)}, nameID)
+	return indexWith(tx, id, title, prepared{text: text, links: linksOf(text), tags: tagsOf(text), body: plain(text)}, nameID)
 }
 
 func indexWith(tx *sql.Tx, id int64, title string, d prepared, lookup func(*sql.Tx, string) (int64, error)) error {

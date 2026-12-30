@@ -2,6 +2,7 @@
 // live-synced clickable transcript, #t= moment deep-links, and resumable chunked upload UI.
 
 const CAP_KEY = "naiad-cap-lang"
+const MAX_RETRIES = 5
 
 function parseT(hash) {
   const m = /(?:^|[#&])t=(\d+(?:\.\d+)?)(?:,(\d+(?:\.\d+)?))?/i.exec(hash || "")
@@ -38,46 +39,51 @@ for (const fig of document.querySelectorAll(".naiad-video")) {
     }
   }
 
-  // Restore saved caption language if available on this video.
+  const syncTranscript = async opt => {
+    if (editLink && opt?.dataset.page) editLink.href = opt.dataset.page
+    if (!opt?.value || !opt.dataset.json || !list) return
+    try {
+      const r = await fetch(opt.dataset.json)
+      if (!r.ok) return
+      const d = await r.json()
+      list.dir = d.dir === "rtl" ? "rtl" : "auto"
+      list.replaceChildren(...(d.cues || []).map(c => {
+        const li = document.createElement("li")
+        li.dataset.t = c.t
+        li.dataset.end = c.end
+        const btn = document.createElement("button")
+        btn.type = "button"
+        btn.className = "nv-ts"
+        btn.textContent = c.ts || fmtTS(c.t)
+        btn.setAttribute("aria-label", "Jump to " + btn.textContent)
+        const sp = document.createElement("span")
+        sp.className = "nv-txt"
+        sp.dir = "auto"
+        sp.textContent = c.text
+        li.append(btn, sp)
+        return li
+      }))
+      rows = [...list.querySelectorAll("li[data-t]")]
+      if (sum) sum.textContent = `Transcript (${d.label || opt.value}, ${rows.length} lines)`
+    } catch {}
+  }
+
+  // Restore saved caption language if available on this video (keeping transcript in sync).
   if (sel) {
+    const initial = sel.value
     let saved = null
     try { saved = localStorage.getItem(CAP_KEY) } catch {}
     if (saved !== null && [...sel.options].some(o => o.value === saved)) {
       sel.value = saved
       setLang(saved, false)
+      if (saved !== initial) syncTranscript(sel.selectedOptions[0])
     } else if (sel.value) {
       setLang(sel.value, false)
     }
-    sel.addEventListener("change", async () => {
-      const lang = sel.value
+    sel.addEventListener("change", () => {
       const opt = sel.selectedOptions[0]
-      setLang(lang, true)
-      if (editLink && opt?.dataset.page) editLink.href = opt.dataset.page
-      if (!lang || !opt?.dataset.json || !list) return
-      try {
-        const r = await fetch(opt.dataset.json)
-        if (!r.ok) return
-        const d = await r.json()
-        list.dir = d.dir === "rtl" ? "rtl" : "auto"
-        list.replaceChildren(...(d.cues || []).map(c => {
-          const li = document.createElement("li")
-          li.dataset.t = c.t
-          li.dataset.end = c.end
-          const btn = document.createElement("button")
-          btn.type = "button"
-          btn.className = "nv-ts"
-          btn.textContent = c.ts || fmtTS(c.t)
-          btn.setAttribute("aria-label", "Jump to " + btn.textContent)
-          const sp = document.createElement("span")
-          sp.className = "nv-txt"
-          sp.dir = "auto"
-          sp.textContent = c.text
-          li.append(btn, sp)
-          return li
-        }))
-        rows = [...list.querySelectorAll("li[data-t]")]
-        if (sum) sum.textContent = `Transcript (${d.label || lang}, ${rows.length} lines)`
-      } catch {}
+      setLang(sel.value, true)
+      syncTranscript(opt)
     })
   }
 
@@ -151,12 +157,24 @@ for (const fig of document.querySelectorAll(".naiad-video")) {
   }
 }
 
+function targetVideoFor(anchor) {
+  const figs = [...document.querySelectorAll(".naiad-video")]
+  if (!figs.length) return null
+  if (!anchor || figs.length === 1) return figs[0]
+  // Pick the nearest preceding video in document order, falling back to the first.
+  let best = figs[0]
+  for (const f of figs) {
+    if (f.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_FOLLOWING) best = f
+  }
+  return best
+}
+
 // Handle page-load #t=95[,120] fragments (no unsolicited autoplay) and in-page #t= clicks.
 function applyHashT(autoPlay) {
   const frag = parseT(location.hash)
   if (!frag) return
-  const first = document.querySelector(".naiad-video")
-  if (first?._nvSeek) first._nvSeek(frag.start, frag.end, autoPlay)
+  const fig = targetVideoFor(null)
+  if (fig?._nvSeek) fig._nvSeek(frag.start, frag.end, autoPlay)
 }
 if (location.hash) applyHashT(false)
 window.addEventListener("hashchange", () => applyHashT(false))
@@ -167,11 +185,11 @@ document.addEventListener("click", e => {
   if (u.pathname !== location.pathname) return
   const frag = parseT(u.hash)
   if (!frag) return
-  const first = document.querySelector(".naiad-video")
-  if (!first?._nvSeek) return
+  const fig = targetVideoFor(a)
+  if (!fig?._nvSeek) return
   e.preventDefault()
   history.replaceState(null, "", u.hash)
-  first._nvSeek(frag.start, frag.end, true)
+  fig._nvSeek(frag.start, frag.end, true)
 })
 
 // Resumable chunked uploader helper on /f/ (uses shared /s/uploads seam with 4 MB chunks).
@@ -180,13 +198,30 @@ if (upForm) {
   const fileIn = upForm.querySelector('input[type="file"]')
   const srcIn = upForm.querySelector('input[name="source"]')
   const capIn = upForm.querySelector('input[name="caption"]')
+  const submitBtn = upForm.querySelector('button[type="submit"]')
+  const cancelBtn = upForm.querySelector(".nv-up-cancel")
   const out = upForm.querySelector(".nv-up-status")
   const prog = upForm.querySelector("progress")
+  let activeID = null
+  let aborted = false
+
+  cancelBtn?.addEventListener("click", async () => {
+    aborted = true
+    if (activeID) {
+      const id = activeID
+      activeID = null
+      await fetch("/s/uploads/" + id, { method: "DELETE" }).catch(() => {})
+    }
+  })
+
   upForm.addEventListener("submit", async e => {
     e.preventDefault()
     const file = fileIn?.files?.[0]
-    if (!file) return
+    if (!file || submitBtn?.disabled) return
     const say = msg => { if (out) out.textContent = msg }
+    aborted = false
+    if (submitBtn) submitBtn.disabled = true
+    if (cancelBtn) cancelBtn.hidden = false
     try {
       say("Starting upload…")
       const cr = await fetch("/s/uploads", {
@@ -196,25 +231,32 @@ if (upForm) {
       })
       if (!cr.ok) throw new Error(await cr.text())
       const { id, chunkSize = 4 << 20 } = await cr.json()
-      let off = 0
+      activeID = id
+      let off = 0, retries = 0
       if (prog) { prog.hidden = false; prog.max = file.size; prog.value = 0 }
       while (off < file.size) {
+        if (aborted) throw new Error("Upload canceled.")
         const chunk = file.slice(off, Math.min(off + chunkSize, file.size))
         let pr = await fetch("/s/uploads/" + id, { method: "PATCH", headers: { "Upload-Offset": String(off) }, body: chunk }).catch(() => null)
         if (!pr || pr.status === 409) {
-          // Dropped connection or offset mismatch: query authoritative Upload-Offset via HEAD and resume!
-          const hr = await fetch("/s/uploads/" + id, { method: "HEAD" })
-          if (!hr.ok) throw new Error("Upload interrupted.")
+          if (++retries > MAX_RETRIES) throw new Error("Upload failed after repeated retries.")
+          await new Promise(r => setTimeout(r, 300 * retries))
+          if (aborted) throw new Error("Upload canceled.")
+          const hr = await fetch("/s/uploads/" + id, { method: "HEAD" }).catch(() => null)
+          if (!hr || !hr.ok) throw new Error("Upload interrupted.")
           off = +(hr.headers.get("Upload-Offset") || 0)
           continue
         }
         if (!pr.ok) throw new Error(await pr.text())
+        retries = 0
         off = +(pr.headers.get("Upload-Offset") || (off + chunk.size))
         if (prog) prog.value = off
         say(`Uploaded ${Math.round((off * 100) / file.size)}%`)
       }
+      if (aborted) throw new Error("Upload canceled.")
       say("Validating and saving…")
       const fr = await fetch("/s/uploads/" + id + "/finish", { method: "POST" })
+      activeID = null
       if (!fr.ok) throw new Error(await fr.text())
       const res = await fr.json()
       say("")
@@ -223,7 +265,14 @@ if (upForm) {
       a.textContent = res.title
       out.replaceChildren("Uploaded: ", a, res.warning ? " — " + res.warning : "")
     } catch (err) {
+      if (activeID && !aborted) {
+        await fetch("/s/uploads/" + activeID, { method: "DELETE" }).catch(() => {})
+      }
+      activeID = null
       say(err.message || "Upload failed.")
+    } finally {
+      if (submitBtn) submitBtn.disabled = false
+      if (cancelBtn) cancelBtn.hidden = true
     }
   })
 }

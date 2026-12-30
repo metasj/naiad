@@ -147,4 +147,116 @@ func TestUploadsSeamResumableAuthDedupAndRange(t *testing.T) {
 	if w, _ := do("GET", fin.FileURL, ad, ""); w.StatusCode != 200 || w.Header.Get("Cache-Control") != "no-store" {
 		t.Errorf("deleted CAS file for admin: %d %q", w.StatusCode, w.Header.Get("Cache-Control"))
 	}
+
+	// Re-uploading a SHA-256 whose file page was deleted returns 409 Conflict.
+	w, body = do("POST", "/s/uploads", ann, `{"size":`+strconv.Itoa(len(img))+`,"filename":"Again.jpg"}`)
+	var again struct{ ID string }
+	_ = json.Unmarshal([]byte(body), &again)
+	do("PATCH", "/s/uploads/"+again.ID, ann, string(img), "Upload-Offset", "0")
+	if w, _ := do("POST", "/s/uploads/"+again.ID+"/finish", ann, ""); w.StatusCode != 409 {
+		t.Errorf("re-uploading deleted SHA-256: got %d, want 409", w.StatusCode)
+	}
+}
+
+func TestUploadsAbortQuotaHeadersRaceAndText(t *testing.T) {
+	if !hasModule("images") {
+		t.Skip("images module disabled")
+	}
+	s, do := setup(t)
+	ann := account(t, s, "ann", false)
+	bob := account(t, s, "bob", false)
+
+	// Without -files configured, /s/uploads returns 501.
+	if w, _ := do("POST", "/s/uploads", ann, `{"size":10,"filename":"a.txt"}`); w.StatusCode != 501 {
+		t.Fatalf("no files dir: got %d, want 501", w.StatusCode)
+	}
+	s.files = t.TempDir()
+
+	// Tus-style Upload-Length headers work, and DELETE aborts (403 for others, 204 for owner) freeing the slot.
+	ids := make([]string, 0, uploadPerUserMax)
+	for range uploadPerUserMax {
+		w, body := do("POST", "/s/uploads", ann, "", "Upload-Length", "16", "Upload-Filename", "note.txt")
+		if w.StatusCode != 201 {
+			t.Fatalf("header create failed: %d %s", w.StatusCode, body)
+		}
+		var c struct{ ID string }
+		_ = json.Unmarshal([]byte(body), &c)
+		ids = append(ids, c.ID)
+	}
+	// Exceeding uploadPerUserMax returns 429 for ann, while bob is unaffected.
+	if w, _ := do("POST", "/s/uploads", ann, "", "Upload-Length", "16", "Upload-Filename", "extra.txt"); w.StatusCode != 429 {
+		t.Fatalf("over per-user cap: got %d, want 429", w.StatusCode)
+	}
+	if w, body := do("POST", "/s/uploads", bob, "", "Upload-Length", "16", "Upload-Filename", "bob.txt"); w.StatusCode != 201 {
+		t.Fatalf("bob blocked by ann cap: %d %s", w.StatusCode, body)
+	}
+	// Bob cannot abort Ann's upload; Ann can, which frees her slot immediately.
+	if w, _ := do("DELETE", "/s/uploads/"+ids[0], bob, ""); w.StatusCode != 403 {
+		t.Errorf("bob DELETE ann upload: got %d, want 403", w.StatusCode)
+	}
+	if w, _ := do("DELETE", "/s/uploads/"+ids[0], ann, ""); w.StatusCode != 204 {
+		t.Fatalf("ann DELETE own upload: got %d, want 204", w.StatusCode)
+	}
+	for _, id := range ids[1:] {
+		_, _ = do("DELETE", "/s/uploads/"+id, ann, "")
+	}
+
+	// Valid UTF-8 .txt upload succeeds; binary disguised as .txt fails with 415.
+	txt := "Scotland in 1790.\n"
+	w, body := do("POST", "/s/uploads", ann, "", "Upload-Length", strconv.Itoa(len(txt)), "Upload-Filename", "Notes.txt", "Upload-Source", "Archive")
+	if w.StatusCode != 201 {
+		t.Fatalf("txt create: %d %s", w.StatusCode, body)
+	}
+	var ts struct{ ID string }
+	_ = json.Unmarshal([]byte(body), &ts)
+	do("PATCH", "/s/uploads/"+ts.ID, ann, txt, "Upload-Offset", "0")
+	if w, out := do("POST", "/s/uploads/"+ts.ID+"/finish", ann, ""); w.StatusCode != 201 || !strings.Contains(out, `"Notes.txt"`) {
+		t.Fatalf("txt upload failed: %d %s", w.StatusCode, out)
+	}
+	bin := "\x00\x01\x02\x03not text"
+	w, body = do("POST", "/s/uploads", ann, "", "Upload-Length", strconv.Itoa(len(bin)), "Upload-Filename", "Bad.txt")
+	if w.StatusCode != 201 {
+		t.Fatalf("bin create: %d %s", w.StatusCode, body)
+	}
+	var bs struct{ ID string }
+	_ = json.Unmarshal([]byte(body), &bs)
+	do("PATCH", "/s/uploads/"+bs.ID, ann, bin, "Upload-Offset", "0")
+	if w, _ := do("POST", "/s/uploads/"+bs.ID+"/finish", ann, ""); w.StatusCode != 415 {
+		t.Errorf("binary .txt: got %d, want 415", w.StatusCode)
+	}
+
+	// Concurrent finishes with the same filename and different bytes must get distinct titles
+	// without overwriting each other's blob_files entry.
+	imgA := uploadTestJPEG(64, 64)
+	imgB := uploadTestJPEG(80, 48)
+	prep := func(data []byte) string {
+		w, body := do("POST", "/s/uploads", ann, `{"size":`+strconv.Itoa(len(data))+`,"filename":"same.jpg"}`)
+		if w.StatusCode != 201 {
+			t.Fatalf("prep create: %d %s", w.StatusCode, body)
+		}
+		var c struct{ ID string }
+		_ = json.Unmarshal([]byte(body), &c)
+		if w, out := do("PATCH", "/s/uploads/"+c.ID, ann, string(data), "Upload-Offset", "0"); w.StatusCode != 204 {
+			t.Fatalf("prep patch: %d %s", w.StatusCode, out)
+		}
+		return c.ID
+	}
+	idA, idB := prep(imgA), prep(imgB)
+	type finRes struct {
+		code  int
+		title string
+	}
+	ch := make(chan finRes, 2)
+	for _, id := range []string{idA, idB} {
+		go func(uid string) {
+			w, out := do("POST", "/s/uploads/"+uid+"/finish", ann, "")
+			var r struct{ Title string }
+			_ = json.Unmarshal([]byte(out), &r)
+			ch <- finRes{w.StatusCode, r.Title}
+		}(id)
+	}
+	r1, r2 := <-ch, <-ch
+	if r1.code != 201 || r2.code != 201 || r1.title == "" || r2.title == "" || r1.title == r2.title {
+		t.Fatalf("concurrent same-name finishes collided: %+v %+v", r1, r2)
+	}
 }

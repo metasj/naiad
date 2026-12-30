@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ var (
 	ErrOffsetMismatch = errors.New("blobstore: upload offset mismatch")
 	ErrTooLarge       = errors.New("blobstore: upload exceeds size limit")
 	ErrQuotaExceeded  = errors.New("blobstore: staging disk quota exceeded")
+	ErrTooManyUploads = errors.New("blobstore: too many open uploads for visitor")
 	ErrIncomplete     = errors.New("blobstore: upload incomplete")
 	ErrDisallowedMIME = errors.New("blobstore: disallowed media type")
 	ErrInvalidHash    = errors.New("blobstore: invalid sha256 hash")
@@ -49,10 +51,17 @@ type Config struct {
 	MaxChunkBytes   int64
 	MaxStagingBytes int64
 	StagingTTL      time.Duration
-	AllowedMIMEs    []string // optional prefix/exact allowlist (e.g. "image/", "video/webm")
+	EmptyTTL        time.Duration              // lifetime for uploads with 0 bytes received (default 5m)
+	MaxPerVisitor   int                        // max concurrent open uploads per visitor (default 16)
+	Visitor         func(*http.Request) string // optional HTTP visitor identifier (defaults to remote IP)
+	AllowedMIMEs    []string                   // optional prefix/exact allowlist (e.g. "image/", "video/webm")
 }
 
-const maxPendingSessions = 1024
+const (
+	maxPendingSessions    = 1024
+	defaultMaxPerVisitor  = 16
+	defaultEmptyTTL       = 5 * time.Minute
+)
 
 // Session tracks an in-flight resumable upload.
 type Session struct {
@@ -60,6 +69,7 @@ type Session struct {
 	Size     int64  `json:"size"`
 	Offset   int64  `json:"offset"`
 	Declared string `json:"declared_mime,omitempty"`
+	Owner    string `json:"owner,omitempty"`
 	Created  int64  `json:"created"`
 	Updated  int64  `json:"updated,omitempty"`
 }
@@ -90,9 +100,13 @@ type Store struct {
 	stagingDir string
 	blobsDir   string
 
-	mu       sync.Mutex
-	locks    map[string]*lockEntry
-	inFlight int64
+	mu             sync.Mutex
+	locks          map[string]*lockEntry
+	owners         map[string]string    // session ID -> visitor key
+	byOwner        map[string]int       // visitor key -> open session count
+	lastOwnerSweep map[string]time.Time // visitor key -> last lazy sweep
+	lastSweep      time.Time
+	inFlight       int64
 }
 
 // Open initializes or opens a blobstore rooted at cfg.RootDir.
@@ -112,11 +126,23 @@ func Open(cfg Config) (*Store, error) {
 	if cfg.StagingTTL <= 0 {
 		cfg.StagingTTL = 24 * time.Hour
 	}
+	if cfg.EmptyTTL <= 0 {
+		cfg.EmptyTTL = defaultEmptyTTL
+	}
+	if cfg.EmptyTTL > cfg.StagingTTL {
+		cfg.EmptyTTL = cfg.StagingTTL
+	}
+	if cfg.MaxPerVisitor <= 0 {
+		cfg.MaxPerVisitor = defaultMaxPerVisitor
+	}
 	s := &Store{
-		cfg:        cfg,
-		stagingDir: filepath.Join(cfg.RootDir, ".staging"),
-		blobsDir:   filepath.Join(cfg.RootDir, "blobs"),
-		locks:      make(map[string]*lockEntry),
+		cfg:            cfg,
+		stagingDir:     filepath.Join(cfg.RootDir, ".staging"),
+		blobsDir:       filepath.Join(cfg.RootDir, "blobs"),
+		locks:          make(map[string]*lockEntry),
+		owners:         make(map[string]string),
+		byOwner:        make(map[string]int),
+		lastOwnerSweep: make(map[string]time.Time),
 	}
 	if err := os.MkdirAll(s.stagingDir, 0o755); err != nil {
 		return nil, err
@@ -124,7 +150,88 @@ func Open(cfg Config) (*Store, error) {
 	if err := os.MkdirAll(s.blobsDir, 0o755); err != nil {
 		return nil, err
 	}
+	if entries, err := os.ReadDir(s.stagingDir); err == nil {
+		for _, e := range entries {
+			if !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			id := strings.TrimSuffix(e.Name(), ".json")
+			if sess, err := s.readMeta(id); err == nil {
+				s.trackSessionLocked(id, sess.Owner)
+			}
+		}
+	}
 	return s, nil
+}
+
+func (s *Store) trackSessionLocked(id, owner string) {
+	if prev, ok := s.owners[id]; ok {
+		if prev == owner {
+			return
+		}
+		if s.byOwner[prev]--; s.byOwner[prev] <= 0 {
+			delete(s.byOwner, prev)
+			delete(s.lastOwnerSweep, prev)
+		}
+	}
+	s.owners[id] = owner
+	s.byOwner[owner]++
+	delete(s.lastOwnerSweep, owner)
+}
+
+func (s *Store) untrackSession(id string) {
+	s.mu.Lock()
+	if owner, ok := s.owners[id]; ok {
+		delete(s.owners, id)
+		if s.byOwner[owner]--; s.byOwner[owner] <= 0 {
+			delete(s.byOwner, owner)
+			delete(s.lastOwnerSweep, owner)
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *Store) sweepOwner(owner string, now time.Time) {
+	s.mu.Lock()
+	var ids []string
+	for id, o := range s.owners {
+		if o == owner {
+			ids = append(ids, id)
+		}
+	}
+	s.mu.Unlock()
+	cutoff := now.Add(-s.cfg.StagingTTL).Unix()
+	emptyCutoff := now.Add(-s.cfg.EmptyTTL).Unix()
+	for _, id := range ids {
+		lk := s.acquireLock(id)
+		sess, err := s.readMeta(id)
+		if err != nil {
+			s.untrackSession(id)
+			s.releaseLock(id, lk)
+			continue
+		}
+		limit := cutoff
+		if sess.Offset == 0 {
+			limit = emptyCutoff
+		}
+		if sess.lastActive() <= limit {
+			_ = os.Remove(s.partPath(id))
+			_ = os.Remove(s.metaPath(id))
+			s.untrackSession(id)
+		}
+		s.releaseLock(id, lk)
+	}
+}
+
+func (s *Store) visitorOf(r *http.Request) string {
+	if s.cfg.Visitor != nil {
+		return s.cfg.Visitor(r)
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 func (s *Store) acquireLock(id string) *lockEntry {
@@ -227,11 +334,41 @@ func (s *Store) readMeta(id string) (Session, error) {
 
 // Create opens a new resumable upload session for a file of declared byte size.
 func (s *Store) Create(size int64, declaredMIME string) (Session, error) {
+	return s.CreateFor("", size, declaredMIME)
+}
+
+// CreateFor opens a new resumable upload session attributed to owner (visitor key).
+// Each visitor may hold at most Config.MaxPerVisitor concurrent open uploads, and
+// expired empty/stale sessions are swept before rejecting a new upload.
+func (s *Store) CreateFor(owner string, size int64, declaredMIME string) (Session, error) {
 	if size < 0 || size > s.cfg.MaxUploadBytes {
 		return Session{}, ErrTooLarge
 	}
 	s.mu.Lock()
+	if s.byOwner[owner] >= s.cfg.MaxPerVisitor {
+		now := time.Now()
+		if now.Sub(s.lastOwnerSweep[owner]) >= time.Second {
+			s.lastOwnerSweep[owner] = now
+			s.mu.Unlock()
+			s.sweepOwner(owner, now)
+			s.mu.Lock()
+		}
+	}
+	if s.byOwner[owner] >= s.cfg.MaxPerVisitor {
+		s.mu.Unlock()
+		return Session{}, ErrTooManyUploads
+	}
 	used, sessions := s.stagingUsage()
+	if sessions >= maxPendingSessions || used+size > s.cfg.MaxStagingBytes {
+		now := time.Now()
+		if now.Sub(s.lastSweep) >= time.Second {
+			s.lastSweep = now
+			s.mu.Unlock()
+			s.Sweep(now)
+			s.mu.Lock()
+			used, sessions = s.stagingUsage()
+		}
+	}
 	if sessions >= maxPendingSessions || used+size > s.cfg.MaxStagingBytes {
 		s.mu.Unlock()
 		return Session{}, ErrQuotaExceeded
@@ -247,6 +384,7 @@ func (s *Store) Create(size int64, declaredMIME string) (Session, error) {
 		Size:     size,
 		Offset:   0,
 		Declared: declaredMIME,
+		Owner:    owner,
 		Created:  time.Now().Unix(),
 	}
 	if err := os.WriteFile(s.partPath(id), nil, 0o600); err != nil {
@@ -258,6 +396,7 @@ func (s *Store) Create(size int64, declaredMIME string) (Session, error) {
 		s.mu.Unlock()
 		return Session{}, err
 	}
+	s.trackSessionLocked(id, owner)
 	s.mu.Unlock()
 	return sess, nil
 }
@@ -329,6 +468,9 @@ func (s *Store) WriteChunk(id string, expectedOffset int64, r io.Reader) (int64,
 	if n > avail {
 		_ = f.Truncate(sess.Offset)
 		return sess.Offset, ErrQuotaExceeded
+	}
+	if err := f.Sync(); err != nil {
+		return sess.Offset, err
 	}
 	sess.Offset += n
 	sess.Updated = time.Now().Unix()
@@ -406,9 +548,6 @@ func (s *Store) FinishValidate(id string, validate func(f *os.File) (mime string
 	bp := bufPool.Get().(*[]byte)
 	_, copyErr := io.CopyBuffer(h, f, *bp)
 	bufPool.Put(bp)
-	if syncErr := f.Sync(); copyErr == nil && syncErr != nil {
-		copyErr = syncErr
-	}
 	if copyErr != nil {
 		f.Close()
 		return BlobMeta{}, copyErr
@@ -425,6 +564,7 @@ func (s *Store) FinishValidate(id string, validate func(f *os.File) (mime string
 		if verr != nil {
 			_ = os.Remove(part)
 			_ = os.Remove(s.metaPath(id))
+			s.untrackSession(id)
 			return BlobMeta{}, verr
 		}
 		if customMIME != "" {
@@ -433,10 +573,10 @@ func (s *Store) FinishValidate(id string, validate func(f *os.File) (mime string
 	} else {
 		f.Close()
 	}
-
 	if !s.mimeAllowed(mime) {
 		_ = os.Remove(part)
 		_ = os.Remove(s.metaPath(id))
+		s.untrackSession(id)
 		return BlobMeta{}, ErrDisallowedMIME
 	}
 
@@ -459,6 +599,7 @@ func (s *Store) FinishValidate(id string, validate func(f *os.File) (mime string
 		}
 	}
 	_ = os.Remove(s.metaPath(id))
+	s.untrackSession(id)
 	return BlobMeta{SHA256: sum, Size: sess.Size, MIME: mime, Reused: reused}, nil
 }
 
@@ -474,6 +615,7 @@ func (s *Store) Abort(id string) error {
 	}
 	_ = os.Remove(s.partPath(id))
 	_ = os.Remove(s.metaPath(id))
+	s.untrackSession(id)
 	return nil
 }
 
@@ -530,8 +672,8 @@ func (s *Store) ServeBlob(w http.ResponseWriter, r *http.Request, hash, mime str
 	return nil
 }
 
-// Sweep removes staging uploads inactive for longer than StagingTTL, as well as
-// orphaned .part and temporary files left behind without a metadata record.
+// Sweep removes empty staging uploads inactive for longer than EmptyTTL,
+// active uploads inactive for longer than StagingTTL, and orphaned .part/.tmp files.
 func (s *Store) Sweep(now time.Time) (removed int, freedBytes int64) {
 	entries, err := os.ReadDir(s.stagingDir)
 	if err != nil {
@@ -539,6 +681,7 @@ func (s *Store) Sweep(now time.Time) (removed int, freedBytes int64) {
 	}
 	cutoffTime := now.Add(-s.cfg.StagingTTL)
 	cutoff := cutoffTime.Unix()
+	emptyCutoff := now.Add(-s.cfg.EmptyTTL).Unix()
 	for _, e := range entries {
 		name := e.Name()
 		if !strings.HasSuffix(name, ".json") {
@@ -550,7 +693,15 @@ func (s *Store) Sweep(now time.Time) (removed int, freedBytes int64) {
 		}
 		lk := s.acquireLock(id)
 		sess, err := s.readMeta(id)
-		if err != nil || sess.lastActive() > cutoff {
+		if err != nil {
+			s.releaseLock(id, lk)
+			continue
+		}
+		limit := cutoff
+		if sess.Offset == 0 {
+			limit = emptyCutoff
+		}
+		if sess.lastActive() > limit {
 			s.releaseLock(id, lk)
 			continue
 		}
@@ -559,6 +710,7 @@ func (s *Store) Sweep(now time.Time) (removed int, freedBytes int64) {
 		}
 		_ = os.Remove(s.partPath(id))
 		_ = os.Remove(s.metaPath(id))
+		s.untrackSession(id)
 		s.releaseLock(id, lk)
 		removed++
 	}
@@ -630,12 +782,15 @@ func (s *Store) Handler() http.Handler {
 				}
 				size, mime = req.Size, req.MIME
 			}
-			sess, err := s.Create(size, mime)
+			sess, err := s.CreateFor(s.visitorOf(r), size, mime)
 			if err != nil {
 				status := http.StatusInternalServerError
-				if errors.Is(err, ErrTooLarge) {
+				switch {
+				case errors.Is(err, ErrTooLarge):
 					status = http.StatusRequestEntityTooLarge
-				} else if errors.Is(err, ErrQuotaExceeded) {
+				case errors.Is(err, ErrTooManyUploads):
+					status = http.StatusTooManyRequests
+				case errors.Is(err, ErrQuotaExceeded):
 					status = http.StatusInsufficientStorage
 				}
 				http.Error(w, err.Error(), status)

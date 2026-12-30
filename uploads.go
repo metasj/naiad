@@ -23,8 +23,8 @@ import (
 // Provides resumable, constant-RAM (64 KB buffer) chunked uploads backed by the
 // 2-level SHA-256 sharded CAS store in package blobstore. Media modules (images,
 // video, audio, etc.) plug format validators in via registerUploadValidator and
-// resolve committed blobs via blobRecord / blobDiskPath without duplicating upload
-// protocol or disk-streaming logic.
+// resolve committed blobs via blobDiskPath without duplicating upload protocol
+// or disk-streaming logic.
 
 const (
 	uploadMaxBytes     = 1 << 30 // 1 GiB per file
@@ -33,6 +33,7 @@ const (
 	uploadStagingMax   = 4 << 30 // 4 GiB total uncommitted bytes on disk
 	uploadPerUserMax   = 8       // max concurrent in-flight upload sessions per user
 	uploadTTL          = 24 * time.Hour
+	uploadEmptyTTL     = 5 * time.Minute
 )
 
 const uploadSchema = `
@@ -72,8 +73,8 @@ type uploadCheck struct {
 
 // uploadValidator inspects a staged file (already sought to offset 0).
 // Return (check, true, nil) to accept, (zero, false, nil) to pass to the next
-// validator, or (zero, true, err) to reject with HTTP 415/413 (use errUploadTooLarge
-// for 413).
+// validator, or (zero, true, err) to reject (use errUploadTooLarge for 413,
+// Refused("...") for 415 user-facing rejections, or another error for 500).
 type uploadValidator func(f *os.File, filename string, size int64) (uploadCheck, bool, error)
 
 var (
@@ -102,6 +103,7 @@ func init() {
 
 type blobHub struct {
 	store     *blobstore.Store
+	commitMu  sync.Mutex // serializes filename dedup/insert into blob_files
 	sweepMu   sync.Mutex
 	lastSweep time.Time
 }
@@ -122,6 +124,8 @@ func (s *Server) blobHub() (*blobHub, error) {
 		MaxChunkBytes:   uploadChunkMax,
 		MaxStagingBytes: uploadStagingMax,
 		StagingTTL:      uploadTTL,
+		EmptyTTL:        uploadEmptyTTL,
+		MaxPerVisitor:   uploadPerUserMax,
 	})
 	if err != nil {
 		return nil, err
@@ -142,7 +146,7 @@ func (s *Server) maybeSweepUploads(h *blobHub) {
 	now := time.Now()
 	h.store.Sweep(now)
 	// Prune SQLite session rows whose backing staging record no longer exists.
-	rows, err := s.r.Query(`select id from upload_sessions where created < ?`, now.Add(-uploadTTL).Unix())
+	rows, err := s.r.Query(`select id from upload_sessions where created < ?`, now.Add(-uploadEmptyTTL).Unix())
 	if err != nil {
 		return
 	}
@@ -159,6 +163,118 @@ func (s *Server) maybeSweepUploads(h *blobHub) {
 	for _, id := range stale {
 		_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
 	}
+}
+
+// ---- Shared media helpers (reused by uploads, mod_images, mod_images_crop, mod_video)
+
+// fileAccess checks whether the caller may read a file or derivative associated with title.
+// Deleted pages are hidden from non-moderators (ok=false) and served with no-store to moderators.
+func (s *Server) fileAccess(r *http.Request, title, normalCache string) (ok bool, cache string) {
+	cache = normalCache
+	if p, err := s.find(title); err == nil && p.Deleted {
+		if u := s.user(r); u == nil || !u.Moderator {
+			return false, ""
+		}
+		cache = "no-store"
+	}
+	return true, cache
+}
+
+// parseEmbedOptions parses pipe-separated media embed options following FORMAT.md:
+// positional width is read only from the first non-named token after skipping
+// left/right/thumb, so numbers inside a caption never become a width.
+func parseEmbedOptions(label string, maxPx int) (px int, side string, named [][2]string) {
+	sawPos := false
+	for raw := range strings.SplitSeq(label, "|") {
+		o := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), `\`))
+		if o == "" {
+			continue
+		}
+		if k, v, ok := strings.Cut(o, "="); ok {
+			named = append(named, [2]string{strings.ToLower(strings.TrimSpace(k)), strings.ToLower(strings.TrimSpace(v))})
+			continue
+		}
+		low := strings.ToLower(o)
+		switch low {
+		case "left", "right":
+			side = low
+			continue
+		case "thumb":
+			continue
+		}
+		if !sawPos {
+			sawPos = true
+			if v, err := strconv.Atoi(strings.TrimSuffix(low, "px")); err == nil && v > 0 {
+				px = min(v, maxPx)
+			}
+		}
+	}
+	return px, side, named
+}
+
+// cleanUploadStem turns a client filename into a safe wiki page stem (without extension).
+func cleanUploadStem(raw, fallback string) string {
+	base := raw
+	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+		base = base[i+1:]
+	}
+	if dot := strings.LastIndexByte(base, '.'); dot > 0 {
+		base = base[:dot]
+	}
+	name := cleanTitle(strings.Map(func(c rune) rune {
+		if strings.ContainsRune(`/\[]|#<>:`, c) || c < ' ' {
+			return ' '
+		}
+		return c
+	}, base))
+	name = strings.TrimLeft(name, ". ")
+	for len(name) > 120 {
+		r := []rune(name)
+		name = strings.TrimSpace(string(r[:len(r)-1]))
+	}
+	if name == "" {
+		return fallback
+	}
+	return name
+}
+
+func cleanSingleLine(v string) string {
+	return strings.Join(strings.Fields(strings.ToValidUTF8(v, "")), " ")
+}
+
+func formatBytes(n int64) string {
+	switch {
+	case n < 1<<20:
+		return fmt.Sprintf("%d KB", (n+1023)/1024)
+	case n < 1<<30:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	default:
+		return fmt.Sprintf("%.2f GB", float64(n)/(1<<30))
+	}
+}
+
+func filePageMarkdown(title, sha256Hex, tag, caption, source, details string, size int64) string {
+	if tag == "" {
+		tag = "file"
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "---\ntype: file\nfile: %q\n", strings.ReplaceAll(title, `"`, "'"))
+	if sha256Hex != "" {
+		fmt.Fprintf(&sb, "sha256: %q\n", sha256Hex)
+	}
+	fmt.Fprintf(&sb, "tags: [%s]\n---\n\n# %s\n\n![[%s]]\n\n", tag, title, title)
+	if caption != "" {
+		fmt.Fprintf(&sb, "- **Caption:** %s\n", caption)
+	}
+	if source != "" {
+		fmt.Fprintf(&sb, "- **Source:** %s\n", source)
+	}
+	if details != "" {
+		sb.WriteString(details)
+	} else {
+		fmt.Fprintf(&sb, "- **Size:** %s\n", formatBytes(size))
+	}
+	return sb.String()
 }
 
 // blobRecord describes a file stored in CAS via the uploads seam.
@@ -206,27 +322,22 @@ func (s *Server) blobDiskPath(name string) (diskPath string, rec blobRecord, ok 
 
 // serveBlobFile streams a CAS-backed file with Range support and deleted-page access control.
 func (s *Server) serveBlobFile(w http.ResponseWriter, r *http.Request, name string) bool {
-	p, rec, ok := s.blobDiskPath(name)
+	rec, ok := s.findBlob(name)
 	if !ok {
 		return false
 	}
-	cache := "max-age=86400"
-	if pg, err := s.find(rec.File); err == nil && pg.Deleted {
-		if u := s.user(r); u == nil || !u.Moderator {
-			http.NotFound(w, r)
-			return true
-		}
-		cache = "no-store"
-	}
-	f, err := os.Open(p)
+	h, err := s.blobHub()
 	if err != nil {
-		http.NotFound(w, r)
-		return true
+		return false
+	}
+	f, fi, err := h.store.OpenBlob(rec.SHA256)
+	if err != nil {
+		return false
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		fail(w, err)
+	allowed, cache := s.fileAccess(r, rec.File, "max-age=86400")
+	if !allowed {
+		http.NotFound(w, r)
 		return true
 	}
 	if rec.MIME != "" {
@@ -236,43 +347,6 @@ func (s *Server) serveBlobFile(w http.ResponseWriter, r *http.Request, name stri
 	w.Header().Set("Cache-Control", cache)
 	http.ServeContent(w, r, rec.File, fi.ModTime(), f)
 	return true
-}
-
-func sanitizeUploadStem(raw string) string {
-	// Strip any path prefix and trailing extension (e.g. .webm, .jpg, .mp4, .txt).
-	base := raw
-	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
-		base = base[i+1:]
-	}
-	if dot := strings.LastIndexByte(base, '.'); dot > 0 {
-		base = base[:dot]
-	}
-	name := cleanTitle(strings.Map(func(c rune) rune {
-		if strings.ContainsRune(`/\[]|#<>:`, c) || c < ' ' {
-			return ' '
-		}
-		return c
-	}, base))
-	name = strings.TrimLeft(name, ". ")
-	for len(name) > 120 {
-		r := []rune(name)
-		name = strings.TrimSpace(string(r[:len(r)-1]))
-	}
-	if name == "" {
-		name = "file"
-	}
-	return name
-}
-
-func formatBytes(n int64) string {
-	switch {
-	case n < 1<<20:
-		return fmt.Sprintf("%d KB", (n+1023)/1024)
-	case n < 1<<30:
-		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
-	default:
-		return fmt.Sprintf("%.2f GB", float64(n)/(1<<30))
-	}
 }
 
 func (s *Server) uploadCreate(w http.ResponseWriter, r *http.Request) {
@@ -313,18 +387,14 @@ func (s *Server) uploadCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Cap concurrent pending uploads per user (prune finished/missing rows lazily).
-	var active int
-	if err := s.r.QueryRow(`select count(*) from upload_sessions where author=?`, u.Name).Scan(&active); err == nil && active >= uploadPerUserMax {
-		http.Error(w, "Too many uploads in progress. Finish or cancel an existing upload first.", http.StatusTooManyRequests)
-		return
-	}
-
-	sess, err := h.store.Create(req.Size, req.MIME)
+	// Per-visitor cap and lazy sweep of expired 0-byte/stale uploads live in blobstore (74bd49c).
+	sess, err := h.store.CreateFor(u.Name, req.Size, req.MIME)
 	if err != nil {
 		switch {
 		case errors.Is(err, blobstore.ErrTooLarge):
 			http.Error(w, "The file exceeds the 1 GB upload limit.", http.StatusRequestEntityTooLarge)
+		case errors.Is(err, blobstore.ErrTooManyUploads):
+			http.Error(w, "Too many uploads in progress. Finish or cancel an existing upload first.", http.StatusTooManyRequests)
 		case errors.Is(err, blobstore.ErrQuotaExceeded):
 			http.Error(w, "Upload staging quota exceeded. Try again later.", http.StatusInsufficientStorage)
 		default:
@@ -392,6 +462,7 @@ func (s *Server) uploadStat(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, err := h.store.Stat(id)
 	if err != nil {
+		_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
 		http.NotFound(w, r)
 		return
 	}
@@ -417,6 +488,7 @@ func (s *Server) uploadPatch(w http.ResponseWriter, r *http.Request) {
 		var maxErr *http.MaxBytesError
 		switch {
 		case errors.Is(err, blobstore.ErrNotFound):
+			_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
 			http.NotFound(w, r)
 		case errors.Is(err, blobstore.ErrOffsetMismatch):
 			w.Header().Set("Upload-Offset", strconv.FormatInt(newOff, 10))
@@ -441,6 +513,7 @@ func (s *Server) uploadFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, err := h.store.Stat(id)
 	if err != nil {
+		_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
 		http.NotFound(w, r)
 		return
 	}
@@ -462,29 +535,33 @@ func (s *Server) uploadFinish(w http.ResponseWriter, r *http.Request) {
 		return "", errUploadUnsupported
 	})
 	if err != nil {
-		if !errors.Is(err, blobstore.ErrIncomplete) {
-			_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
-		}
+		var refused Refused
 		switch {
 		case errors.Is(err, blobstore.ErrNotFound):
+			_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
 			http.NotFound(w, r)
 		case errors.Is(err, blobstore.ErrIncomplete):
 			http.Error(w, "Upload is incomplete.", http.StatusConflict)
 		case errors.Is(err, errUploadTooLarge):
+			_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
 			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
-		case errors.Is(err, errUploadUnsupported) || errors.Is(err, blobstore.ErrDisallowedMIME):
+		case errors.Is(err, errUploadUnsupported) || errors.Is(err, blobstore.ErrDisallowedMIME) || errors.As(err, &refused):
+			_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
 			http.Error(w, err.Error(), http.StatusUnsupportedMediaType)
 		default:
-			// Validator rejected with a user-facing reason (e.g. corrupt container).
-			http.Error(w, err.Error(), http.StatusUnsupportedMediaType)
+			// Unexpected I/O or server error: return 500 without leaking filesystem details.
+			fail(w, err)
 		}
 		return
 	}
 	_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
 
-	// Deduplicate by SHA-256 against existing files.
+	// Serialize dedup lookup, unique title selection, and insert so concurrent finishes
+	// for the same filename or SHA-256 never clobber an existing blob_files mapping.
+	h.commitMu.Lock()
 	var existingTitle string
 	if err := s.r.QueryRow(`select file from blob_files where sha256=? limit 1`, meta.SHA256).Scan(&existingTitle); err == nil && existingTitle != "" {
+		h.commitMu.Unlock()
 		if pg, err := s.find(existingTitle); err == nil && pg.Deleted {
 			http.Error(w, "This file was deleted from the wiki.", http.StatusConflict)
 			return
@@ -493,7 +570,7 @@ func (s *Server) uploadFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stem := sanitizeUploadStem(row.filename)
+	stem := cleanUploadStem(row.filename, "file")
 	title := stem + chosen.Ext
 	for i := 2; ; i++ {
 		_, blobExists := s.findBlob(title)
@@ -506,42 +583,23 @@ func (s *Server) uploadFinish(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if _, err := s.w.Exec(
-		`insert or replace into blob_files(file, fold, sha256, mime, size, meta) values(?,?,?,?,?,?)`,
+		`insert into blob_files(file, fold, sha256, mime, size, meta) values(?,?,?,?,?,?)`,
 		title, fold(title), meta.SHA256, meta.MIME, meta.Size, chosen.Meta,
 	); err != nil {
+		h.commitMu.Unlock()
 		fail(w, err)
 		return
 	}
+	h.commitMu.Unlock()
 
 	if _, err := s.find(title); err != nil {
-		cleanField := func(v string) string {
-			return strings.Join(strings.Fields(strings.ToValidUTF8(v, "")), " ")
-		}
-		capText := cleanField(row.caption)
-		srcText := cleanField(row.source)
+		capText := cleanSingleLine(row.caption)
+		srcText := cleanSingleLine(row.source)
 		var body string
 		if chosen.CustomPage != nil {
 			body = chosen.CustomPage(title, meta.SHA256, meta.Size, capText, srcText)
 		} else {
-			tag := chosen.Tag
-			if tag == "" {
-				tag = "file"
-			}
-			var sb strings.Builder
-			fmt.Fprintf(&sb, "---\ntype: file\nfile: %q\nsha256: %q\ntags: [%s]\n---\n\n# %s\n\n![[%s]]\n\n",
-				strings.ReplaceAll(title, `"`, "'"), meta.SHA256, tag, title, title)
-			if capText != "" {
-				fmt.Fprintf(&sb, "- **Caption:** %s\n", capText)
-			}
-			if srcText != "" {
-				fmt.Fprintf(&sb, "- **Source:** %s\n", srcText)
-			}
-			if chosen.Details != "" {
-				sb.WriteString(chosen.Details)
-			} else {
-				fmt.Fprintf(&sb, "- **Size:** %s\n", formatBytes(meta.Size))
-			}
-			body = sb.String()
+			body = filePageMarkdown(title, meta.SHA256, chosen.Tag, capText, srcText, chosen.Details, meta.Size)
 		}
 		if _, _, err := s.save(title, body, u.Name, "Uploaded", 0); err != nil {
 			fail(w, err)

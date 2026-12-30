@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -37,7 +36,8 @@ import (
 // All 8 EXIF orientations x 4 turns x 3 flips compose into a single D4 orientation
 // code (1..8) handled zero-copy by turned{}, followed by zero-copy cropped{} and
 // row-streaming shrink(). Allowed derivatives are indexed from saved pages into
-// image_crops so arbitrary query parameters cannot fill the disk.
+// image_crops (and joined with pages.deleted=0 at read time) so arbitrary query
+// parameters cannot fill the disk.
 
 const imageCropSchema = `
 create table if not exists image_crops(
@@ -93,61 +93,37 @@ func (sp imageSpec) hash(file string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// parseImageSpec reads positional width/side and named turn=/flip=/crop= options.
-// Positional width is read only from the first non-named token after skipping
-// left/right/thumb, so numbers inside a caption never become a width.
+// parseImageSpec reads positional width/side and named turn=/flip=/crop= options
+// via the shared parseEmbedOptions parser.
 func parseImageSpec(label string) imageSpec {
-	var sp imageSpec
-	sawPos := false
-	for _, raw := range strings.Split(label, "|") {
-		o := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), `\`))
-		if o == "" {
-			continue
-		}
-		if k, v, ok := strings.Cut(o, "="); ok {
-			key := strings.ToLower(strings.TrimSpace(k))
-			val := strings.ToLower(strings.TrimSpace(v))
-			switch key {
-			case "turn":
-				if deg, err := strconv.Atoi(val); err == nil && (deg == 90 || deg == 180 || deg == 270) {
-					sp.Turn = deg
-				}
-			case "flip":
-				if val == "h" || val == "v" {
-					sp.Flip = val
-				}
-			case "crop":
-				nums := strings.Split(val, ",")
-				if len(nums) == 4 {
-					var c [4]int
-					good := true
-					for i := range 4 {
-						n, err := strconv.Atoi(strings.TrimSpace(nums[i]))
-						if err != nil || n < 0 {
-							good = false
-							break
-						}
-						c[i] = n
-					}
-					if good && c[2] > 0 && c[3] > 0 {
-						sp.Crop = c
-					}
-				}
+	px, side, named := parseEmbedOptions(label, 4000)
+	sp := imageSpec{Px: px, Side: side}
+	for _, kv := range named {
+		switch kv[0] {
+		case "turn":
+			if deg, err := strconv.Atoi(kv[1]); err == nil && (deg == 90 || deg == 180 || deg == 270) {
+				sp.Turn = deg
 			}
-			continue
-		}
-		low := strings.ToLower(o)
-		switch low {
-		case "left", "right":
-			sp.Side = low
-			continue
-		case "thumb":
-			continue
-		}
-		if !sawPos {
-			sawPos = true
-			if v, err := strconv.Atoi(strings.TrimSuffix(low, "px")); err == nil && v > 0 {
-				sp.Px = min(v, 4000)
+		case "flip":
+			if kv[1] == "h" || kv[1] == "v" {
+				sp.Flip = kv[1]
+			}
+		case "crop":
+			nums := strings.Split(kv[1], ",")
+			if len(nums) == 4 {
+				var c [4]int
+				good := true
+				for i := range 4 {
+					n, err := strconv.Atoi(strings.TrimSpace(nums[i]))
+					if err != nil || n < 0 {
+						good = false
+						break
+					}
+					c[i] = n
+				}
+				if good && c[2] > 0 && c[3] > 0 {
+					sp.Crop = c
+				}
 			}
 		}
 	}
@@ -156,98 +132,18 @@ func parseImageSpec(label string) imageSpec {
 
 // ---- Exact D4 Dihedral Composition Table
 //
-// Precomputed at init() by executing the exact FORMAT.md pipeline (EXIF via turned{}
-// -> turn CW -> flip h/v) on an asymmetric 3x2 grid and matching against turned{}.
-// Eliminates any possibility of sign/axis inversion across all 96 combinations.
-
-var d4Table [9][4][3]int // [exif 1..8][turn/90 0..3][flip 0="",1="h",2="v"] -> exif 1..8
-
-func init() {
-	base := image.NewRGBA(image.Rect(0, 0, 3, 2))
-	for y := range 2 {
-		for x := range 3 {
-			base.SetRGBA(x, y, color.RGBA{R: uint8(y*3 + x + 1), G: 100, B: 200, A: 255})
-		}
-	}
-	apply := func(src image.Image, w, h, turnIdx, flipIdx int) (*image.RGBA, int, int) {
-		// Step 1: clockwise turn (0, 90, 180, 270)
-		tw, th := w, h
-		if turnIdx == 1 || turnIdx == 3 {
-			tw, th = h, w
-		}
-		rot := image.NewRGBA(image.Rect(0, 0, tw, th))
-		for y := range th {
-			for x := range tw {
-				var sx, sy int
-				switch turnIdx {
-				case 0:
-					sx, sy = x, y
-				case 1: // 90 CW
-					sx, sy = y, h-1-x
-				case 2: // 180
-					sx, sy = w-1-x, h-1-y
-				case 3: // 270 CW
-					sx, sy = w-1-y, x
-				}
-				rot.Set(x, y, src.At(sx, sy))
-			}
-		}
-		// Step 2: flip (0=none, 1=h, 2=v)
-		out := image.NewRGBA(image.Rect(0, 0, tw, th))
-		for y := range th {
-			for x := range tw {
-				sx, sy := x, y
-				switch flipIdx {
-				case 1:
-					sx = tw - 1 - x
-				case 2:
-					sy = th - 1 - y
-				}
-				out.Set(x, y, rot.At(sx, sy))
-			}
-		}
-		return out, tw, th
-	}
-	equalImg := func(a, b image.Image, w, h int) bool {
-		for y := range h {
-			for x := range w {
-				if a.At(x, y) != b.At(x, y) {
-					return false
-				}
-			}
-		}
-		return true
-	}
-	for ori := 1; ori <= 8; ori++ {
-		ow, oh := 3, 2
-		if ori > 4 {
-			ow, oh = 2, 3
-		}
-		oriented := turned{base, ori, ow, oh}
-		for ti := range 4 {
-			for fi := range 3 {
-				want, fw, fh := apply(oriented, ow, oh, ti, fi)
-				found := 0
-				for cand := 1; cand <= 8; cand++ {
-					cw, ch := 3, 2
-					if cand > 4 {
-						cw, ch = 2, 3
-					}
-					if cw != fw || ch != fh {
-						continue
-					}
-					if equalImg(turned{base, cand, cw, ch}, want, fw, fh) {
-						found = cand
-						break
-					}
-				}
-				if found == 0 {
-					panic(fmt.Sprintf("d4Table: no match for ori=%d turn=%d flip=%d", ori, ti*90, fi))
-				}
-				d4Table[ori][ti][fi] = found
-			}
-		}
-	}
+// Maps [exif 1..8][turn/90 0..3][flip 0="",1="h",2="v"] -> composed EXIF orientation 1..8
+// in FORMAT.md order (EXIF -> turn CW -> flip h/v). Verified exhaustively across all
+// 96 combinations in TestT3AAll96D4OrientationsAndCrops.
+var d4Table = [9][4][3]int{
+	1: {{1, 2, 4}, {6, 5, 7}, {3, 4, 2}, {8, 7, 5}},
+	2: {{2, 1, 3}, {7, 8, 6}, {4, 3, 1}, {5, 6, 8}},
+	3: {{3, 4, 2}, {8, 7, 5}, {1, 2, 4}, {6, 5, 7}},
+	4: {{4, 3, 1}, {5, 6, 8}, {2, 1, 3}, {7, 8, 6}},
+	5: {{5, 6, 8}, {2, 1, 3}, {7, 8, 6}, {4, 3, 1}},
+	6: {{6, 5, 7}, {3, 4, 2}, {8, 7, 5}, {1, 2, 4}},
+	7: {{7, 8, 6}, {4, 3, 1}, {5, 6, 8}, {2, 1, 3}},
+	8: {{8, 7, 5}, {1, 2, 4}, {6, 5, 7}, {3, 4, 2}},
 }
 
 func composeD4(exifOri, turnDeg int, flip string) int {
@@ -294,23 +190,9 @@ type cropped struct {
 func (c cropped) Bounds() image.Rectangle { return image.Rect(0, 0, c.r.Dx(), c.r.Dy()) }
 func (c cropped) At(x, y int) color.Color { return c.Image.At(c.r.Min.X+x, c.r.Min.Y+y) }
 
-// isAnimatedGIF reports whether diskPath is a multi-frame GIF.
-func isAnimatedGIF(diskPath, canonName string) bool {
-	if !strings.HasSuffix(strings.ToLower(canonName), ".gif") {
-		return false
-	}
-	f, err := os.Open(diskPath)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	g, err := gif.DecodeAll(f)
-	return err == nil && len(g.Image) > 1
-}
-
 // ---- Indexing allowed image crops per saved page
 
-var embedCropRe = regexp.MustCompile(`!\[\[([^\]|\n#]+\.(?:jpe?g|png|gif|webp))(?:#[^\]|\n]*)?\|([^\]\n]+)\]\]`)
+var embedCropRe = regexp.MustCompile(`(?i)!\[\[([^\]|\n#]+\.(?:jpe?g|png|gif|webp))(?:#[^\]|\n]*)?\|([^\]\n]+)\]\]`)
 
 func indexImageCrops(tx *sql.Tx, page int64, _, text string) error {
 	if _, err := tx.Exec(`delete from image_crops where page=?`, page); err != nil {
@@ -502,7 +384,7 @@ func (s *Server) serveCrop(w http.ResponseWriter, r *http.Request, diskPath, can
 	if specHash == "" {
 		return false
 	}
-	if d.big || isAnimatedGIF(diskPath, canonName) {
+	if d.big || d.animated {
 		// Fall back cleanly to original for oversized or animated GIFs.
 		return false
 	}
@@ -536,9 +418,12 @@ func (s *Server) serveCrop(w http.ResponseWriter, r *http.Request, diskPath, can
 		return true
 	}
 
-	// Saved page crop: must be allowlisted in image_crops!
+	// Saved page crop: must be allowlisted by at least one live (non-deleted) page!
 	var specStr string
-	if err := s.r.QueryRow(`select spec from image_crops where hash=? and file=? limit 1`, specHash, fold(canonName)).Scan(&specStr); err != nil {
+	if err := s.r.QueryRow(
+		`select c.spec from image_crops c join pages p on p.id=c.page where c.hash=? and c.file=? and p.deleted=0 limit 1`,
+		specHash, fold(canonName),
+	).Scan(&specStr); err != nil {
 		http.NotFound(w, r)
 		return true
 	}
@@ -553,7 +438,7 @@ func (s *Server) serveCrop(w http.ResponseWriter, r *http.Request, diskPath, can
 		wantW = 0
 	}
 
-	// Serve from disk cache under s.files/crop/<specHash>/<w>.bin
+	// Serve from disk cache under s.files/crop/<specHash>/<w>
 	cachePath := filepath.Join(s.files, "crop", specHash, strconv.Itoa(wantW))
 	if f, err := os.Open(cachePath); err == nil {
 		defer f.Close()
@@ -617,16 +502,14 @@ func (s *Server) cropQuery(canonName string, sp imageSpec, w int) string {
 // imageMeta answers GET /s/image-meta?file=... for the lazy inline cropper modal.
 func (s *Server) imageMeta(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.FormValue("file"))
-	diskPath, canonName, d, ok := s.original(name)
+	_, canonName, d, ok := s.original(name)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	if p, err := s.find(canonName); err == nil && p.Deleted {
-		if u := s.user(r); u == nil || !u.Moderator {
-			http.NotFound(w, r)
-			return
-		}
+	if allowed, _ := s.fileAccess(r, canonName, "no-store"); !allowed {
+		http.NotFound(w, r)
+		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -636,7 +519,7 @@ func (s *Server) imageMeta(w http.ResponseWriter, r *http.Request) {
 		"h":        d.h,
 		"turn":     d.turn,
 		"big":      d.big,
-		"animated": isAnimatedGIF(diskPath, canonName),
+		"animated": d.animated,
 	})
 }
 
@@ -651,7 +534,7 @@ func validateImageUpload(f *os.File, filename string, size int64) (uploadCheck, 
 			return uploadCheck{}, true, err
 		}
 		if !isText(b) {
-			return uploadCheck{}, true, errText
+			return uploadCheck{}, true, Refused(errText.Error())
 		}
 		return uploadCheck{
 			Ext:  ".txt",

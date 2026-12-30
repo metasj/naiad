@@ -65,8 +65,9 @@ function change(view,rect,b){
         fetch("/s/image-meta?file="+encodeURIComponent(b.file)).then(r=>r.ok?r.json():{}).catch(()=>({}))
       ])
       if(meta.animated){alert("Animated GIFs cannot be cropped or turned.");cropBtn.disabled=false;return}
+      if(!meta.w||!meta.h){alert("Could not read full image dimensions.");cropBtn.disabled=false;return}
       close()
-      const res=await mod.openImageEditor({file:b.file,previewURL:src(b.file,1440),naturalW:meta.w||0,naturalH:meta.h||0,extra:b.extra||[]})
+      const res=await mod.openImageEditor({file:b.file,previewURL:src(b.file,1440),naturalW:meta.w,naturalH:meta.h,extra:b.extra||[]})
       if(res){
         const nextExtra=res.extra?.length?"|"+res.extra.join("|"):""
         view.dispatch({changes:{from:at,to:at+b.to-b.from,insert:`![[${b.file}${size.s.value}${place.s.value}${nextExtra}]]`}})

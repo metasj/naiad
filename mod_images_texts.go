@@ -29,7 +29,7 @@ func isText(b []byte) bool { return len(b) > 0 && utf8.Valid(b) && !bytes.Contai
 func textPage(title string, b []byte, fields string) string {
 	words := len(bytes.Fields(b))
 	return "---\ntype: file\nfile: \"" + strings.ReplaceAll(title, `"`, "'") + "\"\ntags: [source text]\n---\n\n# " + title +
-		"\n\n[Read the file](/f/" + inPath(title) + ")\n\n" + fields + fmt.Sprintf("- **Size:** %s words, %s\n", number(words), bytesOf(len(b)))
+		"\n\n[Read the file](/f/" + inPath(title) + ")\n\n" + fields + fmt.Sprintf("- **Size:** %s words, %s\n", number(words), formatBytes(int64(len(b))))
 }
 
 func (s *Server) textFile(w http.ResponseWriter, r *http.Request, name string) {
@@ -37,13 +37,10 @@ func (s *Server) textFile(w http.ResponseWriter, r *http.Request, name string) {
 		http.NotFound(w, r)
 		return
 	}
-	cache := "max-age=86400"
-	if p, err := s.find(name); err == nil && p.Deleted {
-		if u := s.user(r); u == nil || !u.Moderator {
-			http.NotFound(w, r)
-			return
-		}
-		cache = "no-store"
+	allowed, cache := s.fileAccess(r, name, "max-age=86400")
+	if !allowed {
+		http.NotFound(w, r)
+		return
 	}
 	for _, n := range []string{name, cleanTitle(name)} {
 		f, err := os.Open(filepath.Join(s.files, n))

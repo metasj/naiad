@@ -6,7 +6,6 @@ import {
   transformedSize,
   clampCrop,
   isFullCrop,
-  previewToNaturalCrop,
 } from "../mods/images/imgedit.js"
 
 test("parseTransformOptions and formatTransformOptions preserve canonical order and unknown options", () => {
@@ -28,6 +27,11 @@ test("parseTransformOptions and formatTransformOptions preserve canonical order 
   assert.deepEqual(formatTransformOptions({ turn: 0, flip: "", crop: null, other: ["Plate 4"] }), ["Plate 4"])
 })
 
+test("parseTransformOptions ignores invalid turns, flips, and negative/zero crops", () => {
+  const parsed = parseTransformOptions(["turn=45", "flip=x", "crop=-1,0,10,10", "crop=0,0,0,10"])
+  assert.deepEqual(parsed, { turn: 0, flip: "", crop: null, other: [] })
+})
+
 test("transformedSize swaps dimensions on 90/270 and keeps on 0/180", () => {
   assert.deepEqual(transformedSize(1200, 800, 0), { w: 1200, h: 800 })
   assert.deepEqual(transformedSize(1200, 800, 90), { w: 800, h: 1200 })
@@ -38,12 +42,7 @@ test("transformedSize swaps dimensions on 90/270 and keeps on 0/180", () => {
 test("clampCrop enforces bounds, minimum size, and aspect ratio", () => {
   assert.deepEqual(clampCrop([-10, -5, 500, 300], 400, 300, 0), [0, 0, 400, 300])
   assert.deepEqual(clampCrop([350, 250, 200, 200], 400, 300, 1), [200, 100, 200, 200])
+  assert.deepEqual(clampCrop([5, 5, 2, 2], 400, 300, 0), [5, 5, 16, 16])
   assert.equal(isFullCrop([0, 0, 400, 300], 400, 300), true)
   assert.equal(isFullCrop([10, 0, 390, 300], 400, 300), false)
-})
-
-test("previewToNaturalCrop maps 1440px preview coordinates accurately to 40 MP natural pixels", () => {
-  // 8000x5000 photo previewed at 1440x900
-  const nat = previewToNaturalCrop([144, 90, 720, 450], 1440, 900, 8000, 5000)
-  assert.deepEqual(nat, [800, 500, 4000, 2500])
 })

@@ -173,7 +173,7 @@ func TestTurned(t *testing.T) {
 	b := append([]byte{0xFF, 0xD8, 0xFF, 0xE1, 0, byte(len(exif) + 2)}, exif...)
 	os.WriteFile(filepath.Join(s.files, "t.jpg"), append(b, raw[2:]...), 0o600)
 	p, canon, d, ok := s.original("t.jpg")
-	if !ok || canon != "t.jpg" || d != (dims{300, 600, 6, false}) {
+	if !ok || canon != "t.jpg" || d != (dims{w: 300, h: 600, turn: 6}) {
 		t.Fatal(d, canon, ok)
 	}
 	out, err := s.thumb(p, canon, d, 240)

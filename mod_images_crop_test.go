@@ -321,7 +321,7 @@ func TestT3AAllowlistPreviewAlphaAndGIFGuard(t *testing.T) {
 		t.Errorf("expected transparent pixel alpha=0, got %d", a)
 	}
 
-	// 8. Multi-frame animated GIF is detected and never silently flattened.
+	// 8. Multi-frame animated GIF is detected once in dims.animated, omits ?s= in HTML, and falls back on ?s=.
 	pal := color.Palette{color.Black, color.White}
 	g := &gif.GIF{
 		Image: []*image.Paletted{
@@ -333,11 +333,86 @@ func TestT3AAllowlistPreviewAlphaAndGIFGuard(t *testing.T) {
 	var gbuf bytes.Buffer
 	_ = gif.EncodeAll(&gbuf, g)
 	os.WriteFile(filepath.Join(s.files, "anim.gif"), gbuf.Bytes(), 0o600)
-	if !isAnimatedGIF(filepath.Join(s.files, "anim.gif"), "anim.gif") {
-		t.Error("multi-frame GIF not detected as animated")
+	_, _, gd, gok := s.original("anim.gif")
+	if !gok || !gd.animated {
+		t.Fatalf("multi-frame GIF not detected in dims.animated: ok=%v d=%+v", gok, gd)
 	}
-	// /s/static/imgedit.js is served only on demand with JS content-type.
-	if w, js := do("GET", "/s/static/imgedit.js", "", ""); w.StatusCode != 404 && !strings.Contains(w.Header.Get("Content-Type"), "javascript") {
+	if h, err := s.render("![[anim.gif|turn=90]]\n"); err != nil || strings.Contains(string(h), "?s=") {
+		t.Errorf("animated GIF embed should omit ?s= transform: err=%v html=%s", err, h)
+	}
+	if w, body := do("GET", "/f/anim.gif?s="+parseImageSpec("turn=90").hash("anim.gif"), "", ""); w.StatusCode != 200 || !bytes.Equal([]byte(body), gbuf.Bytes()) {
+		t.Errorf("animated GIF ?s= should fall back to original bytes: status=%d len=%d", w.StatusCode, len(body))
+	}
+
+	// /s/static/imgedit.js is served on demand via asset() with JS content-type and HEAD support.
+	if w, js := do("GET", "/s/static/imgedit.js", "", ""); w.StatusCode != 200 || !strings.Contains(w.Header.Get("Content-Type"), "javascript") || len(js) == 0 {
 		t.Errorf("unexpected imgedit.js response: %d %q len=%d", w.StatusCode, w.Header.Get("Content-Type"), len(js))
+	}
+	if w, _ := do("HEAD", "/s/static/imgedit.js", "", ""); w.StatusCode != 200 {
+		t.Errorf("HEAD /s/static/imgedit.js: got %d, want 200", w.StatusCode)
+	}
+}
+
+func TestT3AUppercaseDeletedPageScalingAndBackfill(t *testing.T) {
+	s, do := setup(t)
+	s.files = t.TempDir()
+	ad := account(t, s, "ad", true)
+
+	// Larger 400x200 JPEG with UPPERCASE .JPG extension.
+	var jbuf bytes.Buffer
+	_ = jpeg.Encode(&jbuf, makeQuadrantImage(400, 200), &jpeg.Options{Quality: 95})
+	os.WriteFile(filepath.Join(s.files, "Scan.JPG"), jbuf.Bytes(), 0o600)
+
+	// 1. Uppercase extension is indexed into image_crops (regression for missing (?i)).
+	sp := parseImageSpec("300|crop=0,0,360,180")
+	h := sp.hash("Scan.JPG")
+	pg, _, err := s.save("UpperPage", "![[Scan.JPG|300|crop=0,0,360,180]]\n", "ed", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Scaled derivative ?s=<hash>&w=240 renders at 240x120 and serves from disk cache on 2nd request.
+	w, scaled := do("GET", "/f/Scan.JPG?s="+h+"&w=240", "", "")
+	cfg, _, err := image.DecodeConfig(strings.NewReader(scaled))
+	if w.StatusCode != 200 || err != nil || cfg.Width != 240 || cfg.Height != 120 {
+		t.Fatalf("uppercase scaled crop failed: status=%d cfg=%+v err=%v", w.StatusCode, cfg, err)
+	}
+	if w2, scaled2 := do("GET", "/f/Scan.JPG?s="+h+"&w=240", "", ""); w2.StatusCode != 200 || scaled2 != scaled {
+		t.Fatalf("cached scaled crop mismatch: status=%d len=%d vs %d", w2.StatusCode, len(scaled2), len(scaled))
+	}
+
+	// 2. Deleting the referencing page immediately revokes crop access (404); restoring re-allows it (200).
+	do("POST", "/s/deleted", ad, "title=UpperPage&do=delete", "Content-Type", "application/x-www-form-urlencoded")
+	if w, _ := do("GET", "/f/Scan.JPG?s="+h, "", ""); w.StatusCode != 404 {
+		t.Errorf("crop of deleted referencing page leaked: got %d, want 404", w.StatusCode)
+	}
+	do("POST", "/s/deleted", ad, "title=UpperPage&do=restore", "Content-Type", "application/x-www-form-urlencoded")
+	if w, _ := do("GET", "/f/Scan.JPG?s="+h, "", ""); w.StatusCode != 200 {
+		t.Errorf("restored referencing page crop failed: got %d, want 200", w.StatusCode)
+	}
+	_ = pg
+
+	// 3. Expired HMAC preview signature is rejected with 404.
+	exp := int64(1000)
+	sig := signPreviewCrop("Scan.JPG", sp.canonical(), exp)
+	expiredURL := fmt.Sprintf("/f/Scan.JPG?s=%s&spec=%s&exp=%d&sig=%s", h, url.QueryEscape(sp.canonical()), exp, sig)
+	if w, _ := do("GET", expiredURL, "", ""); w.StatusCode != 404 {
+		t.Errorf("expired preview signature accepted: %d", w.StatusCode)
+	}
+
+	// 4. Out-of-bounds crop clamps cleanly without panicking.
+	_, _, rect := parseImageSpec("crop=9999,9999,50,50").outputDims(dims{w: 400, h: 200})
+	if rect.Min.X != 399 || rect.Min.Y != 199 || rect.Dx() != 1 || rect.Dy() != 1 {
+		t.Errorf("out-of-bounds crop clamp wrong: %v", rect)
+	}
+
+	// 5. startImageCrops backfills empty image_crops table from existing live pages.
+	if _, err := s.w.Exec(`delete from image_crops`); err != nil {
+		t.Fatal(err)
+	}
+	if err := startImageCrops(s.Store); err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := do("GET", "/f/Scan.JPG?s="+h, "", ""); w.StatusCode != 200 {
+		t.Errorf("startImageCrops backfill missed crop: got %d, want 200", w.StatusCode)
 	}
 }

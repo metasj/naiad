@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -19,10 +18,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
+	extast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/renderer"
 	"github.com/yuin/goldmark/text"
@@ -36,14 +35,16 @@ import (
 // Captions: ordinary wiki pages named <file>.<lang>.vtt beside the file (FORMAT.md),
 //           e.g. talk.webm.en.vtt, talk.webm.fr.vtt (WebVTT or SRT normalized to WebVTT).
 // Uploads:  reuses the shared /s/uploads resumable disk-streaming seam (uploads.go)
-//           with pure-Go WebM / MP4 (box walker + stsd codec check) / Ogg validation.
+//           with pure-Go WebM / MP4 (box walker + 64 KB streaming moov codec check) / Ogg validation.
 
 var (
-	videoRe    = regexp.MustCompile(`(?i)\.(webm|mp4|ogv|ogg)$`)
-	vttPageRe  = regexp.MustCompile(`(?i)^(.+\.(?:webm|mp4|ogv|ogg))\.([a-z]{2,3}(?:-[a-z0-9]{2,8})?)\.vtt$`)
-	vttTimeRe  = regexp.MustCompile(`^((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})\s+-->\s+((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})(.*)$`)
-	vttTagRe   = regexp.MustCompile(`<[^>]*>`)
-	mediaFragT = regexp.MustCompile(`(?i)(?:^|&)t=(\d+(?:\.\d+)?)(?:,(\d+(?:\.\d+)?))?`)
+	videoRe       = regexp.MustCompile(`(?i)\.(webm|mp4|ogv|ogg)$`)
+	vttPageRe     = regexp.MustCompile(`(?i)^(.+\.(?:webm|mp4|ogv|ogg))\.([a-z]{2,3}(?:-[a-z0-9]{2,8})?)\.vtt$`)
+	vttTimeRe     = regexp.MustCompile(`^((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})\s+-->\s+((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})(.*)$`)
+	vttUnsafeBlk  = regexp.MustCompile(`(?is)<(?:script|style)\b[^>]*>.*?</(?:script|style)>`)
+	vttTagRe      = regexp.MustCompile(`</?[a-zA-Z!][^>]*>`)
+	mediaFragT    = regexp.MustCompile(`(?i)(?:^|&)t=(\d+(?:\.\d+)?)(?:,(\d+(?:\.\d+)?))?`)
+	vttCueEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "-->", "→")
 )
 
 func init() {
@@ -53,7 +54,9 @@ func init() {
 		CSP:  map[string]string{"media-src": "'self'"},
 		Markdown: func(s *Server, exist map[string]bool) []goldmark.Option {
 			return []goldmark.Option{
-				goldmark.WithParserOptions(parser.WithASTTransformers(util.Prioritized(videoEmbeds{}, 350))),
+				// Priority 80: ahead of mod_embed (90) and mod_boxes (400) so ![[talk.webm]]
+				// always renders as a video player even when talk.webm has a file page.
+				goldmark.WithParserOptions(parser.WithASTTransformers(util.Prioritized(videoEmbeds{}, 80))),
 				goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(videoRenderer{s: s, exist: exist}, 190))),
 			}
 		},
@@ -79,8 +82,45 @@ type mp4Probe struct {
 	badBrand bool
 }
 
+// scanMP4Codecs scans up to limit bytes from r using a constant 64 KB rolling buffer
+// (preserving 3-byte overlap across chunks) so large moov boxes never spike heap RAM.
+func scanMP4Codecs(r io.Reader, limit int64) (codecs []string, hasHEVC bool) {
+	known := []string{"avc1", "av01", "vp09", "mp4a", "Opus", "hvc1", "hev1"}
+	seen := make([]bool, len(known))
+	buf := make([]byte, 64<<10+3)
+	overlap := 0
+	rem := limit
+	for rem > 0 {
+		want := int(min(rem, int64(len(buf)-overlap)))
+		n, err := r.Read(buf[overlap : overlap+want])
+		if n > 0 {
+			window := buf[:overlap+n]
+			for i, cc := range known {
+				if !seen[i] && bytes.Contains(window, []byte(cc)) {
+					seen[i] = true
+					codecs = append(codecs, cc)
+					if cc == "hvc1" || cc == "hev1" {
+						hasHEVC = true
+					}
+				}
+			}
+			rem -= int64(n)
+			if len(window) >= 3 {
+				copy(buf[:3], window[len(window)-3:])
+				overlap = 3
+			} else {
+				overlap = len(window)
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	return codecs, hasHEVC
+}
+
 // probeMP4 walks top-level ISO BMFF boxes via Seek (O(box count), never reads mdat)
-// and scans the moov box (capped at 4 MB) for known video/audio sample-entry fourCCs.
+// and streams the moov box (capped at 4 MB) in 64 KB chunks for known codec fourCCs.
 func probeMP4(f *os.File, fileSize int64) (mp4Probe, error) {
 	var p mp4Probe
 	var off int64
@@ -99,7 +139,11 @@ func probeMP4(f *os.File, fileSize int64) (mp4Probe, error) {
 			if _, err := io.ReadFull(f, hdr[8:16]); err != nil {
 				break
 			}
-			size = int64(binary.BigEndian.Uint64(hdr[8:16]))
+			u64 := binary.BigEndian.Uint64(hdr[8:16])
+			if u64 > math.MaxInt64 {
+				break
+			}
+			size = int64(u64)
 			hdrLen = 16
 		} else if size == 0 {
 			size = fileSize - off
@@ -113,31 +157,15 @@ func probeMP4(f *os.File, fileSize int64) (mp4Probe, error) {
 			n := min(size-hdrLen, 64)
 			buf := make([]byte, n)
 			if _, err := io.ReadFull(f, buf); err == nil && len(buf) >= 4 {
-				ok := false
-				if mp4AllowedBrands[string(buf[0:4])] {
-					ok = true
-				}
-				for i := 8; i+4 <= len(buf); i += 4 {
-					if mp4AllowedBrands[string(buf[i:i+4])] {
-						ok = true
-					}
+				ok := mp4AllowedBrands[string(buf[0:4])]
+				for i := 8; !ok && i+4 <= len(buf); i += 4 {
+					ok = mp4AllowedBrands[string(buf[i:i+4])]
 				}
 				p.badBrand = !ok
 			}
 		case "moov":
 			p.hasMoov = true
-			scanLen := min(size-hdrLen, 4<<20)
-			buf := make([]byte, scanLen)
-			if _, err := io.ReadFull(f, buf); err == nil {
-				for _, cc := range []string{"avc1", "av01", "vp09", "mp4a", "Opus", "hvc1", "hev1"} {
-					if bytes.Contains(buf, []byte(cc)) {
-						p.codecs = append(p.codecs, cc)
-						if cc == "hvc1" || cc == "hev1" {
-							p.hasHEVC = true
-						}
-					}
-				}
-			}
+			p.codecs, p.hasHEVC = scanMP4Codecs(f, min(size-hdrLen, 4<<20))
 		}
 		off += size
 	}
@@ -152,7 +180,7 @@ func validateVideoUpload(f *os.File, filename string, size int64) (uploadCheck, 
 	// 1. WebM (EBML magic 1A 45 DF A3 + "webm" DocType)
 	if len(b) >= 4 && bytes.Equal(b[:4], []byte{0x1A, 0x45, 0xDF, 0xA3}) {
 		if !bytes.Contains(b, []byte("webm")) {
-			return uploadCheck{}, true, errors.New("Matroska file is not WebM; upload browser-ready WebM, MP4, or Ogg.")
+			return uploadCheck{}, true, Refused("Matroska file is not WebM; upload browser-ready WebM, MP4, or Ogg.")
 		}
 		meta, _ := json.Marshal(map[string]any{"container": "webm"})
 		return uploadCheck{
@@ -171,14 +199,16 @@ func validateVideoUpload(f *os.File, filename string, size int64) (uploadCheck, 
 			return uploadCheck{}, true, err
 		}
 		if !pr.hasFtyp || pr.badBrand {
-			return uploadCheck{}, true, errors.New("Unsupported MP4 brand; upload standard browser-ready MP4 (H.264/AV1 + AAC/Opus).")
+			return uploadCheck{}, true, Refused("Unsupported MP4 brand; upload standard browser-ready MP4 (H.264/AV1 + AAC/Opus).")
 		}
 		if !pr.hasMoov {
-			return uploadCheck{}, true, errors.New("Truncated or invalid MP4 (missing moov metadata box).")
+			return uploadCheck{}, true, Refused("Truncated or invalid MP4 (missing moov metadata box).")
 		}
 		warn := ""
 		if pr.hasHEVC {
 			warn = "This MP4 uses HEVC (H.265), which may not play in all browsers. H.264, VP9, or AV1 is recommended."
+		} else if len(pr.codecs) == 0 {
+			warn = "No standard browser video/audio codec (H.264/AV1/VP9/AAC/Opus) was detected in this MP4; playback may fail in some browsers."
 		}
 		meta, _ := json.Marshal(map[string]any{"container": "mp4", "codecs": pr.codecs})
 		codecStr := ""
@@ -221,7 +251,6 @@ type vttCue struct {
 	End   float64 `json:"end"`
 	Label string  `json:"ts"`
 	Text  string  `json:"text"`
-	CPS   float64 `json:"cps"`
 }
 
 func parseVTTTime(s string) (float64, bool) {
@@ -282,12 +311,18 @@ func formatHumanTime(sec float64) string {
 	return fmt.Sprintf("%d:%02d", m, s)
 }
 
+func sanitizeCueLine(line string) string {
+	s := vttUnsafeBlk.ReplaceAllString(line, "")
+	s = vttTagRe.ReplaceAllString(s, "")
+	return strings.TrimSpace(s)
+}
+
 // parseWebVTT parses a caption page (with optional YAML frontmatter, WebVTT or SRT body),
-// strips STYLE/NOTE blocks and all HTML/script tags, and returns sanitized cues plus
+// strips STYLE/NOTE/REGION blocks and HTML/script tags, and returns sanitized cues plus
 // frontmatter metadata (dir, status, label).
 func parseWebVTT(src string) (cues []vttCue, dir, status, label string) {
 	head, body := split(src)
-	for _, line := range strings.Split(head, "\n") {
+	for line := range strings.SplitSeq(head, "\n") {
 		k, v, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
@@ -309,7 +344,6 @@ func parseWebVTT(src string) (cues []vttCue, dir, status, label string) {
 	lines := strings.Split(body, "\n")
 	for i := 0; i < len(lines); i++ {
 		trimmed := strings.TrimSpace(lines[i])
-		// Skip WEBVTT header, STYLE blocks, NOTE blocks, REGION blocks.
 		if trimmed == "" || strings.HasPrefix(trimmed, "WEBVTT") {
 			continue
 		}
@@ -331,24 +365,18 @@ func parseWebVTT(src string) (cues []vttCue, dir, status, label string) {
 		var textLines []string
 		for i+1 < len(lines) && strings.TrimSpace(lines[i+1]) != "" {
 			i++
-			// Strip all HTML/cue tags so neither /s/vtt nor HTML transcript can execute scripts/CSS.
-			clean := strings.TrimSpace(vttTagRe.ReplaceAllString(lines[i], ""))
-			if clean != "" {
+			if clean := sanitizeCueLine(lines[i]); clean != "" {
 				textLines = append(textLines, clean)
 			}
 		}
 		if len(textLines) == 0 {
 			continue
 		}
-		txt := strings.Join(textLines, "\n")
-		dur := max(0.25, en-st)
-		cps := float64(utf8.RuneCountInString(txt)) / dur
 		cues = append(cues, vttCue{
 			Start: st,
 			End:   en,
 			Label: formatHumanTime(st),
-			Text:  txt,
-			CPS:   math.Round(cps*10) / 10,
+			Text:  strings.Join(textLines, "\n"),
 		})
 	}
 	return cues, dir, status, label
@@ -358,7 +386,7 @@ func renderCleanVTT(cues []vttCue) string {
 	var sb strings.Builder
 	sb.WriteString("WEBVTT\n\n")
 	for _, c := range cues {
-		fmt.Fprintf(&sb, "%s --> %s\n%s\n\n", formatVTTTime(c.Start), formatVTTTime(c.End), c.Text)
+		fmt.Fprintf(&sb, "%s --> %s\n%s\n\n", formatVTTTime(c.Start), formatVTTTime(c.End), vttCueEscaper.Replace(c.Text))
 	}
 	return sb.String()
 }
@@ -375,12 +403,18 @@ type captionTrack struct {
 	Cues   []vttCue
 }
 
-var commonLangNames = map[string]string{
+// Fallback names for builds with -tags no_languages or languages beyond mod_languages.
+var fallbackLangNames = map[string]string{
 	"en": "English", "fr": "Français", "de": "Deutsch", "es": "Español",
 	"it": "Italiano", "pt": "Português", "nl": "Nederlands", "pl": "Polski",
 	"ru": "Русский", "uk": "Українська", "ar": "العربية", "he": "עברית",
-	"fa": "فارسی", "zh": "中文", "ja": "日本語", "ko": "한국어", "hi": "हिन्दी",
-	"sv": "Svenska", "tr": "Türkçe", "vi": "Tiếng Việt", "id": "Bahasa Indonesia",
+	"fa": "فارسی", "ur": "اردو", "zh": "中文", "ja": "日本語", "ko": "한국어",
+	"hi": "हिन्दी", "sv": "Svenska", "tr": "Türkçe", "vi": "Tiếng Việt", "id": "Bahasa Indonesia",
+}
+
+func isRTLLang(code string) bool {
+	base, _, _ := strings.Cut(strings.ToLower(code), "-")
+	return base == "ar" || base == "he" || base == "fa" || base == "ur"
 }
 
 func langLabel(code, override string) string {
@@ -391,11 +425,14 @@ func langLabel(code, override string) string {
 	if n := languageNamed(low); n != "" {
 		return n
 	}
-	if n, ok := commonLangNames[low]; ok {
+	if n, ok := fallbackLangNames[low]; ok {
 		return n
 	}
 	if base, _, ok := strings.Cut(low, "-"); ok {
-		if n, ok := commonLangNames[base]; ok {
+		if n := languageNamed(base); n != "" {
+			return n + " (" + code + ")"
+		}
+		if n, ok := fallbackLangNames[base]; ok {
 			return n + " (" + code + ")"
 		}
 	}
@@ -436,7 +473,7 @@ func (s *Server) videoCaptions(file string) []captionTrack {
 		if len(cues) == 0 {
 			continue
 		}
-		if dir == "" && (lang == "ar" || lang == "he" || lang == "fa" || lang == "ur") {
+		if dir == "" && isRTLLang(lang) {
 			dir = "rtl"
 		}
 		tracks = append(tracks, captionTrack{
@@ -469,13 +506,10 @@ func (s *Server) serveVTT(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// If the video itself is deleted, hide its captions from non-admins too.
-	cache := "max-age=300"
-	if vp, err := s.find(file); err == nil && vp.Deleted {
-		if u := s.user(r); u == nil || !u.Moderator {
-			http.NotFound(w, r)
-			return
-		}
-		cache = "no-store"
+	allowed, cache := s.fileAccess(r, file, "max-age=300")
+	if !allowed {
+		http.NotFound(w, r)
+		return
 	}
 	capTitle := file + "." + lang + ".vtt"
 	p, err := s.load(capTitle)
@@ -489,12 +523,12 @@ func (s *Server) serveVTT(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cache = "no-store"
-	} else if r.FormValue("rev") == strconv.FormatInt(p.Rev, 10) {
+	} else if cache != "no-store" && r.FormValue("rev") == strconv.FormatInt(p.Rev, 10) {
 		cache = "public, max-age=86400, immutable"
 	}
 
 	cues, dir, status, lbl := parseWebVTT(p.Text)
-	if dir == "" && (lang == "ar" || lang == "he" || lang == "fa" || lang == "ur") {
+	if dir == "" && isRTLLang(lang) {
 		dir = "rtl"
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -524,41 +558,14 @@ type videoNode struct {
 	ast.BaseBlock
 	target   string
 	fragment string
-	label    string
 	px       int
 	side     string
 	start    float64
 	end      float64
-	inline   bool
 }
 
 func (*videoNode) Kind() ast.NodeKind           { return videoNodeKind }
 func (v *videoNode) Dump(src []byte, level int) { ast.DumpHelper(v, src, level, nil, nil) }
-
-func parseVideoOptions(label string) (px int, side string) {
-	sawPos := false
-	for _, raw := range strings.Split(label, "|") {
-		o := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), `\`))
-		if o == "" || strings.Contains(o, "=") {
-			continue
-		}
-		low := strings.ToLower(o)
-		switch low {
-		case "left", "right":
-			side = low
-			continue
-		case "thumb":
-			continue
-		}
-		if !sawPos {
-			sawPos = true
-			if v, err := strconv.Atoi(strings.TrimSuffix(low, "px")); err == nil && v > 0 {
-				px = min(v, 1920)
-			}
-		}
-	}
-	return
-}
 
 func parseTimeFragment(frag string) (start, end float64) {
 	m := mediaFragT.FindStringSubmatch(strings.TrimPrefix(frag, "#"))
@@ -576,43 +583,59 @@ type videoEmbeds struct{}
 
 func (videoEmbeds) Transform(doc *ast.Document, r text.Reader, _ parser.Context) {
 	src := r.Source()
-	var next ast.Node
-	for n := doc.FirstChild(); n != nil; n = next {
-		next = n.NextSibling()
-		p, ok := n.(*ast.Paragraph)
-		if !ok || p.ChildCount() != 1 {
-			continue
-		}
-		wl, ok := p.FirstChild().(*wikilink.Node)
-		if !ok || !wl.Embed || !videoRe.Match(wl.Target) {
-			continue
-		}
-		target := string(bytes.TrimSuffix(wl.Target, []byte(`\`)))
-		frag := string(bytes.TrimSuffix(wl.Fragment, []byte(`\`)))
-		lbl := string(wl.Text(src))
-		if lbl == target {
-			lbl = ""
-		}
-		px, side := parseVideoOptions(lbl)
-		st, en := parseTimeFragment(frag)
-		vn := &videoNode{target: target, fragment: frag, label: lbl, px: px, side: side, start: st, end: en}
-		doc.ReplaceChild(doc, n, vn)
+	// Transform standalone video paragraphs inside document, blockquotes, and list items
+	// (skipping table cells where block-level <figure> HTML is invalid).
+	var walk func(parent ast.Node)
+	walk = func(parent ast.Node) {
+		var next ast.Node
+		for n := parent.FirstChild(); n != nil; n = next {
+			next = n.NextSibling()
+			if _, inTable := n.(*extast.TableCell); inTable {
+				continue
+			}
+			_, isPara := n.(*ast.Paragraph)
+			_, isTextBlk := n.(*ast.TextBlock)
+			if !isPara && !isTextBlk {
+				if n.HasChildren() {
+					walk(n)
+				}
+				continue
+			}
+			if n.ChildCount() != 1 {
+				continue
+			}
+			wl, ok := n.FirstChild().(*wikilink.Node)
+			if !ok || !wl.Embed || !videoRe.Match(wl.Target) {
+				continue
+			}
+			target := string(bytes.TrimSuffix(wl.Target, []byte(`\`)))
+			frag := string(bytes.TrimSuffix(wl.Fragment, []byte(`\`)))
+			lbl := string(wl.Text(src))
+			if lbl == target {
+				lbl = ""
+			}
+			px, side, _ := parseEmbedOptions(lbl, 1920)
+			st, en := parseTimeFragment(frag)
+			vn := &videoNode{target: target, fragment: frag, px: px, side: side, start: st, end: en}
+			parent.ReplaceChild(parent, n, vn)
 
-		// Attach optional *italic caption* paragraph directly below, matching figure conventions.
-		if c, ok := next.(*ast.Paragraph); ok && c.ChildCount() == 1 {
-			if e, ok := c.FirstChild().(*ast.Emphasis); ok && e.Level == 1 {
-				next = next.NextSibling()
-				doc.RemoveChild(doc, c)
-				capNode := &videoCaption{Emphasis: *ast.NewEmphasis(1)}
-				vn.AppendChild(vn, capNode)
-				for k := e.FirstChild(); k != nil; {
-					after := k.NextSibling()
-					capNode.AppendChild(capNode, k)
-					k = after
+			// Attach optional *italic caption* paragraph directly below, matching figure conventions.
+			if c, ok := next.(*ast.Paragraph); ok && c.ChildCount() == 1 {
+				if e, ok := c.FirstChild().(*ast.Emphasis); ok && e.Level == 1 {
+					next = next.NextSibling()
+					parent.RemoveChild(parent, c)
+					capNode := &videoCaption{Emphasis: *ast.NewEmphasis(1)}
+					vn.AppendChild(vn, capNode)
+					for k := e.FirstChild(); k != nil; {
+						after := k.NextSibling()
+						capNode.AppendChild(capNode, k)
+						k = after
+					}
 				}
 			}
 		}
 	}
+	walk(doc)
 }
 
 var videoCaptionKind = ast.NewNodeKind("VideoCaption")
@@ -718,7 +741,7 @@ func (vr videoRenderer) renderVideo(w util.BufWriter, _ []byte, node ast.Node, e
 		}
 		fmt.Fprintf(w, `><source src="%s" type="%s">`, esc(fileURL), esc(mime))
 	} else {
-		fmt.Fprintf(w, `<video controls preload="none" playsinline loading="lazy" width="%d" height="%d" data-file="%s"`,
+		fmt.Fprintf(w, `<video controls preload="none" playsinline width="%d" height="%d" data-file="%s"`,
 			showW, showH, esc(canon))
 		if v.start > 0 {
 			fmt.Fprintf(w, ` data-start="%.3f"`, v.start)
