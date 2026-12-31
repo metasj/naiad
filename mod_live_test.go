@@ -263,4 +263,51 @@ func TestLiveDeletedPagePrivacyAndMultiHunkDiff(t *testing.T) {
 	}
 }
 
+func TestLiveRenameMigratesRoomAndDraft(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", true)
+
+	if _, _, err := s.save("OldBoard", "# Old\n\n## Ideas\n\n- Seed\n", "ann", "init", 0); err != nil {
+		t.Fatal(err)
+	}
+	w, body := do("POST", "/s/live/start", ann, `{"page":"OldBoard","section":"Ideas"}`, "Content-Type", "application/json")
+	if w.StatusCode != 200 {
+		t.Fatalf("start: %d %s", w.StatusCode, body)
+	}
+	var st struct {
+		Key  string
+		Text string
+	}
+	_ = json.Unmarshal([]byte(body), &st)
+	push := `{"key":` + jsonStr(st.Key) + `,"version":0,"clientID":"ann1","changes":[` + strconv.Itoa(len(st.Text)) + `,[0,"- Carried across rename\n"]]}`
+	if w, out := do("POST", "/s/live/push", ann, push); w.StatusCode != 200 {
+		t.Fatalf("push: %d %s", w.StatusCode, out)
+	}
+	// Flush to SQLite (simulating leave/beacon) before renaming.
+	if w, _ := do("POST", "/s/live/cursor", ann, `{"key":`+jsonStr(st.Key)+`,"clientID":"ann1","leave":true}`); w.StatusCode != 204 {
+		t.Fatalf("leave: %d", w.StatusCode)
+	}
+
+	if _, err := s.rename("OldBoard", "NewBoard", "ann"); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+
+	// Old key should be gone; new key should hold the preserved draft and render its banner on /w/NewBoard!
+	if w, _ := do("GET", "/s/live/state?key="+url.QueryEscape(st.Key), ann, ""); w.StatusCode != 404 {
+		t.Errorf("old room key should 404 after rename, got %d", w.StatusCode)
+	}
+	newKey := liveRoomKey("NewBoard", "Ideas")
+	if w, stBody := do("GET", "/s/live/state?key="+url.QueryEscape(newKey), ann, ""); w.StatusCode != 200 || !strings.Contains(stBody, "Carried across rename") {
+		t.Fatalf("new room key missing draft after rename: %d %s", w.StatusCode, stBody)
+	}
+	if w, pageHTML := do("GET", "/w/NewBoard", ann, ""); w.StatusCode != 200 || !strings.Contains(pageHTML, "live-notice") || !strings.Contains(pageHTML, "Carried across rename") {
+		t.Errorf("renamed page should show preserved live draft banner: status=%d", w.StatusCode)
+	}
+	// Verify SQLite live_rooms row itself was updated too.
+	var dbPage string
+	if err := s.r.QueryRow(`select page from live_rooms where key=?`, newKey).Scan(&dbPage); err != nil || dbPage != "NewBoard" {
+		t.Fatalf("SQLite live_rooms not migrated: err=%v page=%q", err, dbPage)
+	}
+}
+
 func jsonStr(s string) string { b, _ := json.Marshal(s); return string(b) }

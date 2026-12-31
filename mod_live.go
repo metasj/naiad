@@ -3,6 +3,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,10 +58,11 @@ var livePalette = []string{
 
 func init() {
 	register(Module{
-		Name:   "live",
-		Schema: liveSchema,
-		Start:  startLive,
-		Data:   liveData,
+		Name:    "live",
+		Schema:  liveSchema,
+		Start:   startLive,
+		Data:    liveData,
+		Renamed: liveRenamed,
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /s/live", s.liveList)
 			m.HandleFunc("POST /s/live/start", s.liveStart)
@@ -355,6 +357,67 @@ func (r *liveRoom) scheduleFlushLocked(st *Store) {
 		r.mu.Unlock()
 		persistLiveRoom(st, r)
 	})
+}
+
+// liveRenamed migrates any active live room or preserved unsaved draft when a
+// page is renamed so drafts follow the page to its new title.
+func liveRenamed(tx *sql.Tx, p *Page, old string) error {
+	oldFold := fold(cleanTitle(old))
+	newTitle := cleanTitle(p.Title)
+	newFold := fold(newTitle)
+	if oldFold == "" || newFold == "" || oldFold == newFold {
+		return nil
+	}
+	type pair struct{ oldKey, newKey string }
+	var pairs []pair
+	rows, err := tx.Query(`select key, section from live_rooms where key=? or key like ?`, oldFold, oldFold+"#%")
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var key, sec string
+		if err := rows.Scan(&key, &sec); err != nil {
+			rows.Close()
+			return err
+		}
+		if key == oldFold || strings.HasPrefix(key, oldFold+"#") {
+			pairs = append(pairs, pair{oldKey: key, newKey: liveRoomKey(newTitle, sec)})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, pr := range pairs {
+		if _, err := tx.Exec(`delete from live_rooms where key=?`, pr.newKey); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`update live_rooms set key=?, page=? where key=?`, pr.newKey, newTitle, pr.oldKey); err != nil {
+			return err
+		}
+	}
+	liveHubs.Range(func(_, v any) bool {
+		h := v.(*liveHub)
+		h.mu.Lock()
+		var move []*liveRoom
+		for k, r := range h.rooms {
+			if k == oldFold || strings.HasPrefix(k, oldFold+"#") {
+				move = append(move, r)
+				delete(h.rooms, k)
+			}
+		}
+		for _, r := range move {
+			r.mu.Lock()
+			r.page = newTitle
+			r.key = liveRoomKey(newTitle, r.section)
+			h.rooms[r.key] = r
+			r.mu.Unlock()
+		}
+		h.mu.Unlock()
+		return true
+	})
+	return nil
 }
 
 func startLive(st *Store) error {
