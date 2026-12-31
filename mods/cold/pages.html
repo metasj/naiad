@@ -1,0 +1,25 @@
+{{define "cold/top"}}{{if .Cold}}<p class="cold-banner">Cold-tier entry (shard #{{.ColdShard}}, <code>{{.ColdPack}}</code>). <a href="{{url .P.Title}}?edit">Edit</a> to save a live copy into the wiki.</p>{{end}}{{end}}
+
+{{define "cold.html"}}{{template "head" .}}
+<article>
+<h1>Cold packs</h1>
+{{if .Mounted}}
+<p>Mounted collection <strong>{{.Manifest.Name}}</strong> from <code>{{.Root}}</code> ({{if .IsHTTP}}HTTP Range streamable bucket{{else}}local pack directory{{end}}).</p>
+<table>
+  <tr><th>Shards</th><td>{{.Manifest.NumShards}}</td></tr>
+  <tr><th>Total cold entries</th><td>{{.Manifest.TotalEntries}}</td></tr>
+  <tr><th>Block size</th><td>{{.Manifest.BlockSize}} entries / solid zstd frame</td></tr>
+  <tr><th>Raw bytes</th><td>{{.Manifest.TotalRawBytes}}</td></tr>
+  <tr><th>Pack bytes</th><td>{{.Manifest.TotalPackBytes}} ({{.Ratio}} of raw)</td></tr>
+  <tr><th>Lookups (hits / misses)</th><td>{{.Lookups}} ({{.Hits}} / {{.Misses}})</td></tr>
+  {{if .IsHTTP}}<tr><th>HTTP Range requests / bytes</th><td>{{.HTTPReqs}} / {{.HTTPBytes}}</td></tr>{{end}}
+</table>
+<form method="get" action="/s/cold/lookup" class="bar">
+  <input name="title" placeholder="Lookup cold entry title (JSON)..." size="42">
+  <button type="submit">Lookup</button>
+</form>
+{{else}}
+<p class="dim">No cold packs mounted. Start Naiad with <code>-cold /path/to/packs</code> or <code>-cold https://bucket.example/newpedia-v0/</code>.</p>
+{{end}}
+</article>
+{{template "foot" .}}{{end}}
