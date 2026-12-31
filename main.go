@@ -66,7 +66,7 @@ func main() {
 		return
 	}
 	if flag.Arg(0) == "version" {
-		fmt.Println(about())
+		fmt.Println("Naiad", flavor, version)
 		return
 	}
 	err := run(flag.Args(), *db, *addr, *files, *name, *cache)

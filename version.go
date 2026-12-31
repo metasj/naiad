@@ -7,7 +7,5 @@ package main
 
 const version = "0.1"
 
-// flavor is the name of this version. build.sh on the branch all sets it.
+// flavor is the name of this version. build.sh on the branch all sets it, to nothing for a choice of modules.
 var flavor = "Light"
-
-func about() string { return "Naiad " + flavor + " " + version }
