@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	mostTyped = 1 << 20 // bytes of changes one room keeps, for those who come later
+	mostTyped = 1 << 20  // bytes of changes one room keeps, for those who come later
+	mostKept  = 16 << 20 // and all rooms together
 	mostRooms = 64
 	mostSeats = 8 // editors one account may have open
 	roomStays = time.Minute
@@ -195,7 +196,11 @@ func (s *Server) typed(w http.ResponseWriter, r *http.Request) {
 		steps[i], _ = json.Marshal([]any{me, steps[i]})
 		o.size += len(steps[i])
 	}
-	if o.size > mostTyped {
+	all := 0
+	for _, x := range s.rooms.open {
+		all += x.size
+	}
+	if o.size > mostTyped || all > mostKept {
 		s.rooms.shut(key)
 		http.Error(w, "This room is full.", http.StatusGone)
 		return
