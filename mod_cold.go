@@ -96,14 +96,27 @@ func init() {
 // ---- Manifest & Shard structures
 
 type coldManifest struct {
-	Version        int             `json:"version"`
+	Version        int                      `json:"version"`
+	Name           string                   `json:"name"`
+	NumShards      int                      `json:"num_shards,omitempty"`
+	TotalEntries   uint64                   `json:"total_entries"`
+	TotalRawBytes  uint64                   `json:"total_raw_bytes"`
+	TotalPackBytes uint64                   `json:"total_pack_bytes"`
+	BlockSize      int                      `json:"block_size,omitempty"`
+	CreatedAt      string                   `json:"created_at"`
+	Shards         []coldShardInfo          `json:"shards,omitempty"`
+	Collections    []coldCollectionManifest `json:"collections,omitempty"`
+}
+
+type coldCollectionManifest struct {
 	Name           string          `json:"name"`
+	Prefix         string          `json:"prefix"` // folded prefix e.g. "work/" or "book/" ("" = catch-all)
+	Root           string          `json:"root"`   // relative subdir or URL path under manifest root
 	NumShards      int             `json:"num_shards"`
 	TotalEntries   uint64          `json:"total_entries"`
 	TotalRawBytes  uint64          `json:"total_raw_bytes"`
 	TotalPackBytes uint64          `json:"total_pack_bytes"`
 	BlockSize      int             `json:"block_size"`
-	CreatedAt      string          `json:"created_at"`
 	Shards         []coldShardInfo `json:"shards"`
 }
 
@@ -261,11 +274,18 @@ type coldShard struct {
 	dec    *zstd.Decoder
 }
 
+type coldSubPool struct {
+	prefix string // folded prefix ("" = default)
+	root   string
+	shards []*coldShard
+}
+
 type coldPool struct {
 	root     string
 	isHTTP   bool
 	manifest coldManifest
-	shards   []*coldShard
+	shards   []*coldShard  // single-collection fast path
+	subs     []coldSubPool // multi-collection prefix-routed path (sorted longest prefix first)
 	cache    *coldLRU
 
 	lookups   atomic.Int64
@@ -300,19 +320,50 @@ func openColdPool(root string, cacheMB int) (*coldPool, error) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, fmt.Errorf("cold manifest json: %w", err)
 	}
-	if m.Version != npkVersion || m.NumShards <= 0 {
-		return nil, fmt.Errorf("cold manifest: unsupported version %d or shards %d", m.Version, m.NumShards)
+	if m.Version != npkVersion || (m.NumShards <= 0 && len(m.Collections) == 0) {
+		return nil, fmt.Errorf("cold manifest: unsupported version %d or empty shards", m.Version)
 	}
 	p := &coldPool{
 		root:     strings.TrimRight(root, "/"),
 		isHTTP:   isHTTP,
 		manifest: m,
-		shards:   make([]*coldShard, m.NumShards),
 		cache:    newColdLRU(int64(max(1, cacheMB)) << 20),
 	}
-	for _, info := range m.Shards {
-		if info.ID >= 0 && info.ID < m.NumShards {
-			p.shards[info.ID] = &coldShard{info: info, pool: p}
+	if len(m.Collections) > 0 {
+		for _, col := range m.Collections {
+			if col.NumShards <= 0 {
+				continue
+			}
+			subRoot := p.root
+			if col.Root != "" {
+				if isHTTP {
+					subRoot = p.root + "/" + strings.Trim(col.Root, "/")
+				} else if filepath.IsAbs(col.Root) {
+					subRoot = col.Root
+				} else {
+					subRoot = filepath.Join(p.root, col.Root)
+				}
+			}
+			shs := make([]*coldShard, col.NumShards)
+			for _, info := range col.Shards {
+				if info.ID >= 0 && info.ID < col.NumShards {
+					infoCopy := info
+					if col.Root != "" {
+						infoCopy.File = strings.Trim(col.Root, "/") + "/" + info.File
+					}
+					shs[info.ID] = &coldShard{info: infoCopy, pool: p}
+				}
+			}
+			_ = subRoot
+			p.subs = append(p.subs, coldSubPool{prefix: strings.ToLower(col.Prefix), root: subRoot, shards: shs})
+		}
+		slices.SortFunc(p.subs, func(a, b coldSubPool) int { return len(b.prefix) - len(a.prefix) })
+	} else {
+		p.shards = make([]*coldShard, m.NumShards)
+		for _, info := range m.Shards {
+			if info.ID >= 0 && info.ID < m.NumShards {
+				p.shards[info.ID] = &coldShard{info: info, pool: p}
+			}
 		}
 	}
 	return p, nil
@@ -325,6 +376,16 @@ func (p *coldPool) Close() {
 		}
 		if sh != nil && sh.dec != nil {
 			sh.dec.Close()
+		}
+	}
+	for _, sub := range p.subs {
+		for _, sh := range sub.shards {
+			if sh != nil && sh.src != nil {
+				sh.src.Close()
+			}
+			if sh != nil && sh.dec != nil {
+				sh.dec.Close()
+			}
 		}
 	}
 }
@@ -405,7 +466,7 @@ type indexHit struct {
 }
 
 func (sh *coldShard) readIndexLeaf(leaf int) ([]byte, error) {
-	key := fmt.Sprintf("I:%d:%d", sh.info.ID, leaf)
+	key := fmt.Sprintf("I:%s:%d", sh.info.File, leaf)
 	if v, ok := sh.pool.cache.get(key); ok {
 		return v.([]byte), nil
 	}
@@ -467,14 +528,14 @@ func (sh *coldShard) findHash(h uint64) ([]indexHit, error) {
 }
 
 func (sh *coldShard) readBlock(blockIdx uint32) ([]coldEntry, error) {
-	key := fmt.Sprintf("B:%d:%d", sh.info.ID, blockIdx)
+	key := fmt.Sprintf("B:%s:%d", sh.info.File, blockIdx)
 	if v, ok := sh.pool.cache.get(key); ok {
 		return v.([]coldEntry), nil
 	}
 	// Read 4 KB block-table page (cached) to get (offset, compLen).
 	recsPerPage := npkBlockPageBytes / npkBlockRecSize // 341
 	btPage := int(blockIdx) / recsPerPage
-	btKey := fmt.Sprintf("T:%d:%d", sh.info.ID, btPage)
+	btKey := fmt.Sprintf("T:%s:%d", sh.info.File, btPage)
 	var btBuf []byte
 	if v, ok := sh.pool.cache.get(btKey); ok {
 		btBuf = v.([]byte)
@@ -511,6 +572,23 @@ func (sh *coldShard) readBlock(blockIdx uint32) ([]coldEntry, error) {
 	return entries, nil
 }
 
+func (p *coldPool) shardFor(folded string, h uint64) (*coldShard, int) {
+	if len(p.subs) > 0 {
+		for _, sub := range p.subs {
+			if sub.prefix == "" || strings.HasPrefix(folded, sub.prefix) {
+				sid := int(h % uint64(len(sub.shards)))
+				return sub.shards[sid], sid
+			}
+		}
+		return nil, -1
+	}
+	if len(p.shards) == 0 {
+		return nil, -1
+	}
+	sid := int(h % uint64(len(p.shards)))
+	return p.shards[sid], sid
+}
+
 func (p *coldPool) Get(title string) (coldEntry, int, bool, error) {
 	p.lookups.Add(1)
 	f := fold(title)
@@ -519,8 +597,7 @@ func (p *coldPool) Get(title string) (coldEntry, int, bool, error) {
 		return coldEntry{}, -1, false, nil
 	}
 	h := coldHash(f)
-	sid := int(h % uint64(p.manifest.NumShards))
-	sh := p.shards[sid]
+	sh, sid := p.shardFor(f, h)
 	if sh == nil {
 		p.misses.Add(1)
 		return coldEntry{}, -1, false, nil
@@ -549,8 +626,7 @@ func (p *coldPool) Has(folded string) (bool, error) {
 		return false, nil
 	}
 	h := coldHash(folded)
-	sid := int(h % uint64(p.manifest.NumShards))
-	sh := p.shards[sid]
+	sh, _ := p.shardFor(folded, h)
 	if sh == nil {
 		return false, nil
 	}
@@ -598,7 +674,8 @@ func stopCold(s *Store) {
 
 func coldExist(s *Store, names []string, have map[string]bool) error {
 	p := getCold(s)
-	if p == nil {
+	// Skip synchronous per-link HTTP Range fan-out on remote buckets (fast local NVMe checks always run).
+	if p == nil || p.isHTTP {
 		return nil
 	}
 	var cand []string
@@ -1336,7 +1413,7 @@ func coldCLI(_, _ string, args []string) error {
 	}
 }
 
-func mergeColdManifests(outDir, name string, dirs []string) error {
+func mergeColdManifests(outDir, name string, specs []string) error {
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
 	}
@@ -1344,8 +1421,51 @@ func mergeColdManifests(outDir, name string, dirs []string) error {
 	merged.Version = npkVersion
 	merged.Name = name
 	merged.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+
+	// Multi-collection prefix-routed merge when arguments use "prefix=dir" (e.g. "Work/=packs/openalex").
+	if len(specs) > 0 && strings.Contains(specs[0], "=") {
+		absOut, _ := filepath.Abs(outDir)
+		for _, spec := range specs {
+			prefix, dir, ok := strings.Cut(spec, "=")
+			if !ok || dir == "" {
+				return fmt.Errorf("invalid collection spec %q (want prefix=dir)", spec)
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+			if err != nil {
+				return err
+			}
+			var m coldManifest
+			if err := json.Unmarshal(raw, &m); err != nil {
+				return err
+			}
+			absDir, _ := filepath.Abs(dir)
+			relRoot, err := filepath.Rel(absOut, absDir)
+			if err != nil {
+				relRoot = absDir
+			}
+			col := coldCollectionManifest{
+				Name:           m.Name,
+				Prefix:         strings.ToLower(prefix),
+				Root:           filepath.ToSlash(relRoot),
+				NumShards:      m.NumShards,
+				TotalEntries:   m.TotalEntries,
+				TotalRawBytes:  m.TotalRawBytes,
+				TotalPackBytes: m.TotalPackBytes,
+				BlockSize:      m.BlockSize,
+				Shards:         m.Shards,
+			}
+			merged.Collections = append(merged.Collections, col)
+			merged.NumShards += m.NumShards
+			merged.TotalEntries += m.TotalEntries
+			merged.TotalRawBytes += m.TotalRawBytes
+			merged.TotalPackBytes += m.TotalPackBytes
+		}
+		b, _ := json.MarshalIndent(merged, "", "  ")
+		return os.WriteFile(filepath.Join(outDir, "manifest.json"), append(b, '\n'), 0o644)
+	}
+
 	byID := map[int]coldShardInfo{}
-	for _, d := range dirs {
+	for _, d := range specs {
 		raw, err := os.ReadFile(filepath.Join(d, "manifest.json"))
 		if err != nil {
 			return err
@@ -1358,12 +1478,15 @@ func mergeColdManifests(outDir, name string, dirs []string) error {
 			merged.NumShards = m.NumShards
 			merged.BlockSize = m.BlockSize
 		} else if m.NumShards != merged.NumShards {
-			return fmt.Errorf("mismatched num_shards in %s: %d vs %d", d, m.NumShards, merged.NumShards)
+			return fmt.Errorf("mismatched num_shards in %s: %d vs %d (use prefix=dir specs for multi-collection merge)", d, m.NumShards, merged.NumShards)
 		}
 		merged.TotalRawBytes += m.TotalRawBytes
 		for _, sh := range m.Shards {
 			if sh.Entries == 0 {
 				continue
+			}
+			if _, exists := byID[sh.ID]; exists {
+				return fmt.Errorf("overlapping shard ID %d in %s (use prefix=dir specs for independent collections)", sh.ID, d)
 			}
 			byID[sh.ID] = sh
 		}

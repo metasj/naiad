@@ -277,3 +277,50 @@ func TestColdStartLifecycleThroughOpen(t *testing.T) {
 		t.Fatalf("lifecycle Get failed: ok=%v err=%v", ok, err)
 	}
 }
+
+func TestColdMultiCollectionPrefixRouting(t *testing.T) {
+	dir := t.TempDir()
+	// Build two independent collections with DIFFERENT shard counts (3 vs 5) and disjoint prefixes.
+	inWork := filepath.Join(dir, "work.jsonl")
+	inBook := filepath.Join(dir, "book.jsonl")
+	var sw, sb strings.Builder
+	for i := range 30 {
+		lw, _ := json.Marshal(coldEntry{Title: fmt.Sprintf("Work/W%d", i), Text: fmt.Sprintf("OpenAlex work %d.\n", i)})
+		sw.Write(lw)
+		sw.WriteByte('\n')
+		lb, _ := json.Marshal(coldEntry{Title: fmt.Sprintf("Book/OL%dW", i), Text: fmt.Sprintf("OpenLibrary book %d.\n", i)})
+		sb.Write(lb)
+		sb.WriteByte('\n')
+	}
+	os.WriteFile(inWork, []byte(sw.String()), 0o644)
+	os.WriteFile(inBook, []byte(sb.String()), 0o644)
+
+	workDir := filepath.Join(dir, "packs", "openalex")
+	bookDir := filepath.Join(dir, "packs", "openlibrary")
+	if _, err := buildColdPacks(coldBuildOpts{Input: inWork, OutDir: workDir, Name: "openalex", NumShards: 3, BlockSize: 16}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := buildColdPacks(coldBuildOpts{Input: inBook, OutDir: bookDir, Name: "openlibrary", NumShards: 5, BlockSize: 16}); err != nil {
+		t.Fatal(err)
+	}
+
+	rootDir := filepath.Join(dir, "packs")
+	if err := mergeColdManifests(rootDir, "newpedia-ga", []string{"Work/=" + workDir, "Book/=" + bookDir}); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := openColdPool(rootDir, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	if e, _, ok, err := pool.Get("Work/W17"); err != nil || !ok || !strings.Contains(e.Text, "OpenAlex work 17") {
+		t.Fatalf("Work/W17 routing failed: ok=%v err=%v text=%q", ok, err, e.Text)
+	}
+	if e, _, ok, err := pool.Get("Book/OL22W"); err != nil || !ok || !strings.Contains(e.Text, "OpenLibrary book 22") {
+		t.Fatalf("Book/OL22W routing failed: ok=%v err=%v text=%q", ok, err, e.Text)
+	}
+	if _, _, ok, _ := pool.Get("Place/GN99"); ok {
+		t.Fatalf("unexpected hit for unmounted prefix Place/")
+	}
+}
