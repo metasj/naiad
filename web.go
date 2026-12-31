@@ -1167,16 +1167,40 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 
 func basicFile(s *Server, w http.ResponseWriter, r *http.Request) {
 	f := r.PathValue("file")
-	if s.serveBlobFile(w, r, f) {
+	if sendStored(s, w, r, f) {
 		return
 	}
-	if s.files == "" || !imageRe.MatchString(f) || strings.ContainsAny(f, `/\`) {
+	p, err := s.find(f)
+	gone := err == nil && p.Deleted // its picture is gone too, except for moderators
+	if u := s.user(r); s.files == "" || !imageRe.MatchString(f) || strings.ContainsAny(f, `/\`) || gone && (u == nil || !u.Moderator) {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Cache-Control", "max-age=86400")
+	if gone {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	if b, kind := s.stored(f); b != "" {
+		w.Header().Set("Content-Type", kind)
+		f = b
+	}
 	http.ServeFile(w, r, filepath.Join(s.files, f))
 }
+
+// basicStored leaves the file to basicFile.
+func basicStored(*Server, http.ResponseWriter, *http.Request, string) bool { return false }
+
+// stored finds a picture that a fuller version keeps under the hash of its content, in the folder blobs. This version
+// never makes such files, and most wikis don't have their table.
+func (s *Server) stored(name string) (file, kind string) {
+	var h string
+	if s.r.QueryRow(`select sha256, mime from blob_files where fold=?`, fold(name)).Scan(&h, &kind) != nil || !hashRe.MatchString(h) || !strings.HasPrefix(kind, "image/") {
+		return "", ""
+	}
+	return filepath.Join("blobs", h[:2], h[2:4], h), kind
+}
+
+var hashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func (s *Server) handler() http.Handler {
 	tpl = loadPages()

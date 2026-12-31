@@ -251,3 +251,19 @@ func TestHoldGuard(t *testing.T) {
 		}
 	}
 }
+
+// What a held account may send follows from what an address takes, also for addresses that nobody described.
+func TestHoldSends(t *testing.T) {
+	s, _ := setup(t)
+	account(t, s, "Zed", false)
+	u := &User{Name: "Zed"}
+	if err := s.setClass("Zed", messy, ""); err != nil {
+		t.Fatal(err)
+	}
+	for path, free := range map[string]bool{"/w/Rye": true, "/t/grain": true, "/s/preview": true, "/s/logout": true, "/s/waiting": true,
+		"/s/an/address/nobody/described": false, "/s/listed/take": false, "/s/note": false, "/s/note/7": false, "/s/upload": false, "/s/undo": false, "/s/rename": false} {
+		if err := holdGuard(s, httptest.NewRequest("POST", path, nil), u); (err == nil) != free {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+}

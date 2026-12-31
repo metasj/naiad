@@ -25,7 +25,10 @@ func init() {
 	funcs["short"] = short
 	funcs["mediaLabel"] = mediaLabel
 	funcs["pair"] = func(n *Note, u *User) map[string]any { return map[string]any{"N": n, "User": u} }
-	register(Module{Name: "notes", Schema: noteSchema, Start: (*Store).startNotes, Data: noteData,
+	register(Module{Name: "notes",
+		Sends:  map[string]Sent{"/s/note": Shown, "/s/note/": Shown},
+		Pages:  []SpecialPage{{"tasks", 3, "suggestions", "Corrections and bug reports", ""}, {"home", 2, "replies", "Replies to you", "editors"}},
+		Schema: noteSchema, Start: (*Store).startNotes, Data: noteData,
 		Saved: noteSaved,
 		Under: noteUnder,
 		View:  noteView,

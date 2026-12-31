@@ -14,7 +14,9 @@ import (
 )
 
 func init() {
-	register(Module{Name: "rename", Usage: `  rename FILE         give pages new titles, from lines "old title TAB new title"; a title given already is passed over
+	register(Module{Name: "rename",
+		Sends: map[string]Sent{"/s/rename": Shown},
+		Usage: `  rename FILE         give pages new titles, from lines "old title TAB new title"; a title given already is passed over
 `,
 		Commands: map[string]func(*Server, []string) error{"rename": renameList}, Routes: func(s *Server, m *http.ServeMux) { m.HandleFunc("POST /s/rename", s.renamePage) },
 		View: func(s *Server, w http.ResponseWriter, r *http.Request, p *Page, _ int64) bool {

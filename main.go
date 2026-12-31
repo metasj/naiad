@@ -29,6 +29,7 @@ const usage = `naiad [-db FILE] COMMAND
   moderator NAME [off]  let an account delete, restore and hide, and set up published
                       works; only admins block accounts
   token NAME          print a one-year access token for an agent or a tool
+  version             print the name and number of this program, and its modules
 `
 
 var errUsage = errors.New("usage")
@@ -67,9 +68,11 @@ func main() {
 	files := flag.String("files", "", "folder with images")
 	name := flag.String("name", "Naiad", "name of the wiki")
 	cache := flag.Int("cache", 32, "database cache in MB, for all readers together")
-	uploadMax := flag.Int("upload-max", defaultUploadMaxMB, "largest chunked upload in MB (0 disables)")
-	uploadDaily := flag.Int("upload-daily", defaultUploadDailyMB, "daily upload limit per account in MB (0 disables)")
-	uploadMinFree := flag.Int("upload-min-free", defaultUploadMinFreePct, "keep at least this percent of the disk free on uploads (0 disables)")
+	for _, m := range modules {
+		if m.Flags != nil {
+			m.Flags(flag.CommandLine)
+		}
+	}
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage+moreUsage()); flag.PrintDefaults() }
 	flag.Parse()
 	if flag.Arg(0) == "layout" { // the server starts this itself, see layout.go
@@ -78,7 +81,10 @@ func main() {
 		}
 		return
 	}
-	setUploadLimits(*uploadMax, *uploadDaily, *uploadMinFree)
+	if flag.Arg(0) == "version" {
+		fmt.Println(about())
+		return
+	}
 	err := runCLI(flag.Args(), *db, *addr, *files, *name, *cache)
 	if errors.Is(err, errUsage) {
 		flag.Usage()
@@ -96,14 +102,7 @@ func runCLI(args []string, db, addr, files, name string, cache int) error {
 		return err
 	}
 	defer st.Close()
-	s := &Server{
-		Store:         st,
-		name:          name,
-		files:         files,
-		uploadMax:     cliUploadMax,
-		uploadDaily:   cliUploadDaily,
-		uploadMinFree: cliUploadMinFree,
-	}
+	s := &Server{Store: st, name: name, files: files}
 	switch args[0] {
 	case "serve":
 		if _, err := static.ReadFile("static/editor.js"); err != nil {
@@ -281,4 +280,16 @@ func check(err error) {
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+// about says which version this is.
+func about() string {
+	t := strings.Join(strings.Fields("Naiad "+flavor+" "+version), " ")
+	if len(modules) > 0 {
+		t += "\nModules:"
+	}
+	for _, m := range modules {
+		t += " " + m.Name
+	}
+	return t
 }

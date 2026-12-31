@@ -22,7 +22,10 @@ import (
 // after an account in one step, slows all new accounts down together, or pauses sign-ups.
 
 func init() {
-	register(Module{Name: "patrol", Guard: patrolGuard,
+	register(Module{Name: "patrol",
+		Sends: map[string]Sent{"/s/patrol": Checked},
+		Pages: []SpecialPage{{"moderators", 2, "patrol", "Patrol", "moderators"}},
+		Guard: patrolGuard,
 		Data: func(s *Server, r *http.Request, u *User, page string, d map[string]any) error {
 			d["Moderates"] = u != nil && u.Moderator // for the link in the top line
 			return nil
@@ -53,7 +56,7 @@ func patrolGuard(s *Server, r *http.Request, u *User) error {
 		}
 		return nil
 	}
-	if u.Moderator || strings.HasPrefix(r.URL.Path, "/s/uploads/") || r.URL.Path == "/s/logout" || r.URL.Path == "/s/login" || r.URL.Path == "/s/exists" || r.URL.Path == "/s/welcome" {
+	if k := sentTo(r.URL.Path); u.Moderator || k == Piece || k == Sign || k == Quiet {
 		return nil
 	}
 	brake.Lock()

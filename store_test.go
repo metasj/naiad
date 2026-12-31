@@ -55,7 +55,7 @@ func TestTagsParsing(t *testing.T) {
 func TestStoreIndexesAndSessionPruning(t *testing.T) {
 	s, _ := setup(t)
 
-	// Verify partial index pages_deleted is used for GET /admin query.
+	// Verify partial index pages_deleted is used for GET /s/deleted query.
 	var detail string
 	rows, err := s.r.Query(`explain query plan select id, title from pages where deleted=1 order by id limit 1000`)
 	if err != nil {

@@ -44,6 +44,7 @@ func init() {
 	sendImage = (*Server).file
 	registerUploadValidator(validateImageUpload)
 	register(Module{Name: "images",
+		Sends:  map[string]Sent{"/s/upload": File},
 		Schema: imageCropSchema,
 		Start:  startImageCrops,
 		Index:  indexImageCrops,

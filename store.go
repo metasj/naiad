@@ -93,12 +93,15 @@ func open(path string, cacheMB int) (*Store, error) {
 			}
 		}
 	}
+	if err = catchUp(w); err != nil {
+		return nil, err
+	}
 	r, err := openReaders(path, cacheMB*3/4, readers)
 	return &Store{r: r, w: w}, err
 }
 
 func (s *Store) Close() error {
-	return errors.Join(s.r.Close(), s.w.Close())
+	return errors.Join(seenAll(s.w), s.r.Close(), s.w.Close())
 }
 
 func dsn(path, extra string, cache int) string {

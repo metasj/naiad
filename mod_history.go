@@ -32,7 +32,9 @@ func init() {
 	dated = func(s *Store, rev int64) string { return dayOf(s.version(rev).Asof) }
 	funcs["keys"] = linkKeys
 	funcs["day"] = func(t int64) string { return time.Unix(t, 0).UTC().Format("2 January 2006") }
-	register(Module{Name: "history", Start: (*Store).dated, View: dateViews,
+	register(Module{Name: "history",
+		Sends: map[string]Sent{"/s/correct/": Shown},
+		Start: (*Store).dated, View: dateViews,
 		Data: func(s *Server, r *http.Request, u *User, page string, d map[string]any) error {
 			switch p, _ := d["P"].(*Page); page {
 			case "view":

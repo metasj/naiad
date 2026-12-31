@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"database/sql"
+	"flag"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -40,6 +41,10 @@ type Module struct {
 	Guard    func(s *Server, r *http.Request, u *User) error                                  // why someone may not send this just now; u is nil without an account
 	CSP      map[string]string                                                                // extra Content-Security-Policy values from allowedCSP, e.g. {"media-src": "'self'"}
 	Routes   func(s *Server, m *http.ServeMux)
+	Sends    map[string]Sent                                 // what its addresses take that change something, by address; one that ends in / holds for all below it
+	Pages    []SpecialPage                                   // its special pages, which /s/, /s/tasks and /s/home list
+	Heavy    func(text string) bool                          // whether a text takes much work, so that the second process lays it out
+	Flags    func(f *flag.FlagSet)                           // its settings for the command line
 	Usage    string                                          // its lines in the list of commands
 	Commands map[string]func(s *Server, args []string) error // commands beside serve, import and the others
 }
@@ -47,6 +52,142 @@ type Module struct {
 var modules []Module
 
 func register(m Module) { modules = append(modules, m) }
+
+// ---- Pages that another program saved
+//
+// Light, or a version with other modules, may have saved pages since this one last had the wiki, and their hooks
+// Index have not seen those. module_seen keeps, for each module, the newest version there was when a program with it
+// closed the wiki. After a crash some pages are read once more, which does no harm.
+
+const seenSchema = `create table if not exists module_seen(module text primary key, rev integer not null) without rowid`
+
+func catchUp(w *sql.DB) error {
+	if _, err := w.Exec(seenSchema); err != nil {
+		return err
+	}
+	var newest int64
+	if err := w.QueryRow(`select ifnull(max(id),0) from revisions`).Scan(&newest); err != nil {
+		return err
+	}
+	behind, from := map[string]int64{}, newest
+	for _, m := range modules {
+		if m.Index == nil {
+			continue
+		}
+		var rev int64
+		switch err := w.QueryRow(`select rev from module_seen where module=?`, m.Name).Scan(&rev); {
+		case err == sql.ErrNoRows: // new here: its hook Start has read the pages, if it needs them
+		case err != nil:
+			return err
+		case rev < newest:
+			behind[m.Name], from = rev, min(from, rev)
+		}
+	}
+	for at := int64(0); len(behind) > 0; {
+		next, err := catchUpSome(w, behind, from, at)
+		if err != nil {
+			return err
+		}
+		if next == 0 {
+			break
+		}
+		at = next
+	}
+	return seenAll(w)
+}
+
+// catchUpSome reads some pages after the page at that changed since the version from, and gives the last one, or 0.
+func catchUpSome(w *sql.DB, behind map[string]int64, from, at int64) (last int64, err error) {
+	tx, err := w.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`select p.id, p.rev, p.title, r.text from pages p join revisions r on r.id=p.rev where p.id>? and p.rev>? and p.deleted=0 order by p.id limit 100`, at, from)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	type page struct {
+		id, rev int64
+		title   string
+		text    []byte
+	}
+	var l []page
+	for rows.Next() {
+		var p page
+		if err := rows.Scan(&p.id, &p.rev, &p.title, &p.text); err != nil {
+			return 0, err
+		}
+		l = append(l, p)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, p := range l {
+		text, err := unpack(p.text)
+		if err != nil {
+			return 0, err
+		}
+		for _, m := range modules {
+			if rev, ok := behind[m.Name]; ok && p.rev > rev {
+				if err := m.Index(tx, p.id, p.title, text); err != nil {
+					return 0, err
+				}
+			}
+		}
+		last = p.id
+	}
+	return last, tx.Commit()
+}
+
+// seenAll notes that the modules of this program know every version there is.
+func seenAll(w *sql.DB) error {
+	for _, m := range modules {
+		if m.Index != nil {
+			if _, err := w.Exec(`insert into module_seen select ?, ifnull(max(id),0) from revisions where true on conflict(module) do update set rev=excluded.rev`, m.Name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ---- What an address takes
+//
+// Everything that isn't a GET passes the hook Guard, where modules limit new, held or blocked accounts. They ask
+// sentTo what is coming instead of knowing the addresses of other modules.
+
+type Sent int
+
+const (
+	Shown   Sent = iota // readers see it at once: a comment, an undone edit. Any address under /s/ that nobody described counts as this
+	Checked             // a page's text, which the hook Take can keep aside, or something that only reviewers and moderators see
+	Quiet               // nobody else sees it: a question, a preview, a draft, a setting
+	File                // begins a file, or brings its own limit on size
+	Piece               // a further piece of a file that was counted when it began
+	Sign                // signing in and out, open to blocked accounts too
+)
+
+var ownSends = map[string]Sent{"/w/": Checked, "/t/": Checked, "/d/": Checked, "/s/deleted": Checked,
+	"/s/exists": Quiet, "/s/preview": Quiet, "/s/login": Sign, "/s/logout": Sign}
+
+// sentTo gives what the address takes. The longest description that fits holds.
+func sentTo(path string) (kind Sent) {
+	most := 0
+	look := func(sends map[string]Sent) {
+		for at, k := range sends {
+			if len(at) > most && (path == at || strings.HasSuffix(at, "/") && strings.HasPrefix(path, at)) {
+				most, kind = len(at), k
+			}
+		}
+	}
+	look(ownSends)
+	for _, m := range modules {
+		look(m.Sends)
+	}
+	return kind
+}
 
 func hasModule(name string) bool {
 	return slices.ContainsFunc(modules, func(m Module) bool { return m.Name == name })
@@ -128,21 +269,23 @@ const noGroup = "-" // pages outside the subwikis and collections
 
 // Things a module can do in place of the basic version.
 var (
-	embedImage  = basicImage                                           // writes ![[file.jpg|label]]
-	sendImage   = basicFile                                            // answers /f/NAME
-	nowCalled   = func(_ *Store, title string) string { return title } // gives the title since a renaming, for files that have the old one
-	plainBoxes  = basicBoxes                                           // writes out > [!infobox] blocks as lines
-	merge       = basicMerge                                           // joins two edits of the same version
-	pick        = basicPick                                            // finds the version that ?rev= asks for
-	newest      = "r.id desc"                                          // puts the versions r of a page in order, the current one first
-	signed      = basicSigned                                          // says who wrote a version
-	dated       = basicDated                                           // gives the date of a text published long ago; "" for an ordinary one
-	leads       = basicLeads                                           // says which names that s.page links to exist, and which of them lead to another title than they say
-	longNotes   = func(_ *Store, text string) string { return text }   // writes citations above an article as longer notes
-	laidOut     = basicLaidOut                                         // gives the text that a view of p lays out
-	mayAdd      = func(p *Page) bool { return false }                  // whether admins may add p by hand where pages come in bulk
-	startText   = basicStart                                           // what the editor begins with on a new page
-	notArticles = "0"                                                  // the pages that no topical tag is missing from, in SQL
+	embedImage   = basicImage                                           // writes ![[file.jpg|label]]
+	sendImage    = basicFile                                            // answers /f/NAME
+	sendStored   = basicStored                                          // answers /f/NAME for a file kept under its hash, or gives false
+	nowCalled    = func(_ *Store, title string) string { return title } // gives the title since a renaming, for files that have the old one
+	plainBoxes   = basicBoxes                                           // writes out > [!infobox] blocks as lines
+	merge        = basicMerge                                           // joins two edits of the same version
+	pick         = basicPick                                            // finds the version that ?rev= asks for
+	newest       = "r.id desc"                                          // puts the versions r of a page in order, the current one first
+	signed       = basicSigned                                          // says who wrote a version
+	dated        = basicDated                                           // gives the date of a text published long ago; "" for an ordinary one
+	leads        = basicLeads                                           // says which names that s.page links to exist, and which of them lead to another title than they say
+	longNotes    = func(_ *Store, text string) string { return text }   // writes citations above an article as longer notes
+	laidOut      = basicLaidOut                                         // gives the text that a view of p lays out
+	mayAdd       = func(p *Page) bool { return false }                  // whether admins may add p by hand where pages come in bulk
+	startText    = basicStart                                           // what the editor begins with on a new page
+	freshAccount func(r *sql.DB, name string) bool                      // whether an account is new and has tighter limits; nil if there is no such rule
+	notArticles  = "0"                                                  // the pages that no topical tag is missing from, in SQL
 )
 
 func basicLaidOut(s *Server, p *Page) string { return p.Text }

@@ -1,9 +1,12 @@
+//go:build !no_uploads
+
 package main
 
 import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -46,32 +49,13 @@ const (
 )
 
 var (
-	cliUploadMax     int64
-	cliUploadDaily   int64
-	cliUploadMinFree int
+	// Limits from the command line, in MB and percent. 0 lifts one.
+	cliUploadMax     = defaultUploadMaxMB
+	cliUploadDaily   = defaultUploadDailyMB
+	cliUploadMinFree = defaultUploadMinFreePct
 
-	// Optional hooks wired by mod_join (when built) and overridable in tests.
-	isFreshAccount func(r *sql.DB, name string) bool
-	diskSpace      = statDiskSpace
+	diskSpace = statDiskSpace // tests replace it
 )
-
-func setUploadLimits(maxMB, dailyMB, minFreePct int) {
-	if maxMB <= 0 {
-		cliUploadMax = -1
-	} else {
-		cliUploadMax = int64(maxMB) << 20
-	}
-	if dailyMB <= 0 {
-		cliUploadDaily = -1
-	} else {
-		cliUploadDaily = int64(dailyMB) << 20
-	}
-	if minFreePct <= 0 {
-		cliUploadMinFree = -1
-	} else {
-		cliUploadMinFree = minFreePct
-	}
-}
 
 func (s *Server) effectiveUploadMax() int64 {
 	if s.uploadMax < 0 {
@@ -80,7 +64,10 @@ func (s *Server) effectiveUploadMax() int64 {
 	if s.uploadMax > 0 {
 		return s.uploadMax
 	}
-	return defaultUploadMaxBytes
+	if cliUploadMax <= 0 {
+		return -1
+	}
+	return int64(cliUploadMax) << 20
 }
 
 func (s *Server) effectiveDailyQuota(u *User) int64 {
@@ -89,9 +76,12 @@ func (s *Server) effectiveDailyQuota(u *User) int64 {
 	}
 	daily := s.uploadDaily
 	if daily == 0 {
-		daily = defaultUploadDailyBytes
+		if cliUploadDaily <= 0 {
+			return 0
+		}
+		daily = int64(cliUploadDaily) << 20
 	}
-	if isFreshAccount != nil && isFreshAccount(s.r, u.Name) && defaultUploadNewDailyBytes < daily {
+	if freshAccount != nil && freshAccount(s.r, u.Name) && defaultUploadNewDailyBytes < daily {
 		return defaultUploadNewDailyBytes
 	}
 	return daily
@@ -104,7 +94,7 @@ func (s *Server) effectiveMinFreePct() int {
 	if s.uploadMinFree > 0 {
 		return s.uploadMinFree
 	}
-	return defaultUploadMinFreePct
+	return max(cliUploadMinFree, 0)
 }
 
 const uploadSchema = `
@@ -177,10 +167,17 @@ func registerUploadValidator(v uploadValidator) {
 }
 
 func init() {
+	sendStored = (*Server).serveBlobFile
 	register(Module{
 		Name:   "uploads",
 		Schema: uploadSchema,
-		Start:  startUploads,
+		Sends:  map[string]Sent{"/s/uploads": File, "/s/uploads/": Piece},
+		Flags: func(f *flag.FlagSet) {
+			f.IntVar(&cliUploadMax, "upload-max", cliUploadMax, "largest chunked upload in MB (0 disables)")
+			f.IntVar(&cliUploadDaily, "upload-daily", cliUploadDaily, "daily upload limit per account in MB (0 disables)")
+			f.IntVar(&cliUploadMinFree, "upload-min-free", cliUploadMinFree, "keep at least this percent of the disk free on uploads (0 disables)")
+		},
+		Start: startUploads,
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("POST /s/uploads", s.uploadCreate)
 			m.HandleFunc("HEAD /s/uploads/{id}", s.uploadStat)

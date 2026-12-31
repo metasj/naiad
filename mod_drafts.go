@@ -26,7 +26,10 @@ func init() {
 		}
 		return t, nil
 	}
-	register(Module{Name: "drafts", Schema: mineSchema, Data: draftData,
+	register(Module{Name: "drafts",
+		Sends:  map[string]Sent{"/s/draft/": Quiet},
+		Pages:  []SpecialPage{{"home", 1, "drafts", "Your drafts", "editors"}},
+		Schema: mineSchema, Data: draftData,
 		Wrote: func(s *Server, r *http.Request, u *User, p *Page) error {
 			if r.Method != "POST" || r.PathValue("title") == "" { // a tool, or a correction of an older text, does not publish the draft
 				return nil

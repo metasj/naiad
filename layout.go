@@ -59,12 +59,8 @@ func heavy(text string) bool {
 	if len(text) > plainText {
 		return true
 	}
-	sheets := hasModule("sheets")
-	if sheets {
-		if strings.Contains(text, "![[d:") {
-			return true
-		}
-		if head, _ := split(text); strings.Contains(head, "columns:") {
+	for _, m := range modules {
+		if m.Heavy != nil && m.Heavy(text) {
 			return true
 		}
 	}
@@ -86,9 +82,6 @@ func heavy(text string) bool {
 			if l := strings.TrimLeft(line, " \t>*+0123456789.)"); strings.Trim(l, "|-: \t\r\n") == "" {
 				width = max(width, strings.Count(l, "|")+1)
 			}
-		}
-		if sheets && width > 0 && strings.Contains(line, "`=") {
-			return true
 		}
 		cells += width
 	}
@@ -279,7 +272,7 @@ var arriving = struct {
 
 // bounded limits what a request may hold: little from someone without an account, and only a few large texts at once.
 func (s *Server) bounded(w http.ResponseWriter, r *http.Request, serve func()) {
-	if r.URL.Path == "/s/upload" || r.URL.Path == "/s/batch" || r.URL.Path == "/s/uploads" || strings.HasPrefix(r.URL.Path, "/s/uploads/") { // these have limits of their own
+	if k := sentTo(r.URL.Path); k == File || k == Piece { // these have limits of their own
 		serve()
 		return
 	}

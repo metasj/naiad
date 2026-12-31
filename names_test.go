@@ -316,13 +316,13 @@ func TestLetters(t *testing.T) {
 		}
 	}
 	admin := &User{Name: "ad", Moderator: true}
-	for _, x := range special {
-		for _, p := range x.Pages {
-			if w, _ := do("GET", "/s/"+p.Name, ad, ""); p.here(admin) && w.StatusCode != 200 {
+	for _, x := range groups {
+		for _, p := range pagesIn(x.Name, admin) {
+			if w, _ := do("GET", "/s/"+p.Name, ad, ""); w.StatusCode != 200 {
 				t.Error(p.Name, w.StatusCode)
 			}
 		}
-		if x.Name == "" || len(pagesIn(x.Name, admin)) == 0 {
+		if !x.Together || len(pagesIn(x.Name, admin)) == 0 {
 			continue
 		}
 		w, b := do("GET", "/s/"+x.Name, ad, "")

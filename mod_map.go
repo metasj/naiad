@@ -47,6 +47,7 @@ const (
 func init() {
 	liveBlocks["map"] = mapBlock
 	register(Module{Name: "map",
+		Sends: map[string]Sent{"/s/map/": Quiet},
 		Routes: func(s *Server, m *http.ServeMux) {
 			go s.warm()
 			m.HandleFunc("GET /s/map/{name}", s.sendMap)

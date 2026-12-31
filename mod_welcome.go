@@ -33,7 +33,10 @@ const welcomeSchema = `create table if not exists tasks(name text not null, rev 
   time integer not null, took integer not null, primary key(name, rev, part)) without rowid;`
 
 func init() {
-	register(Module{Name: "welcome", Schema: welcomeSchema,
+	register(Module{Name: "welcome",
+		Sends:  map[string]Sent{"/s/welcome": Quiet},
+		Pages:  []SpecialPage{{"tasks", 1, "welcome", "First tasks", "editors"}},
+		Schema: welcomeSchema,
 		Start: func(s *Store) error {
 			_, err := s.w.Exec(`delete from tasks where time<?`, time.Now().Add(-keepTasks).Unix())
 			return err
