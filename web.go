@@ -45,9 +45,15 @@ type Server struct {
 	name, files string
 }
 
-func pageURL(title string) string { return "/w/" + strings.ReplaceAll(inPath(title), "%20", "_") }
+func pageURL(title string) string {
+	at := "/w/"
+	if hasShort(title) {
+		at, title = "/"+title[:1]+"/", title[2:]
+	}
+	return at + strings.ReplaceAll(inPath(title), "%20", "_")
+}
 
-// inPath writes a title or a tag so that it can end an address, such as /list/links/ and the title.
+// inPath writes a title or a tag so that it can end an address, such as /s/list/links/ and the title.
 // Templates have it too. Without it, a ? or # in the title would cut the address short.
 func inPath(title string) string {
 	parts := strings.Split(url.PathEscape(title), "%2F")
@@ -162,110 +168,62 @@ func (h *headingIDs) Generate(v []byte, _ ast.NodeKind) []byte {
 }
 func (h *headingIDs) Put([]byte) {}
 
-// In a table row every | inside [[Page|words]] or ![[pic.jpg|440|right]] must not end the cell.
 var (
-	tableDelim = regexp.MustCompile(`^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$`)
-	tableStop  = regexp.MustCompile("^ {0,3}(#{1,6}\\s|>|```|~~~|[-*+]\\s)")
+	boxOpen = regexp.MustCompile(`(?i)^ {0,3}> ?\[!(?:infobox|navbox)\][+-]?[ \t]*(.*)`)
+	boxLine = regexp.MustCompile(`^ {0,3}> ?(.*)`)
+	inLink  = regexp.MustCompile(`\[\[[^\]\n]*\]\]`)
+	bar     = regexp.MustCompile(`\\?\|`)
 )
 
-func escapeRowLinks(line string) string {
-	if !strings.Contains(line, "[[") {
-		return line
+const boxGap = "\t \t\n" // the empty line ready puts before a box; layOut does not count it
+
+// ready turns the lines of boxes (> [!infobox]) into plain ones, if boxes is true. In rows of a table it writes the bar inside
+// [[Page|words]] as \|, because it would end the cell.
+func ready(s string, boxes bool) string {
+	if !strings.Contains(s, "[!") && !strings.Contains(s, "[[") {
+		return s
 	}
 	var b strings.Builder
-	b.Grow(len(line) + 4)
-	for len(line) > 0 {
-		before, rest, ok := strings.Cut(line, "[[")
-		b.WriteString(before)
-		if !ok {
-			break
+	var f fence
+	box := false
+	for line := range strings.Lines(s) {
+		if f.step(line) {
+			b.WriteString(line)
+			continue
 		}
-		inner, after, ok := strings.Cut(rest, "]]")
-		if !ok {
-			b.WriteString("[[")
-			b.WriteString(rest)
-			break
+		var m []string
+		if boxes {
+			m = boxOpen.FindStringSubmatch(line)
 		}
-		b.WriteString("[[")
-		for j := 0; j < len(inner); j++ {
-			if inner[j] == '|' && (j == 0 || inner[j-1] != '\\') {
-				b.WriteByte('\\')
-			}
-			b.WriteByte(inner[j])
+		if m == nil && box {
+			m = boxLine.FindStringSubmatch(line)
+		} else if m != nil {
+			b.WriteString(boxGap)
 		}
-		b.WriteString("]]")
-		line = after
+		if box = m != nil; box {
+			line = strings.TrimRight(m[1], " \r\n") + "  \n" // two spaces keep the line
+		}
+		if strings.Contains(line, "[[") && strings.Contains(inLink.ReplaceAllString(line, ""), "|") {
+			line = inLink.ReplaceAllStringFunc(line, func(l string) string { return bar.ReplaceAllString(l, `\|`) })
+		}
+		b.WriteString(line)
 	}
 	return b.String()
 }
 
-func tables(s string) string {
-	if !strings.Contains(s, "[[") || !strings.Contains(s, "|") || !strings.Contains(s, "-") {
-		return s
-	}
-	lines, changed := strings.Split(s, "\n"), false
-	var f fence
-	for i := 0; i < len(lines); i++ {
-		if f.step(lines[i]) {
-			continue
-		}
-		l := lines[i]
-		if !strings.Contains(l, "|") || i+1 >= len(lines) {
-			continue
-		}
-		if d := lines[i+1]; !strings.Contains(d, "|") || !tableDelim.MatchString(d) {
-			continue
-		}
-		if e := escapeRowLinks(l); e != l {
-			lines[i], changed = e, true
-		}
-		k := i + 2
-		for ; k < len(lines); k++ {
-			if strings.TrimSpace(lines[k]) == "" || tableStop.MatchString(lines[k]) {
-				break
-			}
-			if e := escapeRowLinks(lines[k]); e != lines[k] {
-				lines[k], changed = e, true
-			}
-		}
-		i = k - 1
-	}
-	if !changed {
-		return s
-	}
-	return strings.Join(lines, "\n")
-}
-
-// boxes handles Obsidian-style callout blocks (> [!infobox], > [!navbox], etc.) outside code fences:
-// either showing their plain lines (keepLines=true, for rendering) or omitting them (keepLines=false, for brief summaries).
-func boxes(s string, keepLines bool) string {
-	return transformCallouts(s, func(kind string) bool {
-		if keepLines {
-			return kind == "infobox" || kind == "navbox"
-		}
-		return kind == "infobox" || kind == "navbox" || kind == "map" || kind == "contents"
-	}, func(c Callout) string {
-		if !keepLines {
-			return ""
-		}
-		var out []string
-		if c.Title != "" {
-			out = append(out, c.Title+"  ")
-		}
-		for _, l := range c.Lines {
-			out = append(out, strings.TrimRight(l, " ")+"  ") // two spaces keep the line
-		}
-		return "\n" + strings.Join(out, "\n") + "\n"
-	})
-}
+var someAtOnce, longOnes = make(chan bool, 4), make(chan bool, 1) // texts that are laid out at a time
 
 // render turns Markdown into HTML.
 func (s *Server) render(text string) (template.HTML, error) {
 	if heavy(text) {
-		return s.aside(text)
+		return `<p class="dim">This page is too heavy to show with its layout. <a href="?raw">Read its plain text</a>.</p>`, nil
 	}
-	someAtOnce <- true
-	defer func() { <-someAtOnce }()
+	turn := someAtOnce
+	if len(text) > 100<<10 {
+		turn = longOnes
+	}
+	turn <- true
+	defer func() { <-turn }()
 	return s.layOut(text)
 }
 
@@ -280,7 +238,7 @@ var md = goldmark.New(
 
 func (s *Server) layOut(srcText string) (template.HTML, error) {
 	_, body := split(srcText)
-	src := []byte(tables(boxes(body, true)))
+	src := []byte(ready(body, true))
 	pc := parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))
 	doc := md.Parser().Parse(text.NewReader(src), parser.WithContext(pc))
 	type linkRef struct {
@@ -290,11 +248,26 @@ func (s *Server) layOut(srcText string) (template.HTML, error) {
 	var refs []linkRef
 	var names []string
 	seen := map[string]bool{}
+	at, line := 0, 1
 	ast.Walk(doc, func(node ast.Node, enter bool) (ast.WalkStatus, error) {
 		if !enter {
 			return ast.WalkContinue, nil
 		}
 		switch n := node.(type) {
+		case *ast.Heading: // a link that opens the section, and comes back here
+			if n.Level < 2 || n.Lines().Len() == 0 || n.Parent() != doc {
+				break
+			}
+			start := n.Lines().At(0).Start // after the ##
+			if start == 0 || src[start-1] == '\n' {
+				break // a heading underlined with ---
+			}
+			line += bytes.Count(src[at:start], []byte("\n")) - bytes.Count(src[at:start], []byte(boxGap))
+			at = start
+			id, _ := n.AttributeString("id")
+			a := ast.NewString(fmt.Appendf(nil, `<a class="ed" href="?edit=%d#%s"></a>`, line, template.HTMLEscapeString(url.PathEscape(string(id.([]byte))))))
+			a.SetCode(true) // written as it is
+			n.AppendChild(n, a)
 		case *ast.Image:
 			d := string(n.Destination)
 			if u, err := url.Parse(d); err == nil && u.Scheme == "" && u.Host == "" && !strings.HasPrefix(d, "/") && imageRe.MatchString(u.Path) {
@@ -423,10 +396,14 @@ func from(r *http.Request) string {
 // The address is written anew, because http.Redirect shortens /w/../\x to /\x, which browsers read as another site.
 func nextPage(next string) string {
 	u, err := url.Parse(next)
-	if err != nil || !strings.HasPrefix(next, "/w/") {
+	if err != nil || !strings.HasPrefix(next, "/") {
 		return "/"
 	}
-	to := pageURL(strings.TrimPrefix(u.Path, "/w/"))
+	title, ok := titleIn(u.Path)
+	if !ok {
+		return "/"
+	}
+	to := pageURL(title)
 	if u.RawQuery != "" {
 		to += "?" + u.RawQuery
 	}
@@ -444,7 +421,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var h, name string
-		if s.r.QueryRow(`select hash, name from users where name=?`, r.PostFormValue("name")).Scan(&h, &name) != nil {
+		// Phones add spaces and capitals. Of two names that differ only in capitals, the one written exactly so counts.
+		if s.r.QueryRow(`select hash, name from users where name=?1 collate nocase order by name=?1 desc limit 1`, strings.TrimSpace(r.PostFormValue("name"))).Scan(&h, &name) != nil {
 			h = string(noHash)
 		}
 		if bcrypt.CompareHashAndPassword([]byte(h), []byte(r.PostFormValue("password"))) == nil && name != "" {
@@ -546,12 +524,19 @@ func around(body string, words []string) string {
 	return strings.ToValidUTF8(body[at:min(len(body), at+4096)], "")
 }
 
+var (
+	sourceRe = regexp.MustCompile(`(?mi)^source:(.+)`)
+	boxRe    = regexp.MustCompile(`(?mi)^ {0,3}> ?\[!(?:infobox|navbox|map|contents)\].*(?:\n {0,3}>.*)*`)
+)
+
 // brief gives the first line of a page's own text, passing over notes in italics, pictures, tables and boxes, and its source:
 // the line "source:" at its top, or a line about a publication that comes before the text.
 func brief(text string) (first, source string) {
 	head, body := split(text)
-	source = parseFrontmatter(head).Get("source")
-	for _, p := range strings.Split(unseen.ReplaceAllString(boxes(body, false), ""), "\n\n") {
+	if m := sourceRe.FindStringSubmatch(head); m != nil {
+		source = unquoteTag(strings.TrimSpace(m[1]))
+	}
+	for _, p := range strings.Split(unseen.ReplaceAllString(boxRe.ReplaceAllString(body, ""), ""), "\n\n") {
 		p = strings.TrimSpace(p)
 		for strings.HasPrefix(p, "#") {
 			_, p, _ = strings.Cut(p, "\n")
@@ -572,6 +557,14 @@ func brief(text string) (first, source string) {
 
 func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 	title, q := r.PathValue("title"), r.URL.Query()
+	if hasShort(cleanTitle(title)) && strings.HasPrefix(r.URL.Path, "/w/") && !q.Has("raw") { // such as /w/t:grain
+		to := pageURL(cleanTitle(title))
+		if r.URL.RawQuery != "" {
+			to += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, to, http.StatusFound)
+		return
+	}
 	u := s.user(r)
 	p, err := s.find(title)
 	missing := err != nil || p.Deleted
@@ -588,7 +581,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 	}
 	if missing {
 		p = &Page{Title: cleanTitle(title)}
-	} else if clean := pageURL(p.Title); clean != pageURL(strings.TrimPrefix(r.URL.Path, "/w/")) && !q.Has("raw") {
+	} else if clean := pageURL(p.Title); clean != pageURL(title) && !q.Has("raw") {
 		if r.URL.RawQuery != "" {
 			clean += "?" + r.URL.RawQuery
 		}
@@ -640,13 +633,16 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, p.Text)
 	case q.Has("edit"):
 		if u == nil {
-			http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.EscapedPath()+"?edit"), http.StatusSeeOther)
+			http.Redirect(w, r, "/s/login?next="+url.QueryEscape(r.URL.EscapedPath()+"?"+r.URL.RawQuery), http.StatusSeeOther)
 			return
 		}
 		if missing {
 			p.Text = "# " + p.Title + "\n\n"
 		}
-		s.html(w, r, "edit", p.Title, map[string]any{"P": p})
+		at, _ := strconv.Atoi(q.Get("edit"))
+		from, to := section(p.Text, at)
+		p.Text = p.Text[from:to]
+		s.html(w, r, "edit", p.Title, map[string]any{"P": p, "At": at})
 	case q.Has("history"):
 		type row struct {
 			ID, Time, Size  int64
@@ -807,6 +803,30 @@ func (s *Server) find_(w http.ResponseWriter, r *http.Request) {
 	s.html(w, r, "search", "Search: "+q, map[string]any{"Q": q, "Hits": hits, "N": n, "More": n >= rankCap, "Ms": time.Since(start).Milliseconds(), "Valid": validTitle(cleanTitle(q))})
 }
 
+var headingLine = regexp.MustCompile(`^ {0,3}(#{2,6})[ \t]`)
+
+// section says where the section with the heading on this line of the page starts and ends, or the last heading before it.
+func section(text string, line int) (from, to int) {
+	_, body := split(text)
+	if line < 2 {
+		return 0, len(text)
+	}
+	var f fence
+	level, at, n := 0, len(text)-len(body), 0
+	for l := range strings.Lines(body) {
+		n++
+		if m := headingLine.FindStringSubmatch(l); !f.step(l) && m != nil {
+			if n <= line {
+				from, level = at, len(m[1])
+			} else if len(m[1]) <= level {
+				return from, at
+			}
+		}
+		at += len(l)
+	}
+	return from, len(text)
+}
+
 // write takes a page from the editor (a form) or from a tool (PUT with the text as body).
 func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 	u := s.user(r)
@@ -814,7 +834,6 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Not saved: sign in first, in another tab. Your text is still here.", http.StatusUnauthorized)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, mostBody)
 	var text, base, comment string
 	if r.Method == "PUT" {
 		b, err := io.ReadAll(r.Body)
@@ -831,6 +850,18 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 		text, base, comment = r.PostFormValue("text"), r.PostFormValue("base"), r.PostFormValue("comment")
 	}
 	b, _ := strconv.ParseInt(base, 10, 64)
+	if at, _ := strconv.Atoi(r.PostFormValue("at")); at > 1 && r.Method == "POST" { // one section: put it back into the page it is from
+		whole, err := s.version(r.PathValue("title"), b)
+		if err != nil {
+			http.Error(w, ErrConflict.Error(), http.StatusConflict)
+			return
+		}
+		from, to := section(whole, at)
+		if text = strings.TrimRight(text, " \t\r\n"); text != "" {
+			text += "\n\n"
+		}
+		text = whole[:from] + text + whole[to:]
+	}
 	p, _, err := s.save(r.PathValue("title"), text, u.Name, comment, b)
 	switch {
 	case err == ErrConflict:
@@ -897,25 +928,38 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
+// stored finds a picture that a fuller version keeps under the hash of its content, in the folder blobs. This version
+// never makes such files, and most wikis don't have their table.
+func (s *Server) stored(name string) (file, kind string) {
+	var h string
+	if s.r.QueryRow(`select sha256, mime from blob_files where fold=?`, fold(name)).Scan(&h, &kind) != nil || !hashRe.MatchString(h) || !strings.HasPrefix(kind, "image/") {
+		return "", ""
+	}
+	return filepath.Join("blobs", h[:2], h[2:4], h), kind
+}
+
+var hashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 func (s *Server) handler() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/w/index", http.StatusFound) })
 	m.HandleFunc("GET /w/{title...}", s.view)
 	m.HandleFunc("POST /w/{title...}", s.write)
 	m.HandleFunc("PUT /w/{title...}", s.write)
-	m.HandleFunc("GET /list/{kind}/{key...}", s.list)
-	m.HandleFunc("GET /search", s.find_)
-	m.HandleFunc("GET /recent", s.recent)
-	m.HandleFunc("/admin", s.admin)
-	m.HandleFunc("/login", s.login)
-	m.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
+	shortRoutes(m, s.view, s.write)
+	m.HandleFunc("GET /s/list/{kind}/{key...}", s.list)
+	m.HandleFunc("GET /s/search", s.find_)
+	m.HandleFunc("GET /s/recent", s.recent)
+	m.HandleFunc("/s/deleted", s.admin)
+	m.HandleFunc("/s/login", s.login)
+	m.HandleFunc("POST /s/logout", func(w http.ResponseWriter, r *http.Request) {
 		if c, err := r.Cookie("naiad"); err == nil {
 			s.w.Exec(`delete from sessions where token=?`, hash(c.Value))
 		}
 		http.SetCookie(w, &http.Cookie{Name: "naiad", Path: "/", MaxAge: -1})
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	})
-	m.HandleFunc("GET /suggest", func(w http.ResponseWriter, r *http.Request) {
+	m.HandleFunc("GET /s/suggest", func(w http.ResponseWriter, r *http.Request) {
 		l, err := s.suggest(r.FormValue("q"))
 		if err != nil {
 			fail(w, err)
@@ -925,8 +969,7 @@ func (s *Server) handler() http.Handler {
 		json.NewEncoder(w).Encode(l)
 	})
 	// Which of the titles t have no page? The editor marks links to them.
-	m.HandleFunc("POST /exists", func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	m.HandleFunc("POST /s/exists", func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "Too long.", http.StatusBadRequest)
 			return
@@ -949,12 +992,11 @@ func (s *Server) handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(missing)
 	})
-	m.HandleFunc("POST /preview", func(w http.ResponseWriter, r *http.Request) {
+	m.HandleFunc("POST /s/preview", func(w http.ResponseWriter, r *http.Request) {
 		if s.user(r) == nil {
 			http.Error(w, "Sign in first.", http.StatusUnauthorized)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, mostBody)
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "The page is larger than 8 MB.", http.StatusRequestEntityTooLarge)
 			return
@@ -974,25 +1016,37 @@ func (s *Server) handler() http.Handler {
 	})
 	m.HandleFunc("GET /f/{file}", func(w http.ResponseWriter, r *http.Request) {
 		f := r.PathValue("file")
-		if s.files == "" || !imageRe.MatchString(f) || strings.ContainsAny(f, `/\`) {
+		p, err := s.find(f)
+		gone := err == nil && p.Deleted // its picture is gone too, except for admins
+		if u := s.user(r); s.files == "" || !imageRe.MatchString(f) || strings.ContainsAny(f, `/\`) || gone && (u == nil || !u.Admin) {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Cache-Control", "max-age=86400")
+		if gone {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		if b, kind := s.stored(f); b != "" {
+			w.Header().Set("Content-Type", kind)
+			f = b
+		}
 		http.ServeFile(w, r, filepath.Join(s.files, f))
 	})
 	m.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	fs := http.FileServerFS(static)
-	m.HandleFunc("GET /static/{file}", func(w http.ResponseWriter, r *http.Request) {
+	fs := http.StripPrefix("/s", http.FileServerFS(static))
+	m.HandleFunc("GET /s/static/{file}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "max-age=3600")
 		fs.ServeHTTP(w, r)
 	})
 	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "GET" || r.Method == "HEAD" {
-			m.ServeHTTP(w, r)
-			return
+		if r.Method != "GET" && r.Method != "HEAD" {
+			most := int64(mostBody)
+			if s.user(r) == nil {
+				most = 64 << 10
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, most)
 		}
-		s.bounded(w, r, func() { m.ServeHTTP(w, r) })
+		m.ServeHTTP(w, r)
 	})
 	cross := http.NewCrossOriginProtection()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1001,7 +1055,6 @@ func (s *Server) handler() http.Handler {
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' https: data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
-		pace(w, r)
 		cross.Handler(guarded).ServeHTTP(w, r)
 	})
 }

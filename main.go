@@ -27,6 +27,7 @@ const usage = `naiad [-db FILE] COMMAND
   backup FILE         write a complete copy while the wiki keeps running
   user NAME [admin]   add an account or change its password; prints the password
   token NAME          print a one-year access token for an agent or a tool
+  version             print the name and number of this program
 `
 
 var errUsage = errors.New("usage")
@@ -58,10 +59,8 @@ func main() {
 	cache := flag.Int("cache", 32, "database cache in MB, for all readers together")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage); flag.PrintDefaults() }
 	flag.Parse()
-	if flag.Arg(0) == "layout" { // the server starts this itself, see layout.go
-		if layout(*db, *files) != nil {
-			os.Exit(1)
-		}
+	if flag.Arg(0) == "version" {
+		fmt.Println("Naiad", flavor, version)
 		return
 	}
 	err := run(flag.Args(), *db, *addr, *files, *name, *cache)
@@ -88,7 +87,7 @@ func run(args []string, db, addr, files, name string, cache int) error {
 			log.Print("warning: static/editor.js is not embedded; visual editor unavailable (run: cd ed && npm ci && npm run build)")
 		}
 		log.Printf("serving %s on http://%s", db, addr)
-		h := &http.Server{Addr: addr, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+		h := &http.Server{Addr: addr, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 5 * time.Minute, IdleTimeout: 2 * time.Minute}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		errCh := make(chan error, 1)
@@ -146,7 +145,6 @@ func run(args []string, db, addr, files, name string, cache int) error {
 
 func importDir(st *Store, root string) error {
 	n, out := 0, 0
-	reasons := map[string]int{}
 	b := st.bulk()
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -163,11 +161,10 @@ func importDir(st *Store, root string) error {
 			return err
 		}
 		rel, _ := filepath.Rel(root, strings.TrimSuffix(p, ".md"))
-		err = b.add(filepath.ToSlash(rel), string(text))
+		err = b.add(titleOfFile(filepath.ToSlash(rel)), string(text))
 		if err == ErrTitle || errors.As(err, new(Refused)) {
 			out++
 			why, _, _ := strings.Cut(strings.TrimPrefix(err.Error(), "Not saved: "), ". ")
-			reasons[why]++
 			fmt.Fprintf(os.Stderr, "left out %s: %s\n", p, why)
 			return nil
 		}
@@ -181,18 +178,11 @@ func importDir(st *Store, root string) error {
 		return err
 	}
 	for _, d := range b.Dupes {
-		fmt.Fprintf(os.Stderr, "warning: %q differs only in case from %q\n", d[0], d[1])
+		fmt.Fprintf(os.Stderr, "%q differs only in capitals from %q: links lead to one of them\n", d[0], d[1])
 	}
 	fmt.Println(n, "pages")
 	if out > 0 {
-		var parts []string
-		for why, count := range reasons {
-			parts = append(parts, fmt.Sprintf("%d %s", count, why))
-		}
-		fmt.Printf("%d files left out (%s)\n", out, strings.Join(parts, ", "))
-	}
-	if len(b.Dupes) > 0 {
-		fmt.Printf("%d pages differ only in case from an earlier page, named above\n", len(b.Dupes))
+		fmt.Println(out, "files left out, named above")
 	}
 	return nil
 }
@@ -213,6 +203,7 @@ func exportDir(st *Store, dir string) error {
 		if err != nil {
 			return err
 		}
+		t = fileOf(t)
 		if !filepath.IsLocal(t + ".md") {
 			log.Printf("skipped %q: not a usable file name", t)
 			continue

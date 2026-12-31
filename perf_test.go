@@ -1,12 +1,10 @@
 package main
 
 import (
-	"html/template"
 	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"unicode/utf8"
 )
@@ -19,125 +17,6 @@ func benchServer(b *testing.B) *Server {
 	}
 	b.Cleanup(func() { st.r.Close(); st.w.Close() })
 	return &Server{st, "Bench", ""}
-}
-
-func TestAsideCacheAndInvalidation(t *testing.T) {
-	s, _ := setup(t)
-	if _, _, err := s.save("Horse", "An animal.", "ann", "", 0); err != nil {
-		t.Fatal(err)
-	}
-	long := strings.Repeat("The [[Horse]] and the [[Unicorn]].\n\n", 10000)
-	if !heavy(long) {
-		t.Fatal("expected heavy page")
-	}
-
-	h1, err := s.render(long)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(h1), `<a href="/w/Unicorn" class="new">Unicorn</a>`) {
-		t.Fatalf("expected redlink for Unicorn before creation")
-	}
-	s.asideCache.Lock()
-	cached := len(s.asideCache.m)
-	s.asideCache.Unlock()
-	if cached != 1 {
-		t.Fatalf("asideCache entries = %d, want 1", cached)
-	}
-
-	// Second render hits the cache directly.
-	h2, err := s.render(long)
-	if err != nil || h2 != h1 {
-		t.Fatalf("cached render mismatch: err=%v same=%v", err, h2 == h1)
-	}
-
-	// Creating the linked page  invalidates the cached HTML.
-	p, _, err := s.save("Unicorn", "A mythical horse.", "ann", "", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h3, err := s.render(long)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(h3), `class="new"`) {
-		t.Fatalf("expected Unicorn link to resolve after creation")
-	}
-
-	// Deleting the page brings the mark back.
-	if err := s.setDeleted(p, true); err != nil {
-		t.Fatal(err)
-	}
-	h4, err := s.render(long)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(h4), `<a href="/w/Unicorn" class="new">Unicorn</a>`) {
-		t.Fatalf("expected redlink for Unicorn after deletion")
-	}
-}
-
-// An import beside the running server changes what a kept layout shows.
-func TestAsideCacheSeesOtherPrograms(t *testing.T) {
-	s, _ := setup(t)
-	long := strings.Repeat("The [[Unicorn]].\n\n", 20000)
-	if h, err := s.render(long); err != nil || !strings.Contains(string(h), `class="new"`) {
-		t.Fatal("no missing link", err)
-	}
-	var file string
-	if err := s.r.QueryRow(`select file from pragma_database_list where name='main'`).Scan(&file); err != nil {
-		t.Fatal(err)
-	}
-	other, err := open(file, 8)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { other.r.Close(); other.w.Close() }()
-	if _, _, err := other.save("Unicorn", "x\n", "ann", "", 0); err != nil {
-		t.Fatal(err)
-	}
-	if h, err := s.render(long); err != nil || strings.Contains(string(h), `class="new"`) {
-		t.Fatal("the link still shows as missing", err)
-	}
-}
-
-func TestRenderCacheConcurrent(t *testing.T) {
-	var c renderCache
-	// Oversized items are skipped.
-	big := make([]byte, asideMaxItem+1)
-	c.put(asideKey{[32]byte{1}, ""}, template.HTML(big))
-	if _, ok := c.get(asideKey{[32]byte{1}, ""}); ok {
-		t.Fatal("oversized item should not be cached")
-	}
-	// Eviction caps entry count at asideMaxEntries.
-	for i := range asideMaxEntries + 10 {
-		var k asideKey
-		k.hash[0] = byte(i)
-		k.hash[1] = byte(i >> 8)
-		c.put(k, "ok")
-	}
-	c.Lock()
-	n := len(c.m)
-	c.Unlock()
-	if n != asideMaxEntries {
-		t.Fatalf("cache len = %d, want %d", n, asideMaxEntries)
-	}
-	// Concurrent puts and gets remain race-free.
-	var wg sync.WaitGroup
-	for g := range 8 {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
-			for i := range 50 {
-				var k asideKey
-				k.hash[0] = byte(id)
-				k.hash[1] = byte(i)
-				c.put(k, template.HTML(strings.Repeat("x", 1024)))
-				_, _ = c.get(k)
-			}
-		}(g)
-	}
-	wg.Wait()
 }
 
 func TestRawIfNoneMatch304(t *testing.T) {
@@ -210,19 +89,6 @@ func TestSnippetWindowLargePage(t *testing.T) {
 	got = snippet(body, "")
 	if len([]rune(got)) == 0 || len([]rune(got)) > 240 {
 		t.Fatalf("empty query snippet rune len=%d", len([]rune(got)))
-	}
-}
-
-func TestTablesAndBoxesZeroCopy(t *testing.T) {
-	// Has [[, |, and - but no actual GFM table: tables() should return the exact same string.
-	noTable := "See [[Horse|a well-known animal]] - nothing tabular here.\nAnother line.\n"
-	if got := tables(noTable); got != noTable {
-		t.Fatalf("tables mutated non-table text: %q", got)
-	}
-	// Obsidian callouts (> [!note]) and callouts inside code fences stay untouched.
-	noteAndFence := "> [!note] Keep\n> unchanged\n\n```md\n> [!infobox] Demo\n> k: v\n```\n"
-	if got := boxes(noteAndFence, true); got != noteAndFence {
-		t.Fatalf("boxes mutated note or fenced callout: %q", got)
 	}
 }
 
@@ -320,7 +186,7 @@ func BenchmarkTablesNoTable(b *testing.B) {
 	doc := strings.Repeat("See [[Horse|a well-known farm animal]] - used across the fields.\n", 1000)
 	b.ResetTimer()
 	for b.Loop() {
-		_ = tables(doc)
+		_ = ready(doc, true)
 	}
 }
 

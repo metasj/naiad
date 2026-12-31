@@ -1,54 +1,48 @@
 package main
 
 import (
-	"os"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-// The second process is this program itself, which in a test is the test.
-func TestMain(m *testing.M) {
-	if os.Getenv("NAIAD_LAYOUT") != "" {
-		main()
-		return
-	}
-	os.Exit(m.Run())
-}
-
 func TestHeavyPages(t *testing.T) {
 	s, _ := setup(t)
-	ok := func(name, text, want string) {
-		t.Helper()
+	s.save("Horse", "An animal.", "ann", "", 0)
+	var links strings.Builder
+	for i := range mostLinks + 1 {
+		links.WriteString("[[p" + strconv.Itoa(i) + "]] ")
+	}
+	deep := ""
+	for i := range 300 {
+		deep += strings.Repeat("  ", i) + "- a\n"
+	}
+	wide := strings.Repeat("|a", 1100) + "|\n" + strings.Repeat("|-", 1100) + "|\n"
+	for name, x := range map[string]struct {
+		text string
+		no   bool
+	}{
+		"a long page":        {strings.Repeat("The [[Horse]] and the [[Unicorn]].\n\n", 20000), false},
+		"a long table":       {"| a | b |\n|---|---|\n" + strings.Repeat("| 1 | [[Horse]] |\n", 1500), false},
+		"open brackets":      {strings.Repeat("[[a", 100000), true},
+		"stars":              {strings.Repeat("*a_ ", 10000), true},
+		"a wide table":       {wide + strings.Repeat("|\n", 40000), true},
+		"a repeated address": {"[a]: " + strings.Repeat("x", 4000) + "\n" + strings.Repeat("[a]", 2500), true},
+		"footnotes":          {strings.Repeat("[^1]\n\n", 100000), true},
+		"deep lists":         {deep + strings.Repeat("\n", 100000), true},
+	} {
 		at := time.Now()
-		h, err := s.render(text)
-		if err != nil || !strings.Contains(string(h), want) {
+		h, err := s.render(x.text)
+		if err != nil || strings.Contains(string(h), "too heavy") != x.no {
 			t.Errorf("%s: %v %.80q", name, err, h)
 		}
-		if d := time.Since(at); d > 25*time.Second {
+		if d := time.Since(at); d > 5*time.Second {
 			t.Errorf("%s took %v", name, d)
 		}
 	}
-	s.save("Horse", "An animal.", "ann", "", 0)
-	long := strings.Repeat("The [[Horse]] and the [[Unicorn]].\n\n", 10000)
-	if !heavy(long) || heavy("A [[Horse]].\n\n| a | b |\n|---|---|\n| 1 | 2 |\n") {
-		t.Error("heavy is wrong")
-	}
-	ok("a long page", long, `<p>The <a href="/w/Horse">Horse</a> and the <a href="/w/Unicorn" class="new">Unicorn</a>.</p>`)
-	ok("a wide table", strings.Repeat("|a", 11000)+"|\n"+strings.Repeat("|-", 11000)+"|\n"+strings.Repeat("|\n", 40000), "too heavy")
-	ok("the same again", strings.Repeat("|a", 11000)+"|\n"+strings.Repeat("|-", 11000)+"|\n"+strings.Repeat("|\n", 40000), "too heavy")
-	ok("a small page after it", "A [[Horse]].", "Horse")
-
-	at := time.Now()
-	if _, _, err := s.save("Brackets", strings.Repeat("[[a", 100000), "ann", "", 0); err != nil || time.Since(at) > 5*time.Second {
-		t.Error("open brackets:", err, time.Since(at))
-	}
-	var many strings.Builder
-	for i := range mostLinks + 1 {
-		many.WriteString("[[p" + strconv.Itoa(i) + "]] ")
-	}
-	if _, _, err := s.save("Links", many.String(), "ann", "", 0); err == nil {
+	if _, _, err := s.save("Links", links.String(), "ann", "", 0); err == nil {
 		t.Error("a page with too many links was saved")
 	}
 	if err := tooLarge(strings.Repeat("a", mostText+1)); err == nil {
@@ -56,22 +50,23 @@ func TestHeavyPages(t *testing.T) {
 	}
 }
 
-func TestHeavyTriggers(t *testing.T) {
-	// Reference-link amplification: long target repeated by many marks.
-	ref := "[a]: " + strings.Repeat("x", 4000) + "\n" + strings.Repeat("[a]", 2500)
-	if !heavy(ref) {
-		t.Error("reference-link amplification should be heavy")
+// Joining two edits of a text with very many lines could take a minute, in which nobody else could save.
+func TestLongMerge(t *testing.T) {
+	s, _ := setup(t)
+	many := func(n int) string {
+		var b strings.Builder
+		for i := range 60000 {
+			b.WriteString(strconv.Itoa(i*n%53) + "\n")
+		}
+		return b.String()
 	}
-	// Many marks under plainText size.
-	if !heavy(strings.Repeat("*", plainMarks+1)) {
-		t.Error("marks over plainMarks should be heavy")
+	p, _, err := s.save("Long", many(1), "ann", "", 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Wide table cells under plainText size.
-	tbl := strings.Repeat("|a", 200) + "|\n" + strings.Repeat("|-", 200) + "|\n" + strings.Repeat("|\n", 600)
-	if !heavy(tbl) {
-		t.Error("cells over plainCells should be heavy")
-	}
-	if heavy("Short normal text with [a](https://example.org) and *emphasis*.\n") {
-		t.Error("plain short page should not be heavy")
+	s.save("Long", many(2), "ann", "", p.Rev)
+	at := time.Now()
+	if _, _, err = s.save("Long", many(3), "bob", "", p.Rev); !errors.Is(err, ErrConflict) || time.Since(at) > 5*time.Second {
+		t.Error(err, time.Since(at))
 	}
 }
