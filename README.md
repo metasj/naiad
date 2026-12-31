@@ -27,7 +27,6 @@ Editing
 * section editing
 * auto-merging
 * tables
-* photo editing
 
 Exploration
 * search
@@ -39,10 +38,13 @@ Basic moderation and admin
 * soft deletion that admins can undo, hidden revisions 
 * backups, import and export of a folder of .md files
 
-Social media
+With Spring
+* photo editing
 * annotation
 * inboxes
-* flair
+
+Social media
+* flair (planned)
 
 **Limitations:** 
 Page size is capped at 2MB, 20,000 links, and 500 tags. 
