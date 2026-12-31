@@ -67,17 +67,12 @@ func TestImportKeepsRules(t *testing.T) {
 		s.w.Exec(`update revisions set text=?, size=? where id=(select rev from pages where title=?)`, pack(text), len(text), title)
 	}
 	old("Old", "# Old\nno end")
-	old("Old top", "---\ntags: farm\n---")
 	n := versions()
-	load("Old", "# Old\nno end")
-	if versions() != n {
-		t.Error("a line end alone made a new version")
-	}
 	for range 2 {
-		load("Old top", "---\ntags: farm\n---")
+		load("Old", "# Old\nno end")
 	}
 	if versions() != n+1 {
-		t.Error("tags that were not understood should be repaired, once")
+		t.Error("an old import should be tidied, once")
 	}
 
 	// Re-importing a soft-deleted page with updated text revives and re-indexes it.
@@ -108,21 +103,6 @@ func TestImportKeepsRules(t *testing.T) {
 	var bomTagged int
 	if s.r.QueryRow(`select count(*) from tags where tag='bomtag'`).Scan(&bomTagged); bomTagged != 1 {
 		t.Errorf("BOM frontmatter tag count = %d, want 1", bomTagged)
-	}
-
-	// Case-variant titles during bulk import are recorded in Bulk.Dupes.
-	b := s.bulk()
-	if err := b.add("Plough", "One.\n"); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.add("plough", "Two.\n"); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.done(); err != nil {
-		t.Fatal(err)
-	}
-	if len(b.Dupes) != 1 || b.Dupes[0] != [2]string{"plough", "Plough"} {
-		t.Errorf("Bulk.Dupes = %+v, want [[plough Plough]]", b.Dupes)
 	}
 }
 

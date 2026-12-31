@@ -168,110 +168,57 @@ func (h *headingIDs) Generate(v []byte, _ ast.NodeKind) []byte {
 }
 func (h *headingIDs) Put([]byte) {}
 
-// In a table row every | inside [[Page|words]] or ![[pic.jpg|440|right]] must not end the cell.
 var (
-	tableDelim = regexp.MustCompile(`^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$`)
-	tableStop  = regexp.MustCompile("^ {0,3}(#{1,6}\\s|>|```|~~~|[-*+]\\s)")
+	boxOpen = regexp.MustCompile(`(?i)^ {0,3}> ?\[!(?:infobox|navbox)\][+-]?[ \t]*(.*)`)
+	boxLine = regexp.MustCompile(`^ {0,3}> ?(.*)`)
+	inLink  = regexp.MustCompile(`\[\[[^\]\n]*\]\]`)
+	bar     = regexp.MustCompile(`\\?\|`)
 )
 
-func escapeRowLinks(line string) string {
-	if !strings.Contains(line, "[[") {
-		return line
+// ready turns the lines of boxes (> [!infobox]) into plain ones. In rows of a table it writes the bar inside
+// [[Page|words]] as \|, because it would end the cell.
+func ready(s string) string {
+	if !strings.Contains(s, "[!") && !strings.Contains(s, "[[") {
+		return s
 	}
 	var b strings.Builder
-	b.Grow(len(line) + 4)
-	for len(line) > 0 {
-		before, rest, ok := strings.Cut(line, "[[")
-		b.WriteString(before)
-		if !ok {
-			break
+	var f fence
+	box := false
+	for line := range strings.Lines(s) {
+		if f.step(line) {
+			b.WriteString(line)
+			continue
 		}
-		inner, after, ok := strings.Cut(rest, "]]")
-		if !ok {
-			b.WriteString("[[")
-			b.WriteString(rest)
-			break
+		m := boxOpen.FindStringSubmatch(line)
+		if m == nil && box {
+			m = boxLine.FindStringSubmatch(line)
+		} else if m != nil {
+			b.WriteString("\n")
 		}
-		b.WriteString("[[")
-		for j := 0; j < len(inner); j++ {
-			if inner[j] == '|' && (j == 0 || inner[j-1] != '\\') {
-				b.WriteByte('\\')
-			}
-			b.WriteByte(inner[j])
+		if box = m != nil; box {
+			line = strings.TrimRight(m[1], " \r\n") + "  \n" // two spaces keep the line
 		}
-		b.WriteString("]]")
-		line = after
+		if strings.Contains(line, "[[") && strings.Contains(inLink.ReplaceAllString(line, ""), "|") {
+			line = inLink.ReplaceAllStringFunc(line, func(l string) string { return bar.ReplaceAllString(l, `\|`) })
+		}
+		b.WriteString(line)
 	}
 	return b.String()
 }
 
-func tables(s string) string {
-	if !strings.Contains(s, "[[") || !strings.Contains(s, "|") || !strings.Contains(s, "-") {
-		return s
-	}
-	lines, changed := strings.Split(s, "\n"), false
-	var f fence
-	for i := 0; i < len(lines); i++ {
-		if f.step(lines[i]) {
-			continue
-		}
-		l := lines[i]
-		if !strings.Contains(l, "|") || i+1 >= len(lines) {
-			continue
-		}
-		if d := lines[i+1]; !strings.Contains(d, "|") || !tableDelim.MatchString(d) {
-			continue
-		}
-		if e := escapeRowLinks(l); e != l {
-			lines[i], changed = e, true
-		}
-		k := i + 2
-		for ; k < len(lines); k++ {
-			if strings.TrimSpace(lines[k]) == "" || tableStop.MatchString(lines[k]) {
-				break
-			}
-			if e := escapeRowLinks(lines[k]); e != lines[k] {
-				lines[k], changed = e, true
-			}
-		}
-		i = k - 1
-	}
-	if !changed {
-		return s
-	}
-	return strings.Join(lines, "\n")
-}
-
-// boxes handles Obsidian-style callout blocks (> [!infobox], > [!navbox], etc.) outside code fences:
-// either showing their plain lines (keepLines=true, for rendering) or omitting them (keepLines=false, for brief summaries).
-func boxes(s string, keepLines bool) string {
-	return transformCallouts(s, func(kind string) bool {
-		if keepLines {
-			return kind == "infobox" || kind == "navbox"
-		}
-		return kind == "infobox" || kind == "navbox" || kind == "map" || kind == "contents"
-	}, func(c Callout) string {
-		if !keepLines {
-			return ""
-		}
-		var out []string
-		if c.Title != "" {
-			out = append(out, c.Title+"  ")
-		}
-		for _, l := range c.Lines {
-			out = append(out, strings.TrimRight(l, " ")+"  ") // two spaces keep the line
-		}
-		return "\n" + strings.Join(out, "\n") + "\n"
-	})
-}
+var someAtOnce, longOnes = make(chan bool, 4), make(chan bool, 1) // texts that are laid out at a time
 
 // render turns Markdown into HTML.
 func (s *Server) render(text string) (template.HTML, error) {
 	if heavy(text) {
-		return s.aside(text)
+		return `<p class="dim">This page is too heavy to show with its layout. <a href="?raw">Read its plain text</a>.</p>`, nil
 	}
-	someAtOnce <- true
-	defer func() { <-someAtOnce }()
+	turn := someAtOnce
+	if len(text) > 100<<10 {
+		turn = longOnes
+	}
+	turn <- true
+	defer func() { <-turn }()
 	return s.layOut(text)
 }
 
@@ -286,7 +233,7 @@ var md = goldmark.New(
 
 func (s *Server) layOut(srcText string) (template.HTML, error) {
 	_, body := split(srcText)
-	src := []byte(tables(boxes(body, true)))
+	src := []byte(ready(body))
 	pc := parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))
 	doc := md.Parser().Parse(text.NewReader(src), parser.WithContext(pc))
 	type linkRef struct {
@@ -556,12 +503,19 @@ func around(body string, words []string) string {
 	return strings.ToValidUTF8(body[at:min(len(body), at+4096)], "")
 }
 
+var (
+	sourceRe = regexp.MustCompile(`(?mi)^source:(.+)`)
+	boxRe    = regexp.MustCompile(`(?mi)^ {0,3}> ?\[!(?:infobox|navbox|map|contents)\].*(?:\n {0,3}>.*)*`)
+)
+
 // brief gives the first line of a page's own text, passing over notes in italics, pictures, tables and boxes, and its source:
 // the line "source:" at its top, or a line about a publication that comes before the text.
 func brief(text string) (first, source string) {
 	head, body := split(text)
-	source = parseFrontmatter(head).Get("source")
-	for _, p := range strings.Split(unseen.ReplaceAllString(boxes(body, false), ""), "\n\n") {
+	if m := sourceRe.FindStringSubmatch(head); m != nil {
+		source = unquoteTag(strings.TrimSpace(m[1]))
+	}
+	for _, p := range strings.Split(unseen.ReplaceAllString(boxRe.ReplaceAllString(body, ""), ""), "\n\n") {
 		p = strings.TrimSpace(p)
 		for strings.HasPrefix(p, "#") {
 			_, p, _ = strings.Cut(p, "\n")
@@ -832,7 +786,6 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Not saved: sign in first, in another tab. Your text is still here.", http.StatusUnauthorized)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, mostBody)
 	var text, base, comment string
 	if r.Method == "PUT" {
 		b, err := io.ReadAll(r.Body)
@@ -957,7 +910,6 @@ func (s *Server) handler() http.Handler {
 	})
 	// Which of the titles t have no page? The editor marks links to them.
 	m.HandleFunc("POST /s/exists", func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "Too long.", http.StatusBadRequest)
 			return
@@ -985,7 +937,6 @@ func (s *Server) handler() http.Handler {
 			http.Error(w, "Sign in first.", http.StatusUnauthorized)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, mostBody)
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "The page is larger than 8 MB.", http.StatusRequestEntityTooLarge)
 			return
@@ -1028,11 +979,14 @@ func (s *Server) handler() http.Handler {
 		fs.ServeHTTP(w, r)
 	})
 	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "GET" || r.Method == "HEAD" {
-			m.ServeHTTP(w, r)
-			return
+		if r.Method != "GET" && r.Method != "HEAD" {
+			most := int64(mostBody)
+			if s.user(r) == nil {
+				most = 64 << 10
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, most)
 		}
-		s.bounded(w, r, func() { m.ServeHTTP(w, r) })
+		m.ServeHTTP(w, r)
 	})
 	cross := http.NewCrossOriginProtection()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1041,7 +995,6 @@ func (s *Server) handler() http.Handler {
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' https: data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
-		pace(w, r)
 		cross.Handler(guarded).ServeHTTP(w, r)
 	})
 }

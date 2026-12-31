@@ -37,7 +37,7 @@ Basic moderation and admin
 
 **Limitations:** 
 Page size is capped at 2MB, 20,000 links, and 500 tags. 
-Pages above 100 KB, and tables or markup that take much work, are laid out by a second process with its own limits on time and memory, one at a time; if it fails, readers get a link to the plain text. On Linux the system keeps those limits; on a Mac and on Windows the process watches itself, which is less strict.
+Pages with more than 50,000 lines, or with tables or markup that take much work, show a link to their plain text instead of a layout. No page of the encyclopedias tried comes near these limits.
 
 Raw HTML in a page is dropped on purpose.
 
@@ -47,6 +47,8 @@ Raw HTML in a page is dropped on purpose.
 * infoboxes, navigation boxes, 
 * picture uploads, 
 * drafts 
+* pictures inside table cells while editing (readers see them) 
+* faster bulk loading, and stronger guards for wikis where strangers open accounts 
 This version will aim to be able to read the output of more complex md editors; see `FORMAT.md`. 
 
 **For agents:** 
@@ -95,5 +97,5 @@ Four things are the same on `main` and `all`: `addresses.go`, `version.go`, `FOR
 
 **Build requirements:** 
 You will need Go 1.27, Node, and a C compiler. 
-Run `(cd ed && npm ci && npm run build)`, then `CGO_ENABLED=1 go build -tags sqlite_fts5 -o naiad .` 
+Run `(cd ed && npm ci && npm run build)`, then `CGO_ENABLED=1 go build -tags sqlite_fts5,nethttpomithttp2 -o naiad .` 
 Test with `go test -tags sqlite_fts5 .`
