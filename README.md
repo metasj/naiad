@@ -74,7 +74,7 @@ A few flavor variations are maintained for environments of different capacities.
 | Flavor | Adds |
 | --- | --- |
 | **Light**  | reading, editing, links, search, history |
-| **Spring** | sources (references), images that can be cropped and turned, films with captions, tables that calculate, comments, undo, rename, a list of all edits |
+| **Spring** | sources (references), images that can be cropped, turned and flipped, films with captions, tables that sort and calculate, comments, undo, rename, a list of all edits |
 | **Stream** | bulk work: dated texts loaded and exported by file, subwikis, a tag tree, suggestions with drafts made in batches, error reports for scripts |
 | **Rapids** | ''planned'': parallel work and networks of automated systems working in tandem. editable shared prompts, jobs, and pipelines |
 

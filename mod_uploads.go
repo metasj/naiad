@@ -178,6 +178,10 @@ func init() {
 			f.IntVar(&cliUploadMinFree, "upload-min-free", cliUploadMinFree, "keep at least this percent of the disk free on uploads (0 disables)")
 		},
 		Start: startUploads,
+		Usage: "  gc-files [-dry-run] [-age 24h]  sweep unreferenced blobs and orphan crop cache directories\n",
+		Commands: map[string]func(s *Server, args []string) error{
+			"gc-files": (*Server).cmdGCFiles,
+		},
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("POST /s/uploads", s.uploadCreate)
 			m.HandleFunc("HEAD /s/uploads/{id}", s.uploadStat)
@@ -884,4 +888,141 @@ func (s *Server) uploadAbort(w http.ResponseWriter, r *http.Request) {
 	_ = h.store.Abort(id)
 	_, _ = s.w.Exec(`delete from upload_sessions where id=?`, id)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type gcStats struct {
+	BlobsRemoved int
+	BlobBytes    int64
+	CropsRemoved int
+	CropBytes    int64
+}
+
+// gcFiles sweeps unreferenced CAS blobs in files/blobs/ and orphan crop cache directories
+// in files/crop/ older than minAge. With dryRun=true nothing is deleted.
+func (s *Server) gcFiles(dryRun bool, minAge time.Duration) (gcStats, error) {
+	var st gcStats
+	if s.files == "" {
+		return st, errors.New("pass -files FOLDER to sweep unreferenced files")
+	}
+	cutoff := time.Now().Add(-minAge)
+
+	// 1. Collect all referenced blob SHA-256 digests from blob_files.
+	liveBlobs := map[string]bool{}
+	rows, err := s.r.Query(`select distinct sha256 from blob_files`)
+	if err != nil {
+		return st, err
+	}
+	for rows.Next() {
+		var h string
+		if rows.Scan(&h) == nil && h != "" {
+			liveBlobs[h] = true
+		}
+	}
+	rows.Close()
+
+	blobsDir := filepath.Join(s.files, "blobs")
+	_ = filepath.WalkDir(blobsDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if len(name) != 64 || liveBlobs[name] {
+			return nil
+		}
+		fi, err := d.Info()
+		if err != nil || fi.ModTime().After(cutoff) {
+			return nil
+		}
+		st.BlobsRemoved++
+		st.BlobBytes += fi.Size()
+		if !dryRun {
+			_ = os.Remove(path)
+		}
+		return nil
+	})
+
+	// 2. Collect referenced crop hashes from image_crops (if mod_images is present).
+	liveCrops := map[string]bool{}
+	if crows, err := s.r.Query(`select distinct hash from image_crops`); err == nil {
+		for crows.Next() {
+			var h string
+			if crows.Scan(&h) == nil && h != "" {
+				liveCrops[h] = true
+			}
+		}
+		crows.Close()
+	}
+	cropDir := filepath.Join(s.files, "crop")
+	if entries, err := os.ReadDir(cropDir); err == nil {
+		for _, ent := range entries {
+			if !ent.IsDir() || liveCrops[ent.Name()] {
+				continue
+			}
+			sub := filepath.Join(cropDir, ent.Name())
+			var newest time.Time
+			var bytesTotal int64
+			_ = filepath.WalkDir(sub, func(p string, d os.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return nil
+				}
+				if fi, err := d.Info(); err == nil {
+					bytesTotal += fi.Size()
+					if fi.ModTime().After(newest) {
+						newest = fi.ModTime()
+					}
+				}
+				return nil
+			})
+			if !newest.IsZero() && newest.After(cutoff) {
+				continue
+			}
+			st.CropsRemoved++
+			st.CropBytes += bytesTotal
+			if !dryRun {
+				_ = os.RemoveAll(sub)
+			}
+		}
+	}
+
+	// 3. Sweep expired upload staging files.
+	if !dryRun {
+		if h, err := s.blobHub(); err == nil {
+			_, _ = h.store.Sweep(time.Now())
+		}
+	}
+	return st, nil
+}
+
+func (s *Server) cmdGCFiles(args []string) error {
+	dryRun := false
+	minAge := 24 * time.Hour
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-dry-run", "--dry-run":
+			dryRun = true
+		case "-age", "--age":
+			if i+1 >= len(args) {
+				return errors.New("missing value for -age (e.g. 24h)")
+			}
+			i++
+			d, err := time.ParseDuration(args[i])
+			if err != nil || d < 0 {
+				return fmt.Errorf("invalid -age %q: %w", args[i], err)
+			}
+			minAge = d
+		default:
+			return fmt.Errorf("unknown gc-files flag %q (use -dry-run or -age 24h)", args[i])
+		}
+	}
+	st, err := s.gcFiles(dryRun, minAge)
+	if err != nil {
+		return err
+	}
+	verb := "removed"
+	if dryRun {
+		verb = "would remove"
+	}
+	fmt.Printf("gc-files: %s %d orphan blobs (%s) and %d orphan crop dirs (%s)\n",
+		verb, st.BlobsRemoved, formatBytes(st.BlobBytes), st.CropsRemoved, formatBytes(st.CropBytes))
+	return nil
 }

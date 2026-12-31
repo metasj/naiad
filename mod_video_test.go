@@ -442,5 +442,66 @@ func TestVideoLoopSpeedChaptersAndCrop(t *testing.T) {
 	if w, _ := do("HEAD", "/s/static/videdit.js", "", ""); w.StatusCode != 200 {
 		t.Errorf("videdit.js HEAD failed: status=%d", w.StatusCode)
 	}
+	// 6. Lazy WebVTT caption/chapter editor script /s/static/vttedit.js is served on demand (GET + HEAD).
+	if w, body := do("GET", "/s/static/vttedit.js", "", ""); w.StatusCode != 200 || !strings.Contains(w.Header.Get("Content-Type"), "javascript") || !strings.Contains(body, "mountVttEditor") {
+		t.Fatalf("vttedit.js GET failed: status=%d ct=%s", w.StatusCode, w.Header.Get("Content-Type"))
+	}
+	if w, _ := do("HEAD", "/s/static/vttedit.js", "", ""); w.StatusCode != 200 {
+		t.Errorf("vttedit.js HEAD failed: status=%d", w.StatusCode)
+	}
 }
+
+func TestAudioOralHistoryEmbedAndCaptions(t *testing.T) {
+	s, do := setup(t)
+	s.files = t.TempDir()
+	ed := account(t, s, "ed", false)
+
+	// 1. Pure-Go upload validation for Opus (.opus), MP3 (.mp3), and WAV (.wav).
+	opusBytes := append([]byte("OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x13OpusHead\x01\x01"), make([]byte, 32)...)
+	mp3Bytes := append([]byte("ID3\x03\x00\x00\x00\x00\x00\x0a"), make([]byte, 32)...)
+	wavBytes := append([]byte("RIFF\x24\x00\x00\x00WAVEfmt "), make([]byte, 32)...)
+
+	upload := func(name string, payload []byte) {
+		t.Helper()
+		w, body := do("POST", "/s/uploads", ed, `{"size":`+strconv.Itoa(len(payload))+`,"filename":"`+name+`"}`)
+		if w.StatusCode != 201 {
+			t.Fatalf("create %s: %d %s", name, w.StatusCode, body)
+		}
+		var u struct{ ID string }
+		_ = json.Unmarshal([]byte(body), &u)
+		if w, out := do("PATCH", "/s/uploads/"+u.ID, ed, string(payload), "Upload-Offset", "0"); w.StatusCode != 204 {
+			t.Fatalf("patch %s: %d %s", name, w.StatusCode, out)
+		}
+		if w, out := do("POST", "/s/uploads/"+u.ID+"/finish", ed, ""); w.StatusCode != 201 {
+			t.Fatalf("finish %s: %d %s", name, w.StatusCode, out)
+		}
+	}
+	upload("oral_history.opus", opusBytes)
+	upload("field_tape.mp3", mp3Bytes)
+	upload("bell.wav", wavBytes)
+
+	// 2. Attach transcript and chapters pages to oral_history.opus and render an embed with clip range.
+	s.save("oral_history.opus.en.vtt", "WEBVTT\n\n00:00:01.000 --> 00:00:05.000\nWe ploughed the east ridge at dawn.\n", "ed", "", 0)
+	s.save("oral_history.opus.chapters.vtt", "WEBVTT\n\n00:00:00.000 --> 00:00:10.000\nSpring Ploughing\n", "ed", "", 0)
+
+	h, err := s.on("OralHistory").render("![[oral_history.opus#Spring Ploughing|480]]\n\n![[field_tape.mp3#t=5,20]]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := string(h)
+	for _, want := range []string{
+		`<audio controls preload="none" data-file="oral history.opus" data-end="10.000">`,
+		`<source src="/f/oral%20history.opus" type="audio/ogg">`,
+		`Full audio</button>`,
+		`We ploughed the east ridge at dawn.`,
+		`class="nv-chapters"`,
+		`<audio controls preload="none" data-file="field tape.mp3" data-start="5.000" data-end="20.000">`,
+		`<source src="/f/field%20tape.mp3" type="audio/mpeg">`,
+	} {
+		if !strings.Contains(hs, want) {
+			t.Errorf("oral history audio render missing %q in:\n%s", want, hs)
+		}
+	}
+}
+
 

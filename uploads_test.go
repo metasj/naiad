@@ -404,3 +404,84 @@ func TestUploadsDiskLimitsAndBackupLayout(t *testing.T) {
 		do("DELETE", "/s/uploads/"+cn.ID, newTok, "")
 	}
 }
+
+func TestGCFilesOrphanBlobsAndCrops(t *testing.T) {
+	s, do := setup(t)
+	s.files = t.TempDir()
+	ann := account(t, s, "ann", false)
+
+	// Commit one live blob via uploads (or directly into blob_files + files/blobs/).
+	liveHash := strings.Repeat("a", 64)
+	oldOrphanHash := strings.Repeat("b", 64)
+	freshOrphanHash := strings.Repeat("c", 64)
+	if _, err := s.w.Exec(`insert into blob_files(file, fold, sha256, mime, size, meta, created) values(?,?,?,?,?,?,?)`,
+		"live.txt", "live.txt", liveHash, "text/plain", 4, "{}", time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	mkBlob := func(h string, age time.Duration) string {
+		p := filepath.Join(s.files, "blobs", h[:2], h[2:4], h)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if age > 0 {
+			old := time.Now().Add(-age)
+			_ = os.Chtimes(p, old, old)
+		}
+		return p
+	}
+	livePath := mkBlob(liveHash, 48*time.Hour)
+	oldOrphanPath := mkBlob(oldOrphanHash, 48*time.Hour)
+	freshOrphanPath := mkBlob(freshOrphanHash, 1*time.Hour)
+
+	// Create one old orphan crop cache directory and one fresh crop directory.
+	oldCropFile := filepath.Join(s.files, "crop", "deadbeef00000001", "480")
+	freshCropFile := filepath.Join(s.files, "crop", "deadbeef00000002", "480")
+	for _, p := range []string{oldCropFile, freshCropFile} {
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		_ = os.WriteFile(p, []byte("jpeg"), 0o600)
+	}
+	oldT := time.Now().Add(-48 * time.Hour)
+	_ = os.Chtimes(oldCropFile, oldT, oldT)
+
+	// Dry run reports 1 orphan blob + 1 orphan crop dir without deleting anything.
+	stDry, err := s.gcFiles(true, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stDry.BlobsRemoved != 1 || stDry.CropsRemoved != 1 {
+		t.Fatalf("dry-run stats = %+v, want 1 blob + 1 crop", stDry)
+	}
+	if _, err := os.Stat(oldOrphanPath); err != nil {
+		t.Fatalf("dry-run deleted old orphan blob!")
+	}
+
+	// Real sweep deletes ONLY old orphan blob & old orphan crop dir; preserves live blob and fresh orphans.
+	stReal, err := s.gcFiles(false, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stReal.BlobsRemoved != 1 || stReal.CropsRemoved != 1 {
+		t.Fatalf("real gc stats = %+v, want 1 blob + 1 crop", stReal)
+	}
+	if _, err := os.Stat(oldOrphanPath); !os.IsNotExist(err) {
+		t.Errorf("old orphan blob should have been removed")
+	}
+	if _, err := os.Stat(oldCropFile); !os.IsNotExist(err) {
+		t.Errorf("old orphan crop should have been removed")
+	}
+	if _, err := os.Stat(livePath); err != nil {
+		t.Errorf("live referenced blob was removed: %v", err)
+	}
+	if _, err := os.Stat(freshOrphanPath); err != nil {
+		t.Errorf("fresh (<24h) orphan blob was removed prematurely: %v", err)
+	}
+	if _, err := os.Stat(freshCropFile); err != nil {
+		t.Errorf("fresh (<24h) orphan crop was removed prematurely: %v", err)
+	}
+	_ = do
+	_ = ann
+}
+

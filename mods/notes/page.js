@@ -222,7 +222,7 @@ if(page&&notes){
     if(j) frag.append(a.slice(a.length-j).join(""))
     diffTip.replaceChildren(frag);diffTip.hidden=false
     const r=el.getBoundingClientRect()
-    diffTip.style.left=Math.max(6,Math.min(innerWidth-diffTip.offsetWidth-8,r.left+scrollX))+"px"
+    diffTip.style.left=Math.max(scrollX+6,Math.min(scrollX+innerWidth-diffTip.offsetWidth-8,r.left+scrollX))+"px"
     diffTip.style.top=(r.bottom+scrollY+4)+"px"}
   document.addEventListener("pointerover",e=>{const c=e.target.closest?.(".changed[data-was]");if(c)showDiff(c)})
   document.addEventListener("pointerout",e=>{if(e.target.closest?.(".changed[data-was]"))diffTip.hidden=true})
@@ -290,7 +290,8 @@ if(page&&notes){
     chooser.replaceChildren(...hits.map(it=>{const b=document.createElement("button");b.type="button"
       b.textContent=it.author+": “"+(it.quote.length>50?it.quote.slice(0,49)+"…":it.quote)+"”"
       b.onclick=()=>focusItem(it,false);return b}))
-    chooser.hidden=false;chooser.style.left=Math.max(4,Math.min(innerWidth-260,e.pageX))+"px";chooser.style.top=(e.pageY+8)+"px";chooser.firstChild?.focus()})
+    chooser.hidden=false;const cw=chooser.offsetWidth||220
+    chooser.style.left=Math.max(scrollX+4,Math.min(scrollX+innerWidth-cw-6,e.pageX))+"px";chooser.style.top=(e.pageY+8)+"px";chooser.firstChild?.focus()})
   document.addEventListener("click",e=>{if(!chooser.hidden&&!chooser.contains(e.target)&&!page.contains(e.target))chooser.hidden=true})
   sheet.addEventListener("click",e=>{if(e.target==sheet||e.target.closest(".close"))closeSheet()})
   document.addEventListener("keydown",e=>{if(e.key=="Escape"){chooser.hidden=true;diffTip.hidden=true;clearDraftBox()}})
@@ -304,7 +305,10 @@ if(page&&notes){
     let got=null
     document.addEventListener("selectionchange",()=>{const s=getSelection();if(!s.rangeCount||s.isCollapsed||!page.contains(s.getRangeAt(0).commonAncestorContainer)){pick.hidden=true;return}
       const r=s.getRangeAt(0),b=r.getBoundingClientRect(),q=squeeze(s.toString());if(!q||q.length>1500){pick.hidden=true;return}
-      got=r.cloneRange();pick.hidden=false;pick.style.left=Math.max(4,Math.min(innerWidth-110,b.left+scrollX))+"px";pick.style.top=b.bottom+scrollY+6+"px"})
+      got=r.cloneRange();pick.hidden=false
+      const pw=pick.offsetWidth||96, rtl=getComputedStyle(page).direction=="rtl"
+      const x=rtl?b.right-pw+scrollX:b.left+scrollX
+      pick.style.left=Math.max(scrollX+4,Math.min(scrollX+innerWidth-pw-6,x))+"px";pick.style.top=b.bottom+scrollY+6+"px"})
     pick.onmousedown=e=>e.preventDefault()
     const beside=at=>{composing.range=null;composing.box=at.box;composing.mediaEl=at.mediaEl;showSide(true)
       if(wide.matches){compose.append(say);margin.append(compose);activeId="compose";if(cancelBtn)cancelBtn.hidden=false;layoutMargin();say.classList.replace("brief","begun")}
