@@ -57,8 +57,17 @@ func init() {
 		return s.setClass(name, messy, "A moderator took out its edits")
 	}
 	register(Module{Name: "hold",
-		Sends:  map[string]Sent{"/s/review": Checked, "/s/waiting": Checked},
-		Pages:  []SpecialPage{{"tasks", 2, "review", "Edits to review", "editors"}, {"home", 3, "waiting", "Your edits that wait for a review", "editors"}},
+		Sends: map[string]Sent{"/s/review": Checked, "/s/waiting": Checked},
+		Pages: []SpecialPage{{"tasks", 2, "review", "Edits to review", "editors"}, {"home", 3, "waiting", "Your edits that wait for a review", "editors"}},
+		Typing: func(s *Server, u *User, _, _, _ string) error {
+			if u == nil || u.Moderator {
+				return nil
+			}
+			if class, _ := s.class(u.Name); class != "" {
+				return Refused("Your first edits are being looked at. Edit the page normally until one of your edits has been added.")
+			}
+			return nil
+		},
 		Schema: holdSchema, Take: takeHeld, Own: ownHeld, Guard: holdGuard, Data: holdData,
 		Start: func(s *Store) error {
 			var n int64

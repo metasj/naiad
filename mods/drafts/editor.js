@@ -5,7 +5,7 @@ import "./editor.css"
 const $=id=>document.getElementById(id)
 let timer, keeping=Promise.resolve()
 const section=ed=>ed.form.elements.section // a part of the page: the draft on the server is one of the whole page
-function keep(ed){clearTimeout(timer);if(!ed.dirty||ed.sending||!ed.form.dataset.title||section(ed))return;const t=ed.text()
+function keep(ed){clearTimeout(timer);if(!ed.dirty||ed.sending||!ed.form.dataset.title||section(ed)||ed.live)return;const t=ed.text()
   keeping=keeping.then(()=>fetch("/s/draft/"+encodeURIComponent(ed.form.dataset.title),{method:"PUT",headers:{"If-Match":ed.form.elements.base.value},body:t}))
     .then(r=>{if(r.ok&&!ed.sending&&ed.text()==t){ed.clean();ed.status.textContent="Draft saved. Others can read it, marked as unfinished."}}).catch(()=>{})}
 hooks.words={save:"Publish",saving:"Publishing"}

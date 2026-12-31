@@ -619,7 +619,17 @@ func (s *Store) setDeleted(p *Page, del bool) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if del {
+		for _, m := range modules {
+			if m.Deleted != nil {
+				m.Deleted(s, p)
+			}
+		}
+	}
+	return nil
 }
 
 // ftsQuery turns what someone typed into a safe search: words are all

@@ -18,7 +18,7 @@ Naiad Light reads and edits Markdown pages. Everything else is a module: the fil
 - `Heavy`: whether a text takes much work, so that the module `guard` has a second process lay it out.
 - `Index`: what it reads from the current text of a page. It has to give the same result when a page is read twice. Pages that Light saved in between are read when the wiki is opened.
 
-A module that takes text by another way than a save must ask the limits itself, as `Guard` sees only the address.
+A module that takes text by another way than a save must ask the limits itself, as `Guard` sees only the address. If others see the text before it is saved, ask the hook `Typing` of every module, as `live` does.
 
 **One owner.** Each of the variables in `modules.go` that replace a part of the core, such as `embedImage`, `merge` or `pick`, belongs to one module. If a second one needs the same, make it a hook that all modules can fill in.
 
