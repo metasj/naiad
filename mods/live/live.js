@@ -493,10 +493,13 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
 
   const saveVersion = async (endRoom) => {
     // 13.7: Never save while edits are unsent or refused!
-    if (ot.hasUnsent() && !pushBlocked) {
-      await flushPush()
+    // Wait for what is typed up to now, and not for what somebody goes on typing.
+    const last = ot.nextSeq, sent = () => !ot.hasUnsent() || [...ot.ackedSeqs].some(n => n >= last)
+    for (let i = 0; i < 60 && !sent() && !pushBlocked; i++) {
+      flushPush()
+      await new Promise(r => setTimeout(r, 50))
     }
-    if (ot.hasUnsent()) {
+    if (!sent()) {
       const why = lastPushErr || "changes have not finished syncing"
       const m = `Not saved: ${why}`
       msgEl.textContent = m
@@ -664,6 +667,13 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
         if (ot.needsSync) await catchUpSteps()
       } else if (r.status === 410) {
         await resyncFull()
+      } else if (r.status === 503) {
+        // Someone is just ending the session. What was typed waits here: finish() keeps it, or it is
+        // sent again when the session goes on after all.
+        ot.rejectInflight(payload.seq)
+        networkErr = true
+        lastPushErr = "the session is being saved"
+        setTimeout(() => flushPush(), 250)
       } else if (r.status === 404) {
         // The room was saved, discarded or renamed a moment ago. The word about it comes as an event.
         ot.rejectInflight(payload.seq)

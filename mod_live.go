@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,7 @@ create table if not exists live_rooms(
   creator     text not null default '',
   text        text not null,
   base_text   text not null default '',
+  base_at     integer not null default -1,
   version     integer not null,
   base_rev    integer not null,
   authors     text not null default '',
@@ -56,6 +58,7 @@ create table if not exists live_discarded(
   creator      text not null default '',
   text         text not null,
   base_text    text not null default '',
+  base_at      integer not null default -1,
   version      integer not null default 0,
   base_rev     integer not null default 0,
   authors      text not null default '',
@@ -262,35 +265,70 @@ func resolveLiveSection(doc string, idx int, want string) (pageSection, bool) {
 	return pageSection{}, false
 }
 
-// firstLiveHeading returns the first ##/### heading title inside a section fragment.
-func firstLiveHeading(fragment string) string {
-	secs := listSections(fragment)
-	if len(secs) > 0 {
-		return secs[0].Title
+// spliceLive puts a room's text into the version of the page that the room began with. It goes by the
+// place of the section there and not by its heading, which people change, move to another level or take out.
+// start and end say where the text is in the new page. A section that is not in the page yet goes to its end.
+func spliceLive(page, was string, at, idx int, title, text string) (out string, start, end int) {
+	var sec pageSection
+	if ok := at >= 0 && at <= len(page) && strings.HasPrefix(page[at:], was); ok {
+		sec.Start, sec.End = at, at+len(was)
+	} else if sec, ok = resolveLiveSection(page, idx, title); !ok || fold(sec.Title) != fold(title) {
+		if page = strings.TrimRight(page, "\n"); page != "" {
+			page += "\n\n"
+		}
+		sec = pageSection{Start: len(page), End: len(page)}
 	}
-	return ""
+	out = spliceSection(page, sec, text)
+	return out, sec.Start, len(out) - (len(page) - sec.End)
 }
 
-var anyHeading = regexp.MustCompile(`(?m)^ {0,3}#{1,6}([ \t]|$)`)
+var headLine = regexp.MustCompile(`(?m)^ {0,3}(#{1,6})[ \t]+(.*?)[ \t#]*$`)
 
-// keepsLiveHeading says whether a section's text still starts with a heading that sections.go finds.
-// Without one the room could not be told from the section that follows it in the page.
-func keepsLiveHeading(fragment string) bool {
-	secs := listSections(fragment)
-	return len(secs) > 0 && !anyHeading.MatchString(fragment[:secs[0].Start])
-}
-
-// spliceLiveSection replaces section (idx, want) in fullDoc using sections.go's spliceSection.
-func spliceLiveSection(fullDoc string, idx int, want, replacement string) (spliced string, replaced bool) {
-	if sec, ok := resolveLiveSection(fullDoc, idx, want); ok {
-		return spliceSection(fullDoc, sec, replacement), true
+// followLive finds the lines from start to end of one text in another, into which others' changes were merged.
+func followLive(from, to string, start, end int) (int, int) {
+	end = min(end, len(from))
+	start = min(start, end)
+	if from == to {
+		return start, end
 	}
-	rep := strings.TrimRight(replacement, "\n") + "\n"
-	base := strings.TrimRight(fullDoc, "\n")
-	if base == "" {
-		return rep, false
+	part, a, b := from[start:end], strings.SplitAfter(from, "\n"), strings.SplitAfter(to, "\n")
+	if len(a)*len(b) > 9_000_000 && strings.TrimSpace(part) != "" && strings.Count(to, part) == 1 { // more than edits compares
+		i := strings.Index(to, part)
+		return i, i + len(part)
 	}
-	return base + "\n\n" + rep, false
+	i, j, was, n := -1, -1, 0, 0 // was and n: how far we are in from and to
+	edits(a, b, func(op byte, l []string) {
+		for _, s := range l {
+			if op != '+' {
+				if was == start && i < 0 {
+					i = n
+				}
+				if was == end && j < 0 {
+					j = n
+				}
+				was += len(s)
+			}
+			if op != '-' {
+				n += len(s)
+			}
+		}
+	})
+	if i < 0 {
+		i = n
+	}
+	if j < 0 {
+		j = n
+	}
+	j = max(i, j)
+	// A section that others put behind ours is not part of it.
+	lines := strings.Split(strings.TrimSpace(part), "\n")
+	for _, sec := range listSections(to[i:j]) {
+		rest := to[i:j][sec.Start:]
+		if head, _, _ := strings.Cut(rest, "\n"); sec.Start > 0 && !slices.Contains(lines, head) && !strings.Contains(rest, "\n"+lines[len(lines)-1]+"\n") {
+			return i, i + sec.Start
+		}
+	}
+	return i, j
 }
 
 // ---- In-memory room hub (keyed by *sql.DB writer so open()/Start() and Server share one hub)
@@ -335,6 +373,7 @@ type liveRoom struct {
 	creator    string
 	text       string
 	baseText   string
+	baseAt     int // where baseText is in version baseRev of the page
 	version    int
 	baseRev    int64
 	baseOff    int // version of steps[0] - 1
@@ -565,20 +604,20 @@ func persistLiveRoom(st *Store, r *liveRoom) {
 		return
 	}
 	key, page, section, secIdx, creator := r.key, r.page, r.section, r.sectionIdx, r.creator
-	txt, baseTxt, ver, baseRev := r.text, r.baseText, r.version, r.baseRev
+	txt, baseTxt, baseAt, ver, baseRev := r.text, r.baseText, r.baseAt, r.version, r.baseRev
 	authors := strings.Join(r.authorListLocked(), ",")
 	upd := r.updated.Unix()
 	r.dirty = false
 	r.mu.Unlock()
 
 	_, _ = st.w.Exec(
-		`insert into live_rooms(key, page, section, section_idx, creator, text, base_text, version, base_rev, authors, updated)
-		 values(?,?,?,?,?,?,?,?,?,?,?)
+		`insert into live_rooms(key, page, section, section_idx, creator, text, base_text, base_at, version, base_rev, authors, updated)
+		 values(?,?,?,?,?,?,?,?,?,?,?,?)
 		 on conflict(key) do update set
 		   page=excluded.page, section=excluded.section, section_idx=excluded.section_idx,
-		   creator=excluded.creator, text=excluded.text, base_text=excluded.base_text,
+		   creator=excluded.creator, text=excluded.text, base_text=excluded.base_text, base_at=excluded.base_at,
 		   version=excluded.version, base_rev=excluded.base_rev, authors=excluded.authors, updated=excluded.updated`,
-		key, page, section, secIdx, creator, txt, baseTxt, ver, baseRev, authors, upd,
+		key, page, section, secIdx, creator, txt, baseTxt, baseAt, ver, baseRev, authors, upd,
 	)
 }
 
@@ -809,6 +848,8 @@ func startLive(st *Store) error {
 	_, _ = st.w.Exec(`alter table live_rooms add column base_text text not null default ''`)
 	_, _ = st.w.Exec(`alter table live_rooms add column section_idx integer not null default 0`)
 	_, _ = st.w.Exec(`alter table live_rooms add column creator text not null default ''`)
+	_, _ = st.w.Exec(`alter table live_rooms add column base_at integer not null default -1`)
+	_, _ = st.w.Exec(`alter table live_discarded add column base_at integer not null default -1`)
 	_, _ = st.w.Exec(`create table if not exists live_discarded(
 	  id           integer primary key autoincrement,
 	  key          text not null,
@@ -818,6 +859,7 @@ func startLive(st *Store) error {
 	  creator      text not null default '',
 	  text         text not null,
 	  base_text    text not null default '',
+	  base_at      integer not null default -1,
 	  version      integer not null default 0,
 	  base_rev     integer not null default 0,
 	  authors      text not null default '',
@@ -826,7 +868,7 @@ func startLive(st *Store) error {
 	)`)
 
 	h := hubFor(st)
-	rows, err := st.r.Query(`select key, page, section, section_idx, creator, text, base_text, version, base_rev, authors, updated from live_rooms`)
+	rows, err := st.r.Query(`select key, page, section, section_idx, creator, text, base_text, base_at, version, base_rev, authors, updated from live_rooms`)
 	if err != nil {
 		return err
 	}
@@ -834,9 +876,9 @@ func startLive(st *Store) error {
 	var loaded []*liveRoom
 	for rows.Next() {
 		var key, page, section, creator, txt, baseTxt, authCSV string
-		var secIdx, ver int
+		var secIdx, baseAt, ver int
 		var baseRev, upd int64
-		if rows.Scan(&key, &page, &section, &secIdx, &creator, &txt, &baseTxt, &ver, &baseRev, &authCSV, &upd) != nil {
+		if rows.Scan(&key, &page, &section, &secIdx, &creator, &txt, &baseTxt, &baseAt, &ver, &baseRev, &authCSV, &upd) != nil {
 			continue
 		}
 		if baseTxt == "" && ver == 0 {
@@ -861,6 +903,7 @@ func startLive(st *Store) error {
 			creator:    creator,
 			text:       txt,
 			baseText:   baseTxt,
+			baseAt:     baseAt,
 			version:    ver,
 			baseRev:    baseRev,
 			baseOff:    ver,
@@ -1258,7 +1301,7 @@ func (s *Server) liveStart(w http.ResponseWriter, r *http.Request) {
 
 	section := strings.TrimSpace(req.Section)
 	secIdx := req.SectionIndex
-	savedText := p.Text
+	savedText, savedAt := p.Text, 0
 	initText := p.Text
 	baseRev := p.Rev
 	if req.Text != "" && req.Base == p.Rev {
@@ -1275,8 +1318,10 @@ func (s *Server) liveStart(w http.ResponseWriter, r *http.Request) {
 		initText = initText[sec.Start:sec.End]
 		if ssec, sok := resolveLiveSection(savedText, secIdx, section); sok {
 			savedText = savedText[ssec.Start:ssec.End]
+			savedAt = ssec.Start
 		} else {
 			savedText = initText
+			savedAt = -1 // not in the saved page yet
 		}
 	}
 	if len(initText) > liveMaxDocBytes {
@@ -1347,6 +1392,7 @@ func (s *Server) liveStart(w http.ResponseWriter, r *http.Request) {
 			creator:    u.Name,
 			text:       initText,
 			baseText:   savedText,
+			baseAt:     savedAt,
 			version:    0,
 			baseRev:    baseRev,
 			baseOff:    0,
@@ -1769,6 +1815,7 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 		rm.closing = true
 	}
 	page, section, secIdx, txt, baseRev := rm.page, rm.section, rm.sectionIdx, rm.text, rm.baseRev
+	was, at := rm.baseText, rm.baseAt
 	rm.authors[u.Name] = true
 	authors := rm.authorListLocked()
 	rm.mu.Unlock()
@@ -1782,11 +1829,6 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	if (section != "" || secIdx > 0) && !keepsLiveHeading(txt) {
-		http.Error(w, "Not saved: a live session on a section needs its heading, with ## or ###, at the top. Put it back, or start a session on the whole page.", http.StatusBadRequest)
-		return
-	}
-
 	comment := strings.TrimSpace(req.Comment)
 	if comment == "" {
 		if section != "" {
@@ -1798,9 +1840,10 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 
 	saveText := txt
 	saveBase := baseRev
+	start, end := 0, 0
 	if section != "" || secIdx > 0 {
 		// 13.3 + 13.4 + 13.16: Splice the room's section into the BASE revision (not latest!)
-		// via sections.go so s.save runs a true 3-way merge against external edits to the same
+		// so s.save runs a true 3-way merge against external edits to the same
 		// or other sections, and never overwrites concurrent paragraphs without merging or 409.
 		cur, err := s.find(page)
 		if err != nil || cur.Deleted {
@@ -1812,7 +1855,7 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, ErrConflict.Error(), http.StatusConflict)
 			return
 		}
-		saveText, _ = spliceLiveSection(baseFull, secIdx, section, txt)
+		saveText, start, end = spliceLive(baseFull, was, at, secIdx, section, txt)
 		saveBase = baseRev
 	} else if cur, err := s.find(page); err == nil && !cur.Deleted && saveBase == 0 {
 		saveBase = cur.Rev
@@ -1872,31 +1915,24 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 13.1 + 13.4 + 13.16: Read back the actual saved (possibly 3-way merged) text and track any
-	// renamed heading via sections.go so a second save never undoes external edits or duplicates a section!
+	// 13.1 + 13.4 + 13.21: Read back what was saved, with others' changes merged in, and go on from there,
+	// so that a second save never undoes them. The heading only gives the session its name.
 	mergedFull, _, _ := s.text(p.Rev)
-	mergedRoomText := mergedFull
-	newSection := section
-	newSecIdx := secIdx
-	start := 0
+	newSection, newSecIdx := section, secIdx
 	if section != "" || secIdx > 0 {
-		renamed := firstLiveHeading(txt)
-		wantHeading := section
-		if renamed != "" {
-			wantHeading = renamed
+		start, end = followLive(tidy(saveText), mergedFull, start, end)
+		if h := headLine.FindStringSubmatch(mergedFull[start:end]); h != nil && h[2] != "" {
+			newSection = cleanTitle(markup.ReplaceAllString(h[2], " "))
 		}
-		if sec, ok := resolveLiveSection(mergedFull, secIdx, wantHeading); ok {
-			start = sec.Start
-			mergedRoomText = mergedFull[sec.Start:sec.End]
-			newSection = sec.Title
-			newSecIdx = sec.Index
-		} else {
-			mergedRoomText = txt
-			if renamed != "" {
-				newSection = renamed
+		for _, sec := range listSections(mergedFull) {
+			if sec.Start == start {
+				newSection, newSecIdx = cmp.Or(sec.Title, section), sec.Index
 			}
 		}
+	} else {
+		start, end = 0, len(mergedFull)
 	}
+	mergedRoomText := mergedFull[start:end]
 
 	// Where the room's text is in the saved page, in the editor's units, for those who typed on.
 	from := len(utf16.Encode([]rune(mergedFull[:start])))
@@ -1923,6 +1959,7 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 		rm.steps = nil
 		rm.baseRev = p.Rev
 		rm.baseText = mergedRoomText
+		rm.baseAt = start
 		rm.section = newSection
 		rm.sectionIdx = newSecIdx
 		rm.dirty = false
@@ -1941,6 +1978,7 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 		rm.mu.Lock()
 		rm.baseRev = p.Rev
 		rm.baseText = mergedRoomText
+		rm.baseAt = start
 		rm.section = newSection
 		rm.sectionIdx = newSecIdx
 		// If 3-way merge brought in external edits, push them into the room as an ordinary OT step
@@ -2079,7 +2117,7 @@ func (s *Server) liveDiscard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	page, section, secIdx, creator := rm.page, rm.section, rm.sectionIdx, rm.creator
-	txt, baseTxt, ver, baseRev := rm.text, rm.baseText, rm.version, rm.baseRev
+	txt, baseTxt, baseAt, ver, baseRev := rm.text, rm.baseText, rm.baseAt, rm.version, rm.baseRev
 	hasChanges := rm.hasChangesLocked()
 	authorsCSV := strings.Join(rm.authorListLocked(), ",")
 	if rm.flusher != nil {
@@ -2108,9 +2146,9 @@ func (s *Server) liveDiscard(w http.ResponseWriter, r *http.Request) {
 	if hasChanges {
 		_, _ = s.w.Exec(`delete from live_discarded where discarded_at < ?`, now.Add(-liveDiscardRetainTTL).Unix())
 		if res, err := s.w.Exec(
-			`insert into live_discarded(key, page, section, section_idx, creator, text, base_text, version, base_rev, authors, discarded_by, discarded_at)
-			 values(?,?,?,?,?,?,?,?,?,?,?,?)`,
-			req.Key, page, section, secIdx, creator, txt, baseTxt, ver, baseRev, authorsCSV, u.Name, now.Unix(),
+			`insert into live_discarded(key, page, section, section_idx, creator, text, base_text, base_at, version, base_rev, authors, discarded_by, discarded_at)
+			 values(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			req.Key, page, section, secIdx, creator, txt, baseTxt, baseAt, ver, baseRev, authorsCSV, u.Name, now.Unix(),
 		); err == nil {
 			discardID, _ = res.LastInsertId()
 		} else { // the row of the room stays, and the room is back after a restart
@@ -2154,12 +2192,12 @@ func (s *Server) liveRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var key, page, section, creator, txt, baseTxt, authCSV, discardedBy string
-	var secIdx, ver int
+	var secIdx, baseAt, ver int
 	var baseRev, discardedAt int64
 	err := s.r.QueryRow(
-		`select key, page, section, section_idx, creator, text, base_text, version, base_rev, authors, discarded_by, discarded_at
+		`select key, page, section, section_idx, creator, text, base_text, base_at, version, base_rev, authors, discarded_by, discarded_at
 		 from live_discarded where id=?`, id,
-	).Scan(&key, &page, &section, &secIdx, &creator, &txt, &baseTxt, &ver, &baseRev, &authCSV, &discardedBy, &discardedAt)
+	).Scan(&key, &page, &section, &secIdx, &creator, &txt, &baseTxt, &baseAt, &ver, &baseRev, &authCSV, &discardedBy, &discardedAt)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -2218,6 +2256,7 @@ func (s *Server) liveRestore(w http.ResponseWriter, r *http.Request) {
 		creator:    creator,
 		text:       txt,
 		baseText:   baseTxt,
+		baseAt:     baseAt,
 		version:    ver,
 		baseRev:    baseRev,
 		baseOff:    ver,

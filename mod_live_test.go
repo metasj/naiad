@@ -63,8 +63,8 @@ func TestLiveSectionSliceAndSplice(t *testing.T) {
 	if got := doc[sec.Start:sec.End]; got != "## Ideas\n\n- A\n- B\n\n" {
 		t.Fatalf("slice = %q", got)
 	}
-	updated, replaced := spliceLiveSection(doc, 0, "Ideas", "## Ideas\n\n- A\n- B\n- C")
-	if !replaced || !strings.Contains(updated, "- C\n\n## Actions\n\n- Do X\n") || !strings.Contains(updated, "Intro.") {
+	updated, from, to := spliceLive(doc, "", -1, 0, "Ideas", "## Ideas\n\n- A\n- B\n- C")
+	if updated[from:to] != "## Ideas\n\n- A\n- B\n- C\n\n" || !strings.Contains(updated, "- C\n\n## Actions\n\n- Do X\n") || !strings.Contains(updated, "Intro.") {
 		t.Fatalf("spliced doc mismatch:\n%s", updated)
 	}
 }
@@ -1123,9 +1123,9 @@ func TestLive13_16ReusesCoreSections(t *testing.T) {
 	if !ok || sec2.Start != secs[1].Start || sec2.End != secs[1].End {
 		t.Fatalf("resolveLiveSection did not match sections.go second Alpha: %+v vs %+v", sec2, secs[1])
 	}
-	spliced, replaced := spliceLiveSection(doc, 2, "Alpha", "## Alpha\n\nTwo edited.")
-	if !replaced || !strings.Contains(spliced, "One.") || !strings.Contains(spliced, "Two edited.") {
-		t.Fatalf("spliceLiveSection mismatch:\n%s", spliced)
+	spliced, from, _ := spliceLive(doc, "", -1, 2, "Alpha", "## Alpha\n\nTwo edited.")
+	if from != sec2.Start || !strings.Contains(spliced, "One.") || !strings.Contains(spliced, "Two edited.") {
+		t.Fatalf("spliceLive mismatch:\n%s", spliced)
 	}
 }
 
@@ -1318,32 +1318,71 @@ func TestLiveClosedSaysWhereTheTextIs(t *testing.T) {
 	}
 }
 
-// A room whose heading is gone or of another level must not turn into the next section.
-func TestLiveSectionKeepsItsHeading(t *testing.T) {
+// A section session stays with its own text whatever becomes of its heading, also with changes from outside.
+func TestLive13_21SectionFollowsItsPlace(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", false)
-	page := "Intro\n\n## Ideas\n\none\n\n## Notes\n\nkeep\n"
-	if _, _, err := s.save("Head", page, "ann", "init", 0); err != nil {
-		t.Fatal(err)
-	}
-	_, body := do("POST", "/s/live/start", ann, `{"page":"Head","section":"Ideas","sectionIndex":1}`, "Content-Type", "application/json")
-	var st struct{ Key, Text string }
-	_ = json.Unmarshal([]byte(body), &st)
-	rm := s.getLiveRoom(st.Key)
-	for _, txt := range []string{"# Ideas\n\none\n", "one\n", "#### Ideas\n\none\n\n### Below\n"} {
-		rm.mu.Lock()
-		rm.text = txt
-		rm.mu.Unlock()
-		if w, _ := do("POST", "/s/live/save", ann, `{"key":`+jsonStr(st.Key)+`,"close":true}`); w.StatusCode != 400 {
-			t.Errorf("%q: %d", txt, w.StatusCode)
+	for i, txt := range []string{"# Ideas\n\none\n", "#### Ideas\n\none\n\n### Below\n\nx\n", "one\n", "Plans\n\n## Notes\n\nmine\n", "", "## Ideas\n\none\n\n## More\n\ntwo\n"} {
+		title := "Head" + strconv.Itoa(i)
+		if _, _, err := s.save(title, "Intro\n\nsecond line\n\n## Ideas\n\none\n\n## Notes\n\nkeep\n\nlast\n", "ann", "init", 0); err != nil {
+			t.Fatal(err)
 		}
+		_, body := do("POST", "/s/live/start", ann, `{"page":"`+title+`","section":"Ideas","sectionIndex":1}`, "Content-Type", "application/json")
+		var st struct{ Key, Text string }
+		_ = json.Unmarshal([]byte(body), &st)
+		rm := s.getLiveRoom(st.Key)
+		write := func(txt string) {
+			rm.mu.Lock()
+			rm.text, rm.dirty = txt, true
+			rm.mu.Unlock()
+		}
+		outside := func(old, now string) {
+			p, _ := s.load(title)
+			if _, _, err := s.save(title, strings.Replace(p.Text, old, now, 1), "bob", "", p.Rev); err != nil {
+				t.Fatal(err)
+			}
+		}
+		save := func(closing string) {
+			if w, out := do("POST", "/s/live/save", ann, `{"key":`+jsonStr(st.Key)+`,"close":`+closing+`}`); w.StatusCode != 200 {
+				t.Fatalf("%q: %d %s", txt, w.StatusCode, out)
+			}
+		}
+		write(txt)
+		outside("Intro\n", "Intro, longer\nand longer\n")
+		save("false")
 		rm.mu.Lock()
-		if rm.text != txt || rm.closing {
-			t.Errorf("%q: the room has %q, closing %v", txt, rm.text, rm.closing)
+		if got := strings.TrimSpace(rm.text); got != strings.TrimSpace(txt) {
+			t.Errorf("%q: after the save the session has %q", txt, got)
 		}
 		rm.mu.Unlock()
+		// again, after a restart
+		if err := startLive(s.Store); err != nil {
+			t.Fatal(err)
+		}
+		rm = s.getLiveRoom(st.Key)
+		more := strings.TrimSpace(txt) + "\n\nadded\n"
+		write(more)
+		outside("last\n", "last, changed\n")
+		save("true")
+		want := "Intro, longer\nand longer\n\nsecond line\n\n" + more + "\n## Notes\n\nkeep\n\nlast, changed\n"
+		if got, _ := s.load(title); got.Text != want {
+			t.Errorf("%q:\n%q\nwant\n%q", txt, got.Text, want)
+		}
 	}
-	if got, _ := s.load("Head"); got.Text != page {
-		t.Errorf("the page changed: %q", got.Text)
+}
+
+func TestLiveFollow(t *testing.T) {
+	from := "a\n\n## I\n\none\ntwo\n\n## N\n\nx\n"
+	part := "## I\n\none\ntwo\n\n"
+	for _, c := range [][2]string{
+		{"a\nb\n\n## I\n\none\ntwo\n\n## N\n\ny\n", part},
+		{"a\n\n## I\n\none\nbetween\ntwo\n\n## N\n\nx\n", "## I\n\none\nbetween\ntwo\n\n"},
+		{"a\n\n## J\n\none\nand\ntwo\n\n## N\n\nx\n", "## J\n\none\nand\ntwo\n\n"},
+		{"a\n\n## I\n\none!\ntwo\n\n## New\n\nz\n\n## N\n\nx\n", "## I\n\none!\ntwo\n\n"},
+	} {
+		i := strings.Index(from, part)
+		if a, b := followLive(from, c[0], i, i+len(part)); c[0][a:b] != c[1] {
+			t.Errorf("%q: %q", c[0], c[0][a:b])
+		}
 	}
 }
