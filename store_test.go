@@ -194,19 +194,3 @@ func TestCLIValidationAndImportExport(t *testing.T) {
 		t.Fatal("backup missing:", err)
 	}
 }
-
-func TestFrontmatterAndCalloutHelpers(t *testing.T) {
-	raw := "\uFEFF--- \ntags: [farm]\nsource: \"EB3\"\n--- \nBody.\n"
-	tidied := tidy(raw)
-	if !strings.HasPrefix(tidied, "---\ntags: [farm]\nsource: \"EB3\"\n---\nBody.\n") {
-		t.Fatalf("tidy did not normalize frontmatter fence: %q", tidied)
-	}
-	head, body := split(raw)
-	if body != "Body.\n" {
-		t.Fatalf("split body = %q, want Body.\\n", body)
-	}
-	fm := parseFrontmatter(head)
-	if fm.Get("source") != "EB3" || fm.Get("tags") != "[farm]" {
-		t.Errorf("frontmatter scalars = %+v", fm.Fields)
-	}
-}

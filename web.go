@@ -64,8 +64,6 @@ func (s *Server) on(title string) *Server {
 	return &c
 }
 
-func copyAll(w io.Writer, r io.Reader) error { _, err := io.Copy(w, r); return err }
-
 func pageURL(title string) string {
 	at := "/w/"
 	if hasShort(title) {
@@ -228,124 +226,72 @@ func (h *headingIDs) Generate(v []byte, _ ast.NodeKind) []byte {
 }
 func (h *headingIDs) Put([]byte) {}
 
-// In a table row every | inside [[Page|words]] or ![[pic.jpg|440|right]] must not end the cell.
 var (
-	tableDelim = regexp.MustCompile(`^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$`)
-	tableStop  = regexp.MustCompile("^ {0,3}(#{1,6}\\s|>|```|~~~|[-*+]\\s)")
+	boxOpen = regexp.MustCompile(`(?i)^ {0,3}> ?\[!(?:infobox|navbox)\][+-]?[ \t]*(.*)`)
+	boxLine = regexp.MustCompile(`^ {0,3}> ?(.*)`)
+	inLink  = regexp.MustCompile(`\[\[[^\]\n]*\]\]`)
+	bar     = regexp.MustCompile(`\\?\|`)
 )
 
-func escapeRowLinks(line string) string {
-	if !strings.Contains(line, "[[") {
-		return line
+// ready turns the lines of boxes (> [!infobox]) into plain ones, if boxes is true. In rows of a table it writes the bar inside
+// [[Page|words]] as \|, because it would end the cell.
+func ready(s string, boxes bool) string {
+	if !strings.Contains(s, "[!") && !strings.Contains(s, "[[") {
+		return s
 	}
 	var b strings.Builder
-	b.Grow(len(line) + 4)
-	for len(line) > 0 {
-		before, rest, ok := strings.Cut(line, "[[")
-		b.WriteString(before)
-		if !ok {
-			break
+	var f fence
+	box := false
+	for line := range strings.Lines(s) {
+		if f.step(line) {
+			b.WriteString(line)
+			continue
 		}
-		inner, after, ok := strings.Cut(rest, "]]")
-		if !ok {
-			b.WriteString("[[")
-			b.WriteString(rest)
-			break
+		var m []string
+		if boxes {
+			m = boxOpen.FindStringSubmatch(line)
 		}
-		b.WriteString("[[")
-		for j := 0; j < len(inner); j++ {
-			if inner[j] == '|' && (j == 0 || inner[j-1] != '\\') {
-				b.WriteByte('\\')
-			}
-			b.WriteByte(inner[j])
+		if m == nil && box {
+			m = boxLine.FindStringSubmatch(line)
+		} else if m != nil {
+			b.WriteString("\n")
 		}
-		b.WriteString("]]")
-		line = after
+		if box = m != nil; box {
+			line = strings.TrimRight(m[1], " \r\n") + "  \n" // two spaces keep the line
+		}
+		if strings.Contains(line, "[[") && strings.Contains(inLink.ReplaceAllString(line, ""), "|") {
+			line = inLink.ReplaceAllStringFunc(line, func(l string) string { return bar.ReplaceAllString(l, `\|`) })
+		}
+		b.WriteString(line)
 	}
 	return b.String()
 }
 
-func tables(s string) string {
-	if !strings.Contains(s, "[[") || !strings.Contains(s, "|") || !strings.Contains(s, "-") {
-		return s
-	}
-	lines, changed := strings.Split(s, "\n"), false
-	var f fence
-	for i := 0; i < len(lines); i++ {
-		if f.step(lines[i]) {
-			continue
-		}
-		l := lines[i]
-		if !strings.Contains(l, "|") || i+1 >= len(lines) {
-			continue
-		}
-		if d := lines[i+1]; !strings.Contains(d, "|") || !tableDelim.MatchString(d) {
-			continue
-		}
-		if e := escapeRowLinks(l); e != l {
-			lines[i], changed = e, true
-		}
-		k := i + 2
-		for ; k < len(lines); k++ {
-			if strings.TrimSpace(lines[k]) == "" || tableStop.MatchString(lines[k]) {
-				break
-			}
-			if e := escapeRowLinks(lines[k]); e != lines[k] {
-				lines[k], changed = e, true
-			}
-		}
-		i = k - 1
-	}
-	if !changed {
-		return s
-	}
-	return strings.Join(lines, "\n")
-}
+var someAtOnce, longOnes = make(chan bool, 4), make(chan bool, 1) // texts that are laid out at a time
 
-// basicBoxes shows a block that another version of Naiad gives a form as its plain lines: "> [!infobox]" with the
-// lines below it that begin with ">". mod_boxes replaces plainBoxes when enabled so there is a single reader.
-func basicBoxes(s string) string { return boxes(s, true) }
-
-// boxes handles Obsidian-style callout blocks (> [!infobox], > [!navbox], etc.) outside code fences:
-// either showing their plain lines (keepLines=true, for rendering) or omitting them (keepLines=false, for brief summaries).
-func boxes(s string, keepLines bool) string {
-	return transformCallouts(s, func(kind string) bool {
-		if keepLines {
-			return kind == "infobox" || kind == "navbox"
-		}
-		return kind == "infobox" || kind == "navbox" || kind == "map" || kind == "contents"
-	}, func(c Callout) string {
-		if !keepLines {
-			return ""
-		}
-		var out []string
-		if c.Title != "" {
-			out = append(out, c.Title+"  ")
-		}
-		for _, l := range c.Lines {
-			out = append(out, strings.TrimRight(l, " ")+"  ") // two spaces keep the line
-		}
-		return "\n" + strings.Join(out, "\n") + "\n"
-	})
-}
+const tooHeavy = `<p class="dim">This page is too heavy to show with its layout. <a href="?raw">Read its plain text</a>.</p>`
 
 // render turns Markdown into HTML. More options can be given, made from the text and what goldmark gets to read.
 func (s *Server) render(text string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
-	if heavy(text) {
+	if setAside(text) {
 		if len(more) > 0 {
 			return tooHeavy, nil
 		}
-		return s.aside(text)
+		return layAside(s, text)
 	}
-	someAtOnce <- true
-	defer func() { <-someAtOnce }()
+	turn := someAtOnce
+	if len(text) > 100<<10 {
+		turn = longOnes
+	}
+	turn <- true
+	defer func() { <-turn }()
 	return s.layOut(text, more...)
 }
 
 // renderInside is render for a text shown inside another one, which is being laid out already.
 func (s *Server) renderInside(text string) (template.HTML, error) {
-	if heavy(text) {
-		return s.aside(text)
+	if setAside(text) {
+		return layAside(s, text)
 	}
 	return s.layOut(text)
 }
@@ -354,12 +300,7 @@ var headKey = parser.NewContextKey()
 
 func (s *Server) layOut(srcText string, more ...func(body, src string) goldmark.Option) (template.HTML, error) {
 	head, body := split(srcText)
-	srcStr := body
-	if len(more) == 0 { // who else reads src needs it close to body
-		srcStr = plainBoxes(srcStr)
-	}
-	srcStr = tables(srcStr)
-	src := []byte(srcStr)
+	src := []byte(ready(body, plainBoxes && len(more) == 0)) // who else reads src needs it close to body
 
 	hasModMD := len(more) > 0
 	for _, m := range modules {
@@ -394,7 +335,7 @@ func (s *Server) layOut(srcText string, more ...func(body, src string) goldmark.
 		}
 	}
 	for _, f := range more {
-		opts = append(opts, f(body, srcStr))
+		opts = append(opts, f(body, string(src)))
 	}
 	gm := goldmark.New(opts...)
 	pc := parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))
@@ -576,7 +517,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var h, name string
-		if s.r.QueryRow(`select hash, name from users where name=?`, r.PostFormValue("name")).Scan(&h, &name) != nil {
+		// Phones add spaces and capitals. Of two names that differ only in capitals, the one written exactly so counts.
+		if s.r.QueryRow(`select hash, name from users where name=?1 collate nocase order by name=?1 desc limit 1`, strings.TrimSpace(r.PostFormValue("name"))).Scan(&h, &name) != nil {
 			h = string(noHash)
 		}
 		if bcrypt.CompareHashAndPassword([]byte(h), []byte(r.PostFormValue("password"))) == nil && name != "" {
@@ -689,14 +631,21 @@ func excerptAt(body string, words []string) string {
 	return strings.ToValidUTF8(body[at:min(len(body), at+4096)], "")
 }
 
+var (
+	sourceRe = regexp.MustCompile(`(?mi)^source:(.+)`)
+	boxRe    = regexp.MustCompile(`(?mi)^ {0,3}> ?\[!(?:infobox|navbox|map|contents)\].*(?:\n {0,3}>.*)*`)
+)
+
 var citeLine = regexp.MustCompile(`^\[@[^\]\n]+\](?: |$)`) // such as "[@eb3, 4:308]" above a text
 
 // brief gives the first line of a page's own text, passing over notes in italics, pictures, tables and boxes, and its source:
 // the line "source:" at its top, or a line about a publication that comes before the text.
 func brief(text string) (first, source string) {
 	head, body := split(text)
-	source = parseFrontmatter(head).Get("source")
-	for _, p := range strings.Split(unseen.ReplaceAllString(boxes(body, false), ""), "\n\n") {
+	if m := sourceRe.FindStringSubmatch(head); m != nil {
+		source = unquoteTag(strings.TrimSpace(m[1]))
+	}
+	for _, p := range strings.Split(unseen.ReplaceAllString(boxRe.ReplaceAllString(body, ""), ""), "\n\n") {
 		p = strings.TrimSpace(p)
 		for strings.HasPrefix(p, "#") {
 			_, p, _ = strings.Cut(p, "\n")
@@ -1075,7 +1024,6 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Not saved: sign in first, in another tab. Your text is still here.", http.StatusUnauthorized)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, mostBody)
 	var text, base, comment string
 	form := r.URL.Query()
 	if r.Method == "PUT" {
@@ -1245,6 +1193,18 @@ func (s *Server) stored(name string) (file, kind string) {
 
 var hashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// basicIntake limits what a request may hold: little from someone without an account. Files have limits of their own.
+func basicIntake(s *Server, w http.ResponseWriter, r *http.Request, serve func()) {
+	if k := sentTo(r.URL.Path); k != File && k != Piece {
+		most := int64(mostBody)
+		if s.user(r) == nil {
+			most = 64 << 10
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, most)
+	}
+	serve()
+}
+
 func (s *Server) handler() http.Handler {
 	tpl = loadPages()
 	m := http.NewServeMux()
@@ -1329,7 +1289,6 @@ func (s *Server) handler() http.Handler {
 			http.Error(w, "Sign in first.", http.StatusUnauthorized)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, mostBody)
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "The page is larger than 8 MB.", http.StatusRequestEntityTooLarge)
 			return
@@ -1376,7 +1335,7 @@ func (s *Server) handler() http.Handler {
 					return
 				}
 			}
-			s.bounded(w, r, func() { m.ServeHTTP(w, r) })
+			intake(s, w, r, func() { m.ServeHTTP(w, r) })
 			return
 		}
 		m.ServeHTTP(w, r)
@@ -1389,7 +1348,6 @@ func (s *Server) handler() http.Handler {
 		h.Set("Content-Security-Policy", csp)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
-		pace(w, r)
 		cross.Handler(guarded).ServeHTTP(w, r)
 	})
 }

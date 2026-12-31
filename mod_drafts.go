@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,9 @@ import (
 
 func init() {
 	merge = func(rev int64, old, now, mine string) (string, error) {
+		if tooManyLines(old, now, mine) {
+			return "", &Conflict{rev, []Part{{Now: strings.Split(now, "\n"), Mine: strings.Split(mine, "\n"), Both: true}}}
+		}
 		if old == "" && now != "" {
 			return "", &Conflict{rev, apart(now, mine)}
 		}
@@ -256,7 +260,7 @@ func merge3(old, now, mine string) (string, []Part) {
 	var parts []Part
 	var out []string
 	clash := false
-	for _, x := range diff3.Diff3Merge(strings.Split(mine, "\n"), strings.Split(old, "\n"), strings.Split(now, "\n"), true) {
+	for _, x := range diff3.Diff3MergeWithOptions(strings.Split(mine, "\n"), strings.Split(old, "\n"), strings.Split(now, "\n"), diff3.MergeOptions{Algorithm: diff3.DiffAlgorithmMyers, ExcludeFalseConflicts: true}) {
 		same := x.Ok
 		if c := x.Conflict; c != nil {
 			var ok bool
@@ -300,9 +304,18 @@ func apart(now, mine string) (parts []Part) {
 	return
 }
 
+const mostSentences = 32 << 10 // bytes in lines that clash; joining 100 KB of them by sentences can take 1.5 seconds
+
 func sentences(old, now, mine []string) ([]string, bool) {
 	if len(old) == 0 {
 		return nil, false // both added something here: the order is for the editor to say
+	}
+	size := 0
+	for _, t := range slices.Concat(old, now, mine) {
+		size += len(t) + 1
+	}
+	if size > mostSentences {
+		return nil, false
 	}
 	// An empty string after each sentence keeps changes to two neighbors apart.
 	cut := func(l []string) (out []string) {
@@ -312,7 +325,7 @@ func sentences(old, now, mine []string) ([]string, bool) {
 		return
 	}
 	var b strings.Builder
-	for _, x := range diff3.Diff3Merge(cut(mine), cut(old), cut(now), true) {
+	for _, x := range diff3.Diff3MergeWithOptions(cut(mine), cut(old), cut(now), diff3.MergeOptions{Algorithm: diff3.DiffAlgorithmMyers, ExcludeFalseConflicts: true}) {
 		if x.Conflict != nil {
 			return nil, false
 		}

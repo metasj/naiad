@@ -1,6 +1,6 @@
 # Modules
 
-Naiad Light reads and edits Markdown pages. Everything else is a module: the file `mod_NAME.go` and this folder's `NAME/`. A module can be left out. If it can't work without another, its file `needs` names that one, and `build.sh` adds it: `images` and `video` need `uploads`, and `batch` needs `notes`.
+Naiad Light reads and edits Markdown pages. Everything else is a module: the file `mod_NAME.go` and this folder's `NAME/`. A module can be left out. If it can't work without another, its file `needs` names that one, and `build.sh` adds it: `images` and `video` need `uploads`, `batch` needs `notes`, and `sheets` needs `guard`.
 
     sh build.sh                 # with every module that is here
     sh build.sh refs images     # only these
@@ -15,12 +15,14 @@ Naiad Light reads and edits Markdown pages. Everything else is a module: the fil
 - `Sends`: what each address takes that isn't a GET. `Shown`: readers see it at once. `Checked`: a page's text, or something only reviewers see. `Quiet`: nobody else sees it. `File` and `Piece`: a file, and a further piece of it. `Sign`: signing in and out. The modules that limit new, held or blocked accounts ask `sentTo` and need no change for a new address. An address that isn't described counts as `Shown`, the strictest kind, and `TestSends` fails.
 - `Pages`: its special pages at `/s/NAME`, with the group and the place where `/s/`, `/s/tasks` and `/s/home` list them.
 - `Flags`: its settings for the command line, and `Commands` with `Usage`: its commands.
-- `Heavy`: whether a text takes much work, so that the second process lays it out.
+- `Heavy`: whether a text takes much work, so that the module `guard` has a second process lay it out.
 - `Index`: what it reads from the current text of a page. It has to give the same result when a page is read twice. Pages that Light saved in between are read when the wiki is opened.
 
 A module that takes text by another way than a save must ask the limits itself, as `Guard` sees only the address.
 
 **One owner.** Each of the variables in `modules.go` that replace a part of the core, such as `embedImage`, `merge` or `pick`, belongs to one module. If a second one needs the same, make it a hook that all modules can fill in.
+
+**Clean merges.** The core here is Light's core with hooks. Keep its functions as they are in Light, and put what Spring needs beside them, in a hook and a module. Then a fix made in Light arrives by a merge and isn't written twice.
 
 **Light, Spring and the rest.** What Spring adds to a page must stay readable in Light: write it down in `FORMAT.md` first, and add a case to the wiki in `testdata/` if every version has to cope with it. Something moves from a module into Light only if Light would otherwise lose or misread what others wrote.
 

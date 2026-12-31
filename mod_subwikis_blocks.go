@@ -89,6 +89,8 @@ func (*liveBlock) Continue(n ast.Node, r text.Reader, _ parser.Context) parser.S
 }
 func (*liveBlock) Close(ast.Node, text.Reader, parser.Context) {}
 
+var calloutLine = regexp.MustCompile(`^ {0,3}> ?(.*)$`)
+
 type liveRenderer struct{ s *Server }
 
 func (l liveRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {

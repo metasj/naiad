@@ -21,7 +21,7 @@ import (
 )
 
 func init() {
-	plainBoxes = func(s string) string { return s }
+	plainBoxes = false
 	register(Module{Name: "boxes",
 		Markdown: func(s *Server, exist map[string]bool) []goldmark.Option {
 			return []goldmark.Option{goldmark.WithParserOptions(parser.WithBlockParsers(util.Prioritized(boxParser{}, 650)), parser.WithASTTransformers(util.Prioritized(navBoxes{}, 400))),
@@ -54,7 +54,7 @@ var (
 	boxTop = regexp.MustCompile(`^ {0,3}> ?\[!(?i:(infobox|navbox))\][+-]?[ \t]*`)
 	// Themes for Obsidian put headings and tables into [!infobox]. Such a box is no data, so it stays a quotation.
 	boxOther = regexp.MustCompile(`^(?: {0,3}>.*\n)*? {0,3}> ?(?:\||#{3,6} |# )`)
-	boxLine  = regexp.MustCompile(`^ {0,3}> ?`)
+	boxMark  = regexp.MustCompile(`^ {0,3}> ?`)
 	boxKind  = ast.NewNodeKind("Box")
 	rowKind  = ast.NewNodeKind("BoxRow")
 	navKind  = ast.NewNodeKind("NavBox")
@@ -96,7 +96,7 @@ func (boxParser) Open(_ ast.Node, r text.Reader, _ parser.Context) (ast.Node, pa
 }
 func (boxParser) Continue(n ast.Node, r text.Reader, _ parser.Context) parser.State {
 	line, seg := r.PeekLine()
-	skip := len(boxLine.Find(line))
+	skip := len(boxMark.Find(line))
 	if skip == 0 {
 		return parser.Close
 	}
@@ -147,7 +147,7 @@ func boxOf(src string) string {
 			}
 			continue
 		}
-		if !boxLine.MatchString(l) {
+		if !boxMark.MatchString(l) {
 			break
 		}
 		out = append(out, l)

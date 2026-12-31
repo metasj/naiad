@@ -37,7 +37,7 @@ Basic moderation and admin
 
 **Limitations:** 
 Page size is capped at 2MB, 20,000 links, and 500 tags. 
-Pages above 100 KB, and tables or markup that take much work, are laid out by a second process with its own limits on time and memory, one at a time; if it fails, readers get a link to the plain text. On Linux the system keeps those limits; on a Mac and on Windows the process watches itself, which is less strict.
+Pages with more than 50,000 lines, or with tables or markup that take much work, show a link to their plain text instead of a layout. The module `guard`, part of Spring, lays most of them out all the same, by a second process with its own limits on time and memory.
 
 Raw HTML in a page is dropped on purpose.
 

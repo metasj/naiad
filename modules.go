@@ -41,12 +41,13 @@ type Module struct {
 	Guard    func(s *Server, r *http.Request, u *User) error                                  // why someone may not send this just now; u is nil without an account
 	CSP      map[string]string                                                                // extra Content-Security-Policy values from allowedCSP, e.g. {"media-src": "'self'"}
 	Routes   func(s *Server, m *http.ServeMux)
-	Sends    map[string]Sent                                 // what its addresses take that change something, by address; one that ends in / holds for all below it
-	Pages    []SpecialPage                                   // its special pages, which /s/, /s/tasks and /s/home list
-	Heavy    func(text string) bool                          // whether a text takes much work, so that the second process lays it out
-	Flags    func(f *flag.FlagSet)                           // its settings for the command line
-	Usage    string                                          // its lines in the list of commands
-	Commands map[string]func(s *Server, args []string) error // commands beside serve, import and the others
+	Sends    map[string]Sent                                        // what its addresses take that change something, by address; one that ends in / holds for all below it
+	Pages    []SpecialPage                                          // its special pages, which /s/, /s/tasks and /s/home list
+	Heavy    func(text string) bool                                 // whether a text takes much work; the module guard lays it out by a second process
+	Flags    func(f *flag.FlagSet)                                  // its settings for the command line
+	Usage    string                                                 // its lines in the list of commands
+	Early    map[string]func(db, files string, args []string) error // commands that run before the wiki is opened
+	Commands map[string]func(s *Server, args []string) error        // commands beside serve, import and the others
 }
 
 var modules []Module
@@ -267,25 +268,36 @@ var placesIn func(s *Store) (place func(title string) (group, lang string), show
 
 const noGroup = "-" // pages outside the subwikis and collections
 
+// The module images signs the addresses of cropped pictures in a preview. A second process needs the same key.
+const previewVar = "NAIAD_PREVIEW"
+
+var (
+	previewEnv  func() string
+	previewFrom func(string)
+)
+
 // Things a module can do in place of the basic version.
 var (
-	embedImage   = basicImage                                           // writes ![[file.jpg|label]]
-	sendImage    = basicFile                                            // answers /f/NAME
-	sendStored   = basicStored                                          // answers /f/NAME for a file kept under its hash, or gives false
-	nowCalled    = func(_ *Store, title string) string { return title } // gives the title since a renaming, for files that have the old one
-	plainBoxes   = basicBoxes                                           // writes out > [!infobox] blocks as lines
-	merge        = basicMerge                                           // joins two edits of the same version
-	pick         = basicPick                                            // finds the version that ?rev= asks for
-	newest       = "r.id desc"                                          // puts the versions r of a page in order, the current one first
-	signed       = basicSigned                                          // says who wrote a version
-	dated        = basicDated                                           // gives the date of a text published long ago; "" for an ordinary one
-	leads        = basicLeads                                           // says which names that s.page links to exist, and which of them lead to another title than they say
-	longNotes    = func(_ *Store, text string) string { return text }   // writes citations above an article as longer notes
-	laidOut      = basicLaidOut                                         // gives the text that a view of p lays out
-	mayAdd       = func(p *Page) bool { return false }                  // whether admins may add p by hand where pages come in bulk
-	startText    = basicStart                                           // what the editor begins with on a new page
-	freshAccount func(r *sql.DB, name string) bool                      // whether an account is new and has tighter limits; nil if there is no such rule
-	notArticles  = "0"                                                  // the pages that no topical tag is missing from, in SQL
+	embedImage   = basicImage                                                            // writes ![[file.jpg|label]]
+	sendImage    = basicFile                                                             // answers /f/NAME
+	sendStored   = basicStored                                                           // answers /f/NAME for a file kept under its hash, or gives false
+	nowCalled    = func(_ *Store, title string) string { return title }                  // gives the title since a renaming, for files that have the old one
+	plainBoxes   = true                                                                  // whether > [!infobox] blocks are written out as lines
+	setAside     = heavy                                                                 // whether a text takes too much work to lay it out among the others
+	layAside     = func(*Server, string) (template.HTML, error) { return tooHeavy, nil } // what readers see of such a text
+	intake       = basicIntake                                                           // limits what a request may hold, and serves it
+	merge        = basicMerge                                                            // joins two edits of the same version
+	pick         = basicPick                                                             // finds the version that ?rev= asks for
+	newest       = "r.id desc"                                                           // puts the versions r of a page in order, the current one first
+	signed       = basicSigned                                                           // says who wrote a version
+	dated        = basicDated                                                            // gives the date of a text published long ago; "" for an ordinary one
+	leads        = basicLeads                                                            // says which names that s.page links to exist, and which of them lead to another title than they say
+	longNotes    = func(_ *Store, text string) string { return text }                    // writes citations above an article as longer notes
+	laidOut      = basicLaidOut                                                          // gives the text that a view of p lays out
+	mayAdd       = func(p *Page) bool { return false }                                   // whether admins may add p by hand where pages come in bulk
+	startText    = basicStart                                                            // what the editor begins with on a new page
+	freshAccount func(r *sql.DB, name string) bool                                       // whether an account is new and has tighter limits; nil if there is no such rule
+	notArticles  = "0"                                                                   // the pages that no topical tag is missing from, in SQL
 )
 
 func basicLaidOut(s *Server, p *Page) string { return p.Text }
