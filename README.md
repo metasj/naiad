@@ -23,6 +23,7 @@ Reading:
 Editing
 * visual editing: text, links, tables and pictures shown in place w/ a button for the Markdown, title completion after `[[` 
 * previews 
+* editing one section, from the link at its heading
 * merging edits 
 
 Exploration
@@ -37,7 +38,7 @@ Basic moderation and admin
 
 **Limitations:** 
 Page size is capped at 2MB, 20,000 links, and 500 tags. 
-Pages above 100 KB, and tables or markup that take much work, are laid out by a second process with its own limits on time and memory, one at a time; if it fails, readers get a link to the plain text. On Linux the system keeps those limits; on a Mac and on Windows the process watches itself, which is less strict.
+Pages with more than 50,000 lines, or with tables or markup that take much work, show a link to their plain text instead of a layout. No page of the encyclopedias tried comes near these limits.
 
 Raw HTML in a page is dropped on purpose.
 
@@ -47,6 +48,8 @@ Raw HTML in a page is dropped on purpose.
 * infoboxes, navigation boxes, 
 * picture uploads, 
 * drafts 
+* pictures inside table cells while editing (readers see them) 
+* faster bulk loading, and stronger guards for wikis where strangers open accounts 
 This version will aim to be able to read the output of more complex md editors; see `FORMAT.md`. 
 
 **For agents:** 
@@ -72,7 +75,7 @@ A few flavor variations are maintained for environments of different capacities.
 | Flavor | Adds |
 | --- | --- |
 | **Light**  | reading, editing, links, search, history |
-| **Spring** | sources (references), images, undo, rename, a list of all edits |
+| **Spring** | sources (references), images that can be cropped, turned and flipped, films with captions, tables that sort and calculate, comments, undo, rename, a list of all edits |
 | **Stream** | bulk work: dated texts loaded and exported by file, subwikis, a tag tree, suggestions with drafts made in batches, error reports for scripts |
 | **Rapids** | ''planned'': parallel work and networks of automated systems working in tandem. editable shared prompts, jobs, and pipelines |
 
@@ -88,7 +91,12 @@ Each branch has its own readme.
 To add a feature, start a short-lived branch from `all`, not from `main`, and open a pull request to `all`. A feature is a module: its own `mod_NAME.go` and folder `mods/NAME/`. Read [FORMAT.md](FORMAT.md) for notes on what should be left alone to ensure interoperability.  Read `mods/README.md` on `all`, and see the module `refs` for a short example. 
 Any fixes or features for Light go to `main` and are accessible from there by all users. After each merge into `main`, merge `main` into `all` and `sandbox` right away. These three branches are never rewritten; other branches are closed once merged.
 
+**Versions:**
+Light and Spring have one number, now 0.1, because they share the wiki file, the folder of files and the addresses. `./naiad version` prints it. You can stop one, start the other on the same wiki, and go back, but let only one of them have the wiki at a time. Light shows what it has no form for as text or as links, and leaves it as it is when you save.
+
+Four things are the same on `main` and `all`: `addresses.go`, `version.go`, `FORMAT.md`, and `shared_test.go` with its wiki in `testdata/`. Change them on `main`, and merge `main` into `all`. Both branches have to pass the shared test.
+
 **Build requirements:** 
 You will need Go 1.27, Node, and a C compiler. 
-Run `(cd ed && npm ci && npm run build)`, then `CGO_ENABLED=1 go build -tags sqlite_fts5 -o naiad .` 
+Run `(cd ed && npm ci && npm run build)`, then `CGO_ENABLED=1 go build -tags sqlite_fts5,nethttpomithttp2 -o naiad .` 
 Test with `go test -tags sqlite_fts5 .`

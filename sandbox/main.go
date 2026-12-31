@@ -98,7 +98,7 @@ func (v *version) in(p string) string {
 }
 
 // Paths that the scripts of Naiad's versions ask for.
-var asked = strings.Fields("suggest exists preview draft f upload files note")
+var asked = strings.Fields("s suggest exists preview draft f upload files note")
 
 func newVersion(name, about, home, addr string) *version {
 	v := &version{Name: name, About: about, base: prefix + name + "/", home: "/w/" + home}
@@ -131,7 +131,7 @@ func newVersion(name, about, home, addr string) *version {
 			r.Out.Header["X-Forwarded-For"] = r.In.Header["X-Forwarded-For"] // the version counts wrong passwords by address
 			r.Out.Header.Del("Accept-Encoding")
 			r.Out.Header.Del("Authorization")
-			if r.In.Method == "POST" && r.Out.URL.Path == "/login" {
+			if r.In.Method == "POST" && (r.Out.URL.Path == "/s/login" || r.Out.URL.Path == "/login") { // the second in versions before 0.1
 				b, _ := io.ReadAll(r.In.Body)
 				f := v.secret(string(b))
 				r.Out.Body, r.Out.ContentLength = io.NopCloser(strings.NewReader(f)), int64(len(f))

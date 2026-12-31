@@ -22,7 +22,7 @@ func TestHiddenBase(t *testing.T) {
 	admin := func(what string) {
 		t.Helper()
 		v := url.Values{"title": {"Plough"}, "do": {what}, "rev": {strings.Trim(hidden, `"`)}}
-		if w, _ := do("POST", "/admin", ad, v.Encode(), "Content-Type", "application/x-www-form-urlencoded"); w.StatusCode != 303 {
+		if w, _ := do("POST", "/s/deleted", ad, v.Encode(), "Content-Type", "application/x-www-form-urlencoded"); w.StatusCode != 303 {
 			t.Fatal(what, w.StatusCode)
 		}
 	}
@@ -58,7 +58,7 @@ func TestHiddenVersionsStayHidden(t *testing.T) {
 	p, _ := s.load("Plough")
 	do("PUT", "/w/Plough", ed, "clean\n", "If-Match", fmt.Sprintf(`"%d"`, p.Rev))
 	admin := func(form string) {
-		do("POST", "/admin", ad, form, "Content-Type", "application/x-www-form-urlencoded")
+		do("POST", "/s/deleted", ad, form, "Content-Type", "application/x-www-form-urlencoded")
 	}
 	admin(fmt.Sprintf("title=Plough&do=hide&rev=%d", p.Rev))
 	for _, key := range []string{"", ed} {
@@ -70,7 +70,7 @@ func TestHiddenVersionsStayHidden(t *testing.T) {
 		if w, _ := do("GET", fmt.Sprintf("/w/Plough?rev=%d&raw", p.Rev), key, ""); w.StatusCode != 403 {
 			t.Errorf("hidden version: %d, want 403", w.StatusCode)
 		}
-		for _, path := range []string{"/w/Plough?history", "/recent"} {
+		for _, path := range []string{"/w/Plough?history", "/s/recent"} {
 			if _, b := do("GET", path, key, ""); strings.Contains(b, "mallory") || strings.Contains(b, "an insult") {
 				t.Errorf("%s names the author or comment of a hidden version", path)
 			}

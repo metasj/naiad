@@ -84,6 +84,9 @@ func TestSharedAccounts(t *testing.T) {
 			t.Errorf("%s: %q, want %q", form, got, want)
 		}
 	}
+	if post("/sandbox/v1/-/s/login", "name=guest&password=guest"); got != "guest s1" {
+		t.Error("sign-in of versions from 0.1 on: ", got)
+	}
 	if post("/sandbox/v1/Bee", "name=guest&password=guest"); got != "guest guest" || auth != "" {
 		t.Error("a password was given away: ", got, auth)
 	}
