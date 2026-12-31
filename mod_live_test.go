@@ -146,4 +146,80 @@ func TestLiveScratchpadFlowSectionSpliceAndRestartRecovery(t *testing.T) {
 	}
 }
 
+func TestLiveUnsavedDraftPreservedAsSuggestedEdit(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", false)
+	bob := account(t, s, "bob", false)
+	carol := account(t, s, "carol", false)
+
+	if _, _, err := s.save("Notes", "# Notes\n\n## Drafts\n\n- Original\n", "ann", "init", 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Ann starts a live session on "## Drafts", pushes an edit, and LEAVES without saving!
+	w, body := do("POST", "/s/live/start", ann, `{"page":"Notes","section":"Drafts"}`, "Content-Type", "application/json")
+	if w.StatusCode != 200 {
+		t.Fatalf("start: %d %s", w.StatusCode, body)
+	}
+	var st struct {
+		Key  string `json:"key"`
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal([]byte(body), &st)
+
+	push := `{"key":` + jsonStr(st.Key) + `,"version":0,"clientID":"ann1","changes":[` + strconv.Itoa(len(st.Text)) + `,[0,"- Preserved idea\n"]]}`
+	if w, out := do("POST", "/s/live/push", ann, push); w.StatusCode != 200 {
+		t.Fatalf("push: %d %s", w.StatusCode, out)
+	}
+	// Leave immediately (before the 2s timer) -> server flushes to SQLite right away!
+	if w, _ := do("POST", "/s/live/cursor", ann, `{"key":`+jsonStr(st.Key)+`,"clientID":"ann1","leave":true}`); w.StatusCode != 204 {
+		t.Fatalf("leave: %d", w.StatusCode)
+	}
+
+	// 2. Simulate >48h idle + full restart: unsaved edits MUST NOT be auto-discarded!
+	if _, err := s.w.Exec(`update live_rooms set updated = 1 where key = ?`, st.Key); err != nil {
+		t.Fatal(err)
+	}
+	liveHubs.Delete(s.Store)
+	if err := startLive(s.Store); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Normal page view renders the suggested-edit banner with diff and Approve & save / Discard buttons.
+	w, html := do("GET", "/w/Notes", carol, "")
+	if w.StatusCode != 200 || !strings.Contains(html, "Unsaved live scratchpad draft") || !strings.Contains(html, "Preserved idea") || !strings.Contains(html, "Approve &amp; save") {
+		t.Fatalf("expected preserved draft banner on /w/Notes, got %d:\n%s", w.StatusCode, html)
+	}
+	if w, diffJSON := do("GET", "/s/live/diff?key="+url.QueryEscape(st.Key), "", ""); w.StatusCode != 200 || !strings.Contains(diffJSON, `"hasChanges":true`) || !strings.Contains(diffJSON, "Preserved idea") {
+		t.Fatalf("live diff failed: %d %s", w.StatusCode, diffJSON)
+	}
+
+	// 4. Another editor (carol) approves & saves the suggested edit via HTML form POST.
+	form := url.Values{"key": {st.Key}, "close": {"1"}}.Encode()
+	if w, out := do("POST", "/s/live/save", carol, form, "Content-Type", "application/x-www-form-urlencoded"); w.StatusCode != 303 {
+		t.Fatalf("approve & save form: got %d %s, want 303", w.StatusCode, out)
+	}
+	saved, err := s.load("Notes")
+	if err != nil || !strings.Contains(saved.Text, "- Preserved idea") {
+		t.Fatalf("approved draft not saved into page:\n%s", saved.Text)
+	}
+
+	// 5. Start another session, edit, leave, then explicitly discard via /s/live/discard.
+	w, body = do("POST", "/s/live/start", bob, `{"page":"Notes","section":"Drafts"}`, "Content-Type", "application/json")
+	if w.StatusCode != 200 {
+		t.Fatalf("start 2: %d %s", w.StatusCode, body)
+	}
+	_ = json.Unmarshal([]byte(body), &st)
+	push2 := `{"key":` + jsonStr(st.Key) + `,"version":0,"clientID":"bob1","changes":[` + strconv.Itoa(len(st.Text)) + `,[0,"- Throwaway\n"]]}`
+	if w, _ := do("POST", "/s/live/push", bob, push2); w.StatusCode != 200 {
+		t.Fatalf("push 2: %d", w.StatusCode)
+	}
+	if w, out := do("POST", "/s/live/discard", bob, `{"key":`+jsonStr(st.Key)+`}`); w.StatusCode != 200 || !strings.Contains(out, `"discarded":true`) {
+		t.Fatalf("discard: %d %s", w.StatusCode, out)
+	}
+	if w, _ := do("GET", "/s/live/state?key="+url.QueryEscape(st.Key), "", ""); w.StatusCode != 404 {
+		t.Errorf("discarded draft still reachable: %d", w.StatusCode)
+	}
+}
+
 func jsonStr(s string) string { b, _ := json.Marshal(s); return string(b) }

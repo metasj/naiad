@@ -87,8 +87,54 @@ export class LiveOTClient {
   }
 }
 
+// Pure, Node-testable ring buffer of recent local & remote edits with mapped inverses.
+// While each editor has its own isolated CM6 undo/redo stack (remote edits use
+// Transaction.addToHistory.of(false)), RecentStepLog lets ANY participant cleanly
+// revert a recent paste or edit by someone else even after it leaves their buffer.
+export class RecentStepLog {
+  constructor(maxEntries = 15) {
+    this.maxEntries = maxEntries
+    this.nextID = 1
+    this.entries = [] // newest first: { id, author, summary, inv, reverted }
+  }
+
+  record(author, changes, prevDoc, label = "") {
+    if (!changes || changes.empty) return null
+    for (const e of this.entries) {
+      if (!e.reverted && e.inv) e.inv = e.inv.map(changes, false)
+    }
+    let del = 0, ins = 0
+    changes.iterChanges((fromA, toA, fromB, toB) => {
+      del += toA - fromA
+      ins += toB - fromB
+    })
+    const summary = label || (ins && del ? `+${ins}/-${del} chars` : ins ? `+${ins} chars` : `-${del} chars`)
+    const entry = {
+      id: this.nextID++,
+      author: author || "editor",
+      summary,
+      inv: changes.invert(prevDoc),
+      reverted: false,
+    }
+    this.entries.unshift(entry)
+    if (this.entries.length > this.maxEntries) this.entries.pop()
+    return entry
+  }
+
+  takeRevert(id) {
+    const e = this.entries.find(x => x.id === id && !x.reverted)
+    if (!e || !e.inv || e.inv.empty) return null
+    e.reverted = true
+    return e.inv
+  }
+
+  clear() {
+    this.entries.length = 0
+  }
+}
+
 export async function startLiveSession({ ed, CM, page, section = "", onClose }) {
-  const { ChangeSet, StateEffect, StateField, Transaction, EditorView, Decoration, WidgetType, liveCompartment } = CM
+  const { ChangeSet, StateEffect, StateField, Transaction, EditorView, Decoration, WidgetType, undo, redo, liveCompartment } = CM
   const view = ed.view
 
   // Switch cleanly into plain Markdown mode so nested table/box widgets never collide with remote edits.
@@ -257,20 +303,63 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
     }
   }
 
+  const recentLog = new RecentStepLog(15)
+  const histPop = document.createElement("div")
+  histPop.className = "live-hist-pop"
+  histPop.hidden = true
+
+  const undoBtn = mkBtn("↶", () => { if (undo) undo(view); view.focus() })
+  undoBtn.title = "Undo my last edit (separate per-editor undo stack)"
+  const redoBtn = mkBtn("↷", () => { if (redo) redo(view); view.focus() })
+  redoBtn.title = "Redo my last edit"
+  const histBtn = mkBtn("Recent (0)", () => {
+    histPop.hidden = !histPop.hidden
+    if (!histPop.hidden) renderRecent()
+  })
+  histBtn.title = "Revert any recent edit or paste (including another editor's)"
+
+  const renderRecent = () => {
+    const active = recentLog.entries.filter(e => !e.reverted)
+    histBtn.textContent = `Recent (${active.length})`
+    if (histPop.hidden) return
+    if (!active.length) {
+      histPop.textContent = "No recent edits in this session yet."
+      return
+    }
+    histPop.replaceChildren(...active.map(entry => {
+      const row = document.createElement("div")
+      row.className = "live-hist-row"
+      const lbl = document.createElement("span")
+      lbl.textContent = `${entry.author}: ${entry.summary}`
+      const revBtn = mkBtn("Revert", () => {
+        const inv = recentLog.takeRevert(entry.id)
+        if (!inv) return
+        view.dispatch({ changes: inv, userEvent: "undo.remote" })
+        view.focus()
+        renderRecent()
+      })
+      row.append(lbl, revBtn)
+      return row
+    }))
+  }
+
   const saveBtn = mkBtn("Save this version", () => saveVersion(false), "prim")
-  const endBtn = mkBtn("End live session", () => saveVersion(true))
-  const leaveBtn = mkBtn("Leave", () => teardown("Left live session."))
-  acts.append(saveBtn, endBtn, leaveBtn)
+  const endBtn = mkBtn("End & save", () => saveVersion(true))
+  const leaveBtn = mkBtn("Leave", () => teardown("Left live session (unsaved edits preserved as a suggested draft)."))
+  leaveBtn.title = "Leave live session — unsaved edits stay preserved as a suggested draft"
+  acts.append(saveBtn, undoBtn, redoBtn, histBtn, endBtn, leaveBtn, histPop)
   bar.append(meta, acts)
   document.getElementById("cm")?.before(bar)
 
   // Replace editor text with authoritative room text & install OT + cursor extensions.
-  const applyRemote = (changes) => {
+  const applyRemote = (changes, author = "teammate") => {
     if (!changes || changes.empty) return
+    recentLog.record(author, changes, view.state.doc)
     view.dispatch({
       changes,
       annotations: [remoteAnn, Transaction.addToHistory.of(false)],
     })
+    renderRecent()
   }
 
   const resyncFull = async () => {
@@ -278,12 +367,14 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
     if (!r.ok) return
     const st = await r.json()
     ot.reset(st.version)
+    recentLog.clear()
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: st.text },
       annotations: [remoteAnn, Transaction.addToHistory.of(false)],
     })
     updateChips(st.cursors, st.authors)
     view.dispatch({ effects: setCursorsEffect.of(st.cursors || []) })
+    renderRecent()
   }
 
   const sendCursor = () => {
@@ -313,8 +404,9 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
         msgEl.textContent = ""
       } else if (r.status === 409) {
         const d = await r.json()
+        const who = (d.steps || []).map(s => s.author).filter(Boolean).slice(-1)[0] || "teammate"
         const delta = ot.handleConflict(d.steps || [])
-        applyRemote(delta)
+        applyRemote(delta, who)
       } else if (r.status === 410) {
         await resyncFull()
       } else if (r.status === 404) {
@@ -337,9 +429,13 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
     if (u.docChanged && !u.transactions.every(tr => tr.annotation(Transaction.userEvent) === "live.remote")) {
       for (const tr of u.transactions) {
         if (tr.docChanged && tr.annotation(Transaction.userEvent) !== "live.remote") {
+          const ev = tr.annotation(Transaction.userEvent) || ""
+          const lbl = ev === "input.paste" ? "paste" : ev === "undo.remote" ? "revert" : ""
+          recentLog.record(init.me, tr.changes, tr.startState.doc, lbl)
           ot.localEdit(tr.changes)
         }
       }
+      renderRecent()
       flushPush()
     }
     if (u.selectionSet || u.docChanged) {
@@ -365,7 +461,7 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
     if (closed) return
     const st = JSON.parse(e.data)
     const delta = ot.receiveSteps([st])
-    applyRemote(delta)
+    applyRemote(delta, st.author || "teammate")
   })
   es.addEventListener("cursor", e => {
     if (closed) return
@@ -383,6 +479,10 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
     ed.clean()
     teardown(`Live session ended by ${d.by} (rev #${d.rev}).`, true)
   })
+  es.addEventListener("discarded", e => {
+    const d = JSON.parse(e.data)
+    teardown(`Live draft discarded by ${d.by}.`, true)
+  })
   es.addEventListener("ready", async e => {
     const d = JSON.parse(e.data)
     updateChips(d.cursors, d.authors)
@@ -390,10 +490,14 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
       const r = await fetch(`/s/live/state?key=${encodeURIComponent(init.key)}&since=${ot.version}`)
       if (r.ok) {
         const s = await r.json()
-        if (s.steps) applyRemote(ot.receiveSteps(s.steps))
-        else if (typeof s.text === "string") {
+        if (s.steps) {
+          const who = s.steps.map(x => x.author).filter(Boolean).slice(-1)[0] || "teammate"
+          applyRemote(ot.receiveSteps(s.steps), who)
+        } else if (typeof s.text === "string") {
           ot.reset(s.version)
+          recentLog.clear()
           view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: s.text }, annotations: [remoteAnn, Transaction.addToHistory.of(false)] })
+          renderRecent()
         }
       }
     }
@@ -404,6 +508,6 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
   return {
     key: init.key,
     focusBar: () => bar.scrollIntoView({ behavior: "smooth", block: "nearest" }),
-    leave: () => teardown("Left live session."),
+    leave: () => teardown("Left live session (unsaved edits preserved as a suggested draft)."),
   }
 }

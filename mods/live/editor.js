@@ -3,6 +3,7 @@
 // the OT client & cursor UI live in lazy-loaded /s/static/live.js.
 import {Compartment, ChangeSet, StateEffect, StateField, Transaction} from "@codemirror/state"
 import {EditorView, Decoration, WidgetType} from "@codemirror/view"
+import {undo, redo} from "@codemirror/commands"
 import {hooks} from "../../ed/hooks.js"
 import {open, close, button, el} from "../../ed/popup.js"
 import "./editor.css"
@@ -10,7 +11,7 @@ import "./editor.css"
 const liveCompartment = new Compartment()
 hooks.always.push(() => liveCompartment.of([]))
 
-const CM = {ChangeSet, StateEffect, StateField, Transaction, EditorView, Decoration, WidgetType, liveCompartment}
+const CM = {ChangeSet, StateEffect, StateField, Transaction, EditorView, Decoration, WidgetType, undo, redo, liveCompartment}
 let activeLive = null
 
 function listHeadings(doc) {
@@ -52,7 +53,7 @@ hooks.buttons.push({
     }
     const lbl = el("label", "", "Shared zone ")
     lbl.append(sel)
-    const note = el("p", "dim", "Switches to plain Markdown with shared cursors and zero edit conflicts. Click \"Save this version\" any time to record a normal revision.")
+    const note = el("p", "dim", "Switches to plain Markdown with shared cursors, separate undo stacks, and zero edit conflicts. Unsaved edits stay preserved as a suggested draft if everyone leaves.")
     const startBtn = button("Start live session", async () => {
       startBtn.disabled = true
       try {
@@ -69,26 +70,51 @@ hooks.buttons.push({
   },
 })
 
-// Silently check whether another editor already has a live session open on this page.
+// Silently check whether an active live session OR preserved unsaved live draft exists on this page.
 hooks.start.push(ed => {
   const page = ed.form?.dataset?.title
   if (!page) return
   fetch(`/s/live?page=${encodeURIComponent(page)}&format=json`)
     .then(r => r.ok ? r.json() : null)
     .then(data => {
-      const rooms = data?.rooms || []
+      const rooms = (data?.rooms || []).filter(rm => rm.active > 0 || rm.hasChanges)
       if (!rooms.length || activeLive) return
       const cm = document.getElementById("cm")
       if (!cm) return
-      const banner = el("div", "live-banner")
-      const meta = el("div", "live-meta")
-      const dot = el("span", "live-dot")
       const rm = rooms[0]
+      const isDraft = rm.active === 0 && rm.hasChanges
+      const banner = el("div", isDraft ? "live-banner live-draft" : "live-banner")
+      const meta = el("div", "live-meta")
+      if (!isDraft) meta.append(el("span", "live-dot"))
       const scope = rm.section ? `§ ${rm.section}` : "whole page"
       const who = (rm.authors || []).join(", ") || "someone"
-      meta.append(dot, el("strong", "", "Live session open"), el("span", "", `(${scope} · ${who})`))
+      meta.append(
+        el("strong", "", isDraft ? "Unsaved live draft" : "Live session open"),
+        el("span", "", `(${scope} · ${who})`),
+      )
       const acts = el("div", "live-acts")
-      const joinBtn = button("Join live session", async () => {
+      if (isDraft) {
+        const approveBtn = button("Approve & save", async () => {
+          approveBtn.disabled = true
+          const r = await fetch("/s/live/save", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({key: rm.key, close: true}),
+          })
+          if (r.ok) {
+            const d = await r.json()
+            ed.clean()
+            banner.remove()
+            if (d.url) location = d.url
+          } else {
+            approveBtn.disabled = false
+            alert(await r.text() || "Could not save live draft.")
+          }
+        })
+        approveBtn.className = "prim"
+        acts.append(approveBtn)
+      }
+      const joinBtn = button(isDraft ? "Reopen live" : "Join live session", async () => {
         joinBtn.disabled = true
         banner.remove()
         try {
@@ -97,8 +123,24 @@ hooks.start.push(ed => {
           alert(e.message || "Could not join live session.")
         }
       })
-      joinBtn.className = "prim"
-      acts.append(joinBtn, button("Dismiss", () => banner.remove()))
+      if (!isDraft) joinBtn.className = "prim"
+      acts.append(joinBtn)
+      if (isDraft) {
+        const dropBtn = button("Discard draft", async () => {
+          if (!confirm("Discard the unsaved live scratchpad draft? This cannot be undone.")) return
+          dropBtn.disabled = true
+          const r = await fetch("/s/live/discard", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({key: rm.key}),
+          })
+          if (r.ok) banner.remove()
+          else { dropBtn.disabled = false; alert(await r.text() || "Could not discard draft.") }
+        })
+        acts.append(dropBtn)
+      } else {
+        acts.append(button("Dismiss", () => banner.remove()))
+      }
       banner.append(meta, acts)
       cm.before(banner)
     })

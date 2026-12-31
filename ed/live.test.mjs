@@ -1,7 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { ChangeSet, Text } from "@codemirror/state"
-import { LiveOTClient } from "../mods/live/live.js"
+import { ChangeSet, EditorState, Text, Transaction } from "@codemirror/state"
+import { history, undo } from "@codemirror/commands"
+import { LiveOTClient, RecentStepLog } from "../mods/live/live.js"
 
 test("LiveOTClient converges concurrent edits including emoji surrogate pairs on 409 rebase", () => {
   const initDoc = Text.of(["Hello 😀 world"])
@@ -63,4 +64,53 @@ test("LiveOTClient handles SSE self-echo before HTTP ACK without double-applying
   assert.equal(delta, null)
   assert.equal(a.version, 1)
   assert.equal(a.inflight, null)
+})
+
+test("Separate per-editor CM6 undo stacks isolate Ann's undo from Bob's remote edits", () => {
+  let stateA = EditorState.create({ doc: "Line 1\nLine 2\n", extensions: [history()] })
+  let stateB = EditorState.create({ doc: "Line 1\nLine 2\n", extensions: [history()] })
+
+  // Ann pastes a confusing block at the top.
+  const trAnn = stateA.update({ changes: { from: 0, insert: "CONFUSING PASTE\n" } })
+  stateA = trAnn.state
+  // Bob receives Ann's paste as a remote step (addToHistory: false).
+  stateB = stateB.update({ changes: trAnn.changes, annotations: Transaction.addToHistory.of(false) }).state
+
+  // Bob appends a new line at the bottom.
+  const trBob = stateB.update({ changes: { from: stateB.doc.length, insert: "- Bob's bullet\n" } })
+  stateB = trBob.state
+  // Ann receives Bob's bullet as a remote step (addToHistory: false).
+  stateA = stateA.update({ changes: trBob.changes, annotations: Transaction.addToHistory.of(false) }).state
+
+  // Ann presses Undo -> ONLY Ann's paste is undone; Bob's bullet stays intact!
+  undo({ state: stateA, dispatch: tr => { stateA = tr.state } })
+  assert.equal(stateA.doc.toString(), "Line 1\nLine 2\n- Bob's bullet\n")
+
+  // Bob presses Undo on his own editor -> ONLY Bob's bullet is undone; Ann's paste stays in Bob's view until synced!
+  undo({ state: stateB, dispatch: tr => { stateB = tr.state } })
+  assert.equal(stateB.doc.toString(), "CONFUSING PASTE\nLine 1\nLine 2\n")
+})
+
+test("RecentStepLog lets Bob cleanly revert Ann's earlier paste while preserving Bob's later edits", () => {
+  let doc = Text.of(["## Ideas", "", "- Seed"])
+  const log = new RecentStepLog(15)
+
+  // Step 1: Ann pastes a noisy paragraph after heading.
+  const paste = ChangeSet.of([{ from: 10, to: 10, insert: "NOISY PASTE\n\n" }], doc.length)
+  const entryAnn = log.record("ann", paste, doc, "paste")
+  doc = paste.apply(doc)
+
+  // Step 2: Bob appends a good idea at the bottom.
+  const bobAdd = ChangeSet.of([{ from: doc.length, to: doc.length, insert: "\n- Bob's good idea" }], doc.length)
+  log.record("bob", bobAdd, doc)
+  doc = bobAdd.apply(doc)
+  assert.equal(doc.toString(), "## Ideas\n\nNOISY PASTE\n\n- Seed\n- Bob's good idea")
+
+  // Bob reverts Ann's paste from Recent edits -> Ann's paste vanishes, Bob's later bullet stays!
+  const inv = log.takeRevert(entryAnn.id)
+  assert.ok(inv && !inv.empty)
+  doc = inv.apply(doc)
+  assert.equal(doc.toString(), "## Ideas\n\n- Seed\n- Bob's good idea")
+  // Re-taking the same revert entry is a no-op.
+  assert.equal(log.takeRevert(entryAnn.id), null)
 })
