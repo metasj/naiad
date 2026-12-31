@@ -1,4 +1,4 @@
-// Lazy-loaded inline image crop / turn / flip editor (T3A).
+// Lazy-loaded inline image crop / turn / flip editor.
 // Loaded strictly on demand via import("/s/static/imgedit.js"); zero bytes on normal page/editor load.
 // Follows canonical FORMAT.md order: EXIF orientation -> turn= (90/180/270 cw) -> flip= (h/v) -> crop=x,y,w,h.
 

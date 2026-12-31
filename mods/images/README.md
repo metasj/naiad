@@ -4,6 +4,10 @@
 
 A click on a picture opens its page. That page can also be named without the ending: `/w/plough.jpg` leads to `plough`, in a subwiki too. On its own page, a picture leads to the full size.
 
+**Crop, turn and flip.** A picture can be cropped, turned and flipped in the editor, for the one place where it stands: `![[plough.jpg|440|crop=120,80,900,600]]`, `turn=90`, `flip=h`. The file stays as it is. The cropped copies are kept in `files/crop/`, which can be deleted at any time.
+
+In the editor, pictures inside the cells of a table show too.
+
 **Source texts.** A `.txt` file in UTF-8, such as the transcription of a volume, can be added too, at `/f/`. It is kept as it came at `/f/NAME.txt`, shown only as plain text, and never changed: corrections go into the wiki's pages. Its page says where it is from, and other pages link to that page or to the file.
 
-Without this module, images show at their width, captions are paragraphs in italics, and nothing can be uploaded.
+Without this module, images show whole and at their width, captions are paragraphs in italics, and nothing can be uploaded.

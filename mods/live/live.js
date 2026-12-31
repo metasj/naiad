@@ -194,7 +194,7 @@ export class RecentStepLog {
   }
 }
 
-// Helper for 13.8: back up a joining editor's unsaved text under a separate storage key
+// Backs up a joining editor's unsaved text under a separate storage key
 // before asking whether to replace the editor view with an existing room's text.
 export function backupDraftBeforeJoin(storage, pathname, base, text) {
   if (!storage || !text) return null
@@ -207,7 +207,7 @@ export function backupDraftBeforeJoin(storage, pathname, base, text) {
   }
 }
 
-// Helper for 13.19: offer to restore a pre-live backup copy in ed.status if one exists.
+// Offers to restore a pre-live backup copy in ed.status if one exists.
 export function offerDraftBackup(ed, storage, pathname, makeBtn = () => document.createElement("button")) {
   if (!ed || !storage || !pathname || ed.form?.elements?.section) return null
   const bkKey = "draft-backup:" + pathname
@@ -231,7 +231,7 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
   const { ChangeSet, StateEffect, StateField, Transaction, EditorView, Decoration, WidgetType, undo, redo, liveCompartment } = CM
   const view = ed.view
 
-  // Snapshot original full-page state BEFORE entering live mode (13.5, 13.6, 13.8).
+  // Snapshot original full-page state BEFORE entering live mode.
   const origFullText = ed.text()
   const origBase = ed.form?.elements?.base?.value || "0"
   const origDirty = ed.dirty
@@ -239,7 +239,7 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
   try { storedDraft = JSON.parse(globalThis.localStorage?.getItem(ed.key) || "null") } catch {}
   const hasStoredDraft = Boolean(storedDraft && storedDraft.text && storedDraft.text !== origFullText)
 
-  // 13.8: If joining an existing room while the editor has unsaved local edits (or a stored draft),
+  // If joining an existing room while the editor has unsaved local edits (or a stored draft),
   // ask before replacing the editor view and keep a backup copy under a separate storage key.
   if ((origDirty || hasStoredDraft) && roomKey) {
     const ok = globalThis.confirm(
@@ -269,7 +269,7 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
   if (!startRes.ok) throw new Error(await startRes.text() || "Failed to start live session.")
   const init = await startRes.json()
 
-  // 13.8: Even if started via toolbar button ("Live"), if an existing room was joined
+  // Even if started via toolbar button ("Live"), if an existing room was joined
   // (created === false) and the user had unsaved edits that differ from the room text,
   // back them up and confirm before replacing the editor view.
   if (!init.created && (origDirty || hasStoredDraft) && !roomKey) {
@@ -407,7 +407,7 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
   const prevDetailsHidden = detailsEl ? detailsEl.hidden : false
   if (detailsEl) detailsEl.hidden = true
 
-  // 13.5: During a live session, intercept normal form Save / Publish / Ctrl+S so both
+  // During a live session, intercept normal form Save / Publish / Ctrl+S so both
   // save the live version instead of submitting a section fragment to /w/<page>.
   const onFormSubmit = e => {
     if (closed) return
@@ -492,7 +492,7 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
   }
 
   const saveVersion = async (endRoom) => {
-    // 13.7: Never save while edits are unsent or refused!
+    // Never save while edits are unsent or refused!
     // Wait for what is typed up to now, and not for what somebody goes on typing.
     const last = ot.nextSeq, sent = () => !ot.hasUnsent() || [...ot.ackedSeqs].some(n => n >= last)
     for (let i = 0; i < 60 && !sent() && !pushBlocked; i++) {
@@ -682,7 +682,7 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
         clearTimeout(gone)
         gone = setTimeout(() => { if (!ending) teardown("Live session ended.", { skipLeave: true, restorePage: true }) }, 3000)
       } else {
-        // 13.7: Surface refusal clearly, keep unsent edits & local backup, and stop
+        // Surface refusal clearly, keep unsent edits & local backup, and stop
         // spinning until the user modifies the text (so Save cannot silently drop edits).
         const errTxt = (await r.text()).trim() || `Edit refused (${r.status}).`
         ot.rejectInflight(payload.seq)
@@ -693,7 +693,7 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
         try { localStorage.setItem("draft-live:" + init.key, view.state.doc.toString()) } catch {}
       }
     } catch {
-      // Transient network blip: keep the SAME seq so retry is idempotent (13.10).
+      // Transient network blip: keep the SAME seq so retry is idempotent.
       networkErr = true
       ot.onNetworkError(payload.seq)
       lastPushErr = "Reconnecting…"
@@ -726,7 +726,7 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
     }
   })
 
-  // 13.6 + 13.18: Pause whole-page server draft autosave (ed.live = true) and clear
+  // Pause whole-page server draft autosave (ed.live = true) and clear
   // ed's separate YAML head box via ed.put(base, "") BEFORE loading init.text into
   // CodeMirror, so a whole-page room never doubles its `---` frontmatter or overwrites drafts!
   ed.live = true

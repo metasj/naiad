@@ -1,4 +1,4 @@
-// Lightweight editor hook for mod/live (Task 1 10% shared brainstorming scratchpad).
+// The button Live in the editor.
 // Zero collab logic runs until someone clicks "Live" or joins an active room;
 // the OT client & cursor UI live in lazy-loaded /s/static/live.js.
 import {Compartment, ChangeSet, StateEffect, StateField, Transaction} from "@codemirror/state"
@@ -15,7 +15,7 @@ const CM = {ChangeSet, StateEffect, StateField, Transaction, EditorView, Decorat
 let activeLive = null
 
 // Skip fenced code blocks (``` / ~~~) and preserve 1-based ## / ### heading indices
-// matching sections.go so duplicate headings resolve deterministically (13.4, 13.16).
+// matching sections.go so duplicate headings resolve deterministically.
 function listHeadings(doc) {
   const out = []
   let fenceChar = "", fenceLen = 0, idx = 0
@@ -101,7 +101,7 @@ hooks.buttons.push({
 })
 
 // Silently check whether an active live session OR preserved unsaved live draft exists on this page,
-// hide Live on single-section edit forms (13.18), and offer pre-live draft backup recovery (13.19).
+// hide Live on single-section edit forms, and offer pre-live draft backup recovery.
 hooks.start.push(ed => {
   if (ed.form?.elements?.section) {
     const lb = document.querySelector("#tb [data-do=live]")
