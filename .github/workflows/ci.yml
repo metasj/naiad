@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  push:
+    branches: [main, all]
+  pull_request:
+    branches: [main, all]
+
+permissions:
+  contents: read
+
+jobs:
+  go-and-node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ed/package-lock.json
+
+      - name: Install editor dependencies
+        run: (cd ed && npm ci)
+
+      - name: Run Node editor & module unit tests
+        run: |
+          shopt -s nullglob
+          tests=(ed/*.test.js ed/*.test.mjs)
+          if [ ${#tests[@]} -gt 0 ]; then
+            node --test "${tests[@]}"
+          fi
+
+      - name: Build Naiad (spring and all)
+        run: |
+          sh build.sh spring
+          sh build.sh
+
+      - name: Run Go test suite
+        run: go test -tags sqlite_fts5 ./...
+
+      # With -race the second process that lays out long pages runs into its time limit, so only
+      # the parts where requests meet in memory are run with it.
+      - name: Run the concurrent parts with the race detector
+        run: go test -race -tags sqlite_fts5 -run 'TestLive|TestUploads|TestGCFiles|TestT3|TestDerived' ./...
+
+  browser-smoke:
+    runs-on: ubuntu-latest
+    needs: go-and-node
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ed/package-lock.json
+
+      - name: Set up Python & Playwright (Chromium, Firefox, WebKit)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Playwright browsers
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium firefox webkit
+
+      - name: Build Naiad binary
+        run: |
+          (cd ed && npm ci)
+          sh build.sh
+
+      - name: Run 3-engine smoke test (Chromium, Firefox, WebKit)
+        run: |
+          python - <<'PY'
+          import os, subprocess, tempfile, time, urllib.request
+          from playwright.sync_api import sync_playwright
+
+          with tempfile.TemporaryDirectory() as td:
+              db = os.path.join(td, "ci.db")
+              imp = os.path.join(td, "seed")
+              os.makedirs(imp, exist_ok=True)
+              with open(os.path.join(imp, "index.md"), "w", encoding="utf-8") as f:
+                  f.write("# CI Wiki\n\n| County | Yield |\n| --- | --- |\n| Lothian | 42 |\n| Fife | 38 |\n")
+              subprocess.run(["./naiad", "-db", db, "import", imp], check=True)
+              port = 18899
+              proc = subprocess.Popen(["./naiad", "-db", db, "-addr", f"127.0.0.1:{port}", "serve"])
+              try:
+                  base = f"http://127.0.0.1:{port}"
+                  for _ in range(40):
+                      try:
+                          urllib.request.urlopen(base + "/s/login", timeout=0.5)
+                          break
+                      except Exception:
+                          time.sleep(0.1)
+                  with sync_playwright() as p:
+                      for eng in ("chromium", "firefox", "webkit"):
+                          br = getattr(p, eng).launch(headless=True)
+                          pg = br.new_page()
+                          errs = []
+                          pg.on("pageerror", lambda e: errs.append(str(e)))
+                          pg.goto(base + "/w/index")
+                          pg.wait_for_selector("table.tbl-sortable", timeout=8000)
+                          assert pg.locator(".tbl-exp-btn").count() >= 2, f"{eng}: missing table export buttons"
+                          assert not errs, f"{eng} pageerrors: {errs}"
+                          print(f"[ok] {eng} smoke passed")
+                          br.close()
+              finally:
+                  proc.terminate()
+                  proc.wait(timeout=3)
+          PY

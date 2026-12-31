@@ -26,7 +26,8 @@ setInner(()=>[keymap.of([saveKey,...marks(),...defaultKeymap.filter(k=>k.key!="E
 setOnCell(on=>$("tb").classList.toggle("cell",on))
 const visual=()=>[look,inlinePreview(),blocks(),hooks.visual.map(f=>f())], source=()=>[look,EditorView.editorAttributes.of({class:"source"})]
 const mode=new Compartment()
-const key="draft:"+location.pathname
+const secParam=form.elements.section?.value||""
+const key="draft:"+location.pathname+(secParam?"#s="+secParam:"")
 let plain=false, dirty=false, sending=false
 const changed=()=>{dirty=true;clearTimeout(changed.t);changed.t=setTimeout(()=>{if(dirty)try{localStorage.setItem(key,JSON.stringify({base:form.elements.base.value,text:text()}))}catch{}},300);for(const f of hooks.changed)f(ed)}
 

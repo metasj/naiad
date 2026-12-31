@@ -817,13 +817,30 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, p.Text)
 	case q.Has("edit"):
 		if u == nil {
-			http.Redirect(w, r, "/s/login?next="+url.QueryEscape(r.URL.EscapedPath()+"?edit"), http.StatusSeeOther)
+			next := r.URL.EscapedPath() + "?edit"
+			if sec := q.Get("section"); sec != "" {
+				next += "&section=" + url.QueryEscape(sec)
+			}
+			http.Redirect(w, r, "/s/login?next="+url.QueryEscape(next), http.StatusSeeOther)
 			return
 		}
 		if missing {
 			p.Text = startText(s.Store, p.Title)
 		}
-		s.html(w, r, "edit", p.Title, map[string]any{"P": p, "Base": p.Rev})
+		data := map[string]any{"P": p, "Base": p.Rev}
+		if secSpec := q.Get("section"); secSpec != "" && !missing {
+			if sec, ok := findSection(p.Text, secSpec); ok {
+				part := *p
+				part.Text = p.Text[sec.Start:sec.End]
+				data["P"] = &part
+				data["EditSection"] = strconv.Itoa(sec.Index)
+				data["EditSectionTitle"] = sec.Title
+				if sec.Index > 0 && sec.Title != "" {
+					data["Summary"] = "/* " + sec.Title + " */ "
+				}
+			}
+		}
+		s.html(w, r, "edit", p.Title, data)
 	case q.Has("history"):
 		type row struct {
 			ID, Time, Size  int64
@@ -890,6 +907,9 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			fail(w, err)
 			return
+		}
+		if u != nil && !missing && !p.Deleted && rev == p.Rev {
+			body = addSectionEditLinks(body, pageURL(p.Title), listSections(p.Text))
 		}
 		back, _, err := s.linked(p, 0, 1)
 		if err != nil {
@@ -1075,6 +1095,28 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 	}
 	b, _ := strconv.ParseInt(base, 10, 64)
 	text = strings.ToValidUTF8(text, "\uFFFD")
+	var anchor string
+	if secSpec := form.Get("section"); secSpec != "" && r.Method == "POST" {
+		cur, err := s.find(r.PathValue("title"))
+		if err != nil || cur.Deleted {
+			http.Error(w, "This page no longer exists.", http.StatusNotFound)
+			return
+		}
+		baseText, err := s.baseText(cur.ID, cur.Rev, b)
+		if err != nil {
+			http.Error(w, "Someone changed this page before you saved. Reload and try again.", http.StatusConflict)
+			return
+		}
+		sec, ok := findSection(baseText, secSpec)
+		if !ok {
+			http.Error(w, "That section was not found in the version you edited.", http.StatusConflict)
+			return
+		}
+		text = spliceSection(baseText, sec, text)
+		if editedID := headingIDAt(text, sec.Start, sec.ID); editedID != "" {
+			anchor = "#" + editedID
+		}
+	}
 	var p *Page
 	var err error
 	for _, m := range modules {
@@ -1110,13 +1152,14 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		dest := pageURL(p.Title) + anchor
 		w.Header().Set("ETag", fmt.Sprintf(`"%d"`, p.Rev))
-		w.Header().Set("X-Page", pageURL(p.Title))
+		w.Header().Set("X-Page", dest)
 		if r.Method == "PUT" || r.Header.Get("X-Editor") != "" {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		http.Redirect(w, r, pageURL(p.Title), http.StatusSeeOther)
+		http.Redirect(w, r, dest, http.StatusSeeOther)
 	}
 }
 

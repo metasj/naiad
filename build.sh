@@ -6,8 +6,8 @@
 set -eu
 cd "$(dirname "$0")"
 all=$(cd mods && ls -d */ 2>/dev/null | tr -d / || true)
-spring="refs images undo rename changes"
-stream="$spring history subwikis tags notes batch reports"
+spring="refs images undo rename changes tables sheets video notes"
+stream="$spring history subwikis tags batch reports"
 want=
 for m in ${*:-$all}; do
     case $m in

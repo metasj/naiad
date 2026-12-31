@@ -1,11 +1,17 @@
 // Video embeds in the visual editor: ![[talk.webm#t=10,30|480|loop|muted|crop=80,45,480,270]],
 // with a compact options popup and lazy-loaded timeline trimmer + frame cropper (/s/static/videdit.js).
-import {Decoration, WidgetType} from "@codemirror/view"
+import {Compartment, StateEffect, StateField} from "@codemirror/state"
+import {EditorView, Decoration, WidgetType} from "@codemirror/view"
 import {hooks} from "../../ed/hooks.js"
 import {open, close, button, el} from "../../ed/popup.js"
 import "./editor.css"
 
-const VIDEO = /^!\[\[([^\]|#\n]+\.(?:webm|mp4|ogv|ogg))(?:#([^\]|\n]*))?((?:\|[^\]|\n]*)*)\]\]\s*$/i
+const vttCompartment = new Compartment()
+hooks.always.push(() => vttCompartment.of([]))
+
+const VTT_PAGE_RE = /^(.+\.(webm|mp4|ogv|ogg|opus|mp3|m4a|wav))\.(chapters|[a-z]{2,3}(?:-[a-z0-9]{2,8})*)\.(vtt|srt)$/i
+const AUDIO_EXT = /\.(ogg|opus|mp3|m4a|wav)$/i
+const VIDEO = /^!\[\[([^\]|#\n]+\.(?:webm|mp4|ogv|ogg|opus|mp3|m4a|wav))(?:#([^\]|\n]*))?((?:\|[^\]|\n]*)*)\]\]\s*$/i
 const CAPTION = /^\*(?![*\s]).*[^*\s]\*\s*$/
 const SIZES = [["", "Default (640px)"], ["|800", "Large (800px)"], ["|480", "Medium (480px)"], ["|320", "Small (320px)"]]
 const PLACES = [["", "In the middle"], ["|right", "At the right"], ["|left", "At the left"]]
@@ -82,7 +88,7 @@ function change(view, rect, b) {
       const curExtra = [...st.rest]
       if (loopChk.i.checked) curExtra.unshift("loop")
       if (mutedChk.i.checked) curExtra.unshift("muted")
-      const isAudio = /\.ogg$/i.test(b.file)
+      const isAudio = AUDIO_EXT.test(b.file)
       const res = await mod.openVideoEditor({
         file: b.file,
         videoURL: "/f/" + encodeURIComponent(b.file),
@@ -143,7 +149,7 @@ class VideoWidget extends WidgetType {
     card.title = "Click to resize, loop, mute, trim timeline, or crop frame"
 
     const st = splitFlags(b.extra)
-    if (!/\.ogg$/i.test(b.file)) {
+    if (!AUDIO_EXT.test(b.file)) {
       const thumb = el("div", "vpic-thumb")
       const img = el("img")
       const posterFile = st.poster || (b.file + ".poster.jpg")
@@ -216,4 +222,21 @@ hooks.kinds.push({
   },
   widget: b => new VideoWidget(b),
   lines: b => b.cap ? [Decoration.line({class: "caption", attributes: b.side ? {style: `width:${b.px || 320}px;${b.side == "right" ? "margin-left:auto" : ""}`} : {}}).range(b.cap.from)] : [],
+})
+
+hooks.start.push(ed => {
+  const title = ed.form?.dataset?.title || ""
+  if (!VTT_PAGE_RE.test(title)) return
+  const vttURL = "/s/static/vttedit.js"
+  import(vttURL)
+    .then(mod => {
+      const info = mod.parseVttPageTitle(title)
+      if (!info) return
+      mod.mountVttEditor({
+        ed,
+        CM: {StateEffect, StateField, Decoration, EditorView, vttCompartment},
+        info,
+      })
+    })
+    .catch(() => {})
 })

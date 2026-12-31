@@ -178,6 +178,38 @@ table.tbl-sortable tr.tbl-total > td {
   background: light-dark(#eceff1, #2a3136);
 }
 
+.tbl-bar-slim {
+  justify-content: flex-end;
+  margin: 0.6em 0 -0.65em;
+}
+
+.tbl-export {
+  display: inline-flex;
+  gap: 5px;
+  margin-inline-start: auto;
+}
+
+.tbl-exp-btn {
+  font: 12px/1.25 system-ui, sans-serif;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.tbl-exp-btn:hover,
+.tbl-exp-btn:focus-visible {
+  color: var(--fg);
+  border-color: var(--link);
+  background: light-dark(#f2f6fb, #1d2732);
+}
+
+@media print {
+  .tbl-bar { display: none; }
+}
+
 table.tbl-grouped tr.tbl-group-row > td {
   background: light-dark(#eef2f5, #22292f);
   font-family: system-ui, sans-serif;

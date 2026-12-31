@@ -65,6 +65,8 @@ func draftData(s *Server, _ *http.Request, u *User, page string, d map[string]an
 		}
 		if m, e := s.mine(u.Name, p.Title); e == nil && !m.Gone {
 			d["Mine"], d["Base"], p.Text = m, m.Base, m.Text
+			delete(d, "EditSection") // the draft is one of the whole page, so all of it is edited
+			delete(d, "Summary")
 		}
 	case "history":
 		d["Mine"], err = s.draftsOf(d["P"].(*Page).Title)

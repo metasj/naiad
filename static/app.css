@@ -16,3 +16,10 @@ p,h1,h2,h3,h4,h5,h6,li,td,th{unicode-bidi:plaintext}
 article>*{content-visibility:auto;contain-intrinsic-size:auto 6em}
 /* A link out of the subwiki that the page is in. */
 a.out::after{content:"↗";font-size:.7em;vertical-align:super;color:var(--dim)}nav a.in::before{content:"› ";color:var(--dim)}
+/* Section edit links: CSS-generated label keeps heading textContent and copy-paste clean; large touch targets on mobile. */
+.sec-edit{display:inline-flex;align-items:center;margin-inline-start:.45em;padding:2px 6px;border-radius:4px;font:400 .72em/1.2 system-ui,sans-serif;color:var(--dim);opacity:.5;vertical-align:middle;text-decoration:none}
+.sec-edit::before{content:"edit"}
+h2:hover .sec-edit,h3:hover .sec-edit,.sec-edit:focus-visible{opacity:1;color:var(--link);background:light-dark(#eef4fb,#1d2b3a);text-decoration:none}
+.sec-bar{margin:0 0 8px;padding:4px 8px;border:1px solid var(--line);border-radius:6px;font:13.5px/1.4 system-ui,sans-serif}
+@media(hover:none){.sec-edit{opacity:.85;min-height:32px;padding:4px 9px}}
+@media print{.sec-edit{display:none}}
