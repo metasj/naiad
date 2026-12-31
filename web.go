@@ -641,12 +641,11 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			p.Text = "# " + p.Title + "\n\n"
 		}
 		at, _ := strconv.Atoi(q.Get("edit"))
-		if s.rooms.has(p.Title) { // join the others, who have the whole page open
-			at = 0
-		}
 		from, to := section(p.Text, at)
+		here := place{p.Rev, at, len(p.Text) - to}
+		key, _, _ := s.roomOf(p.Title, here)
 		p.Text = p.Text[from:to]
-		s.html(w, r, "edit", p.Title, map[string]any{"P": p, "At": at})
+		s.html(w, r, "edit", p.Title, map[string]any{"P": p, "At": at, "Tail": here.Tail, "Live": strings.Join(s.rooms.in(key), ", "), "Join": q.Has("live")})
 	case q.Has("history"):
 		type row struct {
 			ID, Time, Size  int64
@@ -719,7 +718,12 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusNotFound)
 		}
-		s.html(w, r, "view", p.Title, map[string]any{"P": p, "Body": body, "Tags": tags, "Back": back, "Missing": missing, "Old": rev != p.Rev,
+		var writing []string
+		at := 0
+		if s.user(r) != nil && !p.Deleted {
+			writing, at = s.rooms.at(p.Title)
+		}
+		s.html(w, r, "view", p.Title, map[string]any{"Writing": strings.Join(writing, ", "), "At": at, "P": p, "Body": body, "Tags": tags, "Back": back, "Missing": missing, "Old": rev != p.Rev,
 			"Rev": rev, "Heading": !strings.HasPrefix(strings.TrimLeft(pageBody, " \t\r\n"), "# ")})
 	}
 }
@@ -854,6 +858,7 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 		text, base, comment = r.PostFormValue("text"), r.PostFormValue("base"), r.PostFormValue("comment")
 	}
 	b, _ := strconv.ParseInt(base, 10, 64)
+	live, part := r.PostFormValue("live"), text
 	if at, _ := strconv.Atoi(r.PostFormValue("at")); at > 1 && r.Method == "POST" { // one section: put it back into the page it is from
 		whole, err := s.version(r.PathValue("title"), b)
 		if err != nil {
@@ -861,12 +866,14 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		from, to := section(whole, at)
+		if tail := r.PostFormValue("tail"); live != "" && tail != "" { // new headings may have been written since
+			to = max(from, len(whole)-number(tail))
+		}
 		if text = strings.TrimRight(text, " \t\r\n"); text != "" {
 			text += "\n\n"
 		}
 		text = whole[:from] + text + whole[to:]
 	}
-	live := r.PostFormValue("live")
 	if with := s.rooms.writers(live, u.Name); with != "" {
 		comment = strings.TrimSpace(comment + " (" + with + ")")
 	}
@@ -881,7 +888,7 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		fail(w, err)
 	default:
-		s.rooms.saved(live, u.Name, p, merged)
+		s.rooms.saved(live, u.Name, part, p, merged)
 		w.Header().Set("ETag", fmt.Sprintf(`"%d"`, p.Rev))
 		w.Header().Set("X-Page", pageURL(p.Title))
 		if merged && live != "" {

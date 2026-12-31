@@ -1,6 +1,7 @@
 package main
 
-// Writing together. Everyone who has the editor of a page open is in one room: each sees what the others type, and where.
+// Writing together. Who presses Live in the editor opens a room for the page, or for one section of it, and others can join:
+// each sees what the others type, and where.
 // The server only puts the changes in order and passes them on; the browsers fit them together (ed/live.js). Nothing here is
 // stored: a page changes when somebody saves it, and a room is gone a minute after the last one leaves.
 
@@ -30,13 +31,31 @@ type seat struct {
 }
 
 type room struct {
-	id          string
-	first, base int64             // the version everyone started from, and the one saved last
+	id, title   string
+	first, base place             // what everyone started from, and what was saved last
 	steps       []json.RawMessage // [who, changes]
 	size        int
 	seats       map[string]*seat
 	wrote       map[string]bool
 	empty       *time.Timer
+}
+
+// place is a text in the wiki: a version of a page, or the section of it that starts at a line and has so many bytes after it.
+type place struct {
+	Base     int64 `json:"base"`
+	At, Tail int
+}
+
+func (s *Server) textAt(title string, p place) (string, error) {
+	if p.Base == 0 {
+		return "# " + title + "\n\n", nil // as the editor of a new page starts
+	}
+	whole, err := s.version(title, p.Base)
+	if err != nil {
+		return "", err
+	}
+	from, _ := section(whole, p.At)
+	return whole[from:max(from, len(whole)-p.Tail)], nil
 }
 
 type rooms struct {
@@ -56,6 +75,15 @@ func (o *room) tell(msg map[string]any) {
 	}
 }
 
+// who names everyone in the room by seat: one account may have several.
+func (o *room) who() map[string]string {
+	in := map[string]string{}
+	for id, c := range o.seats {
+		in[id] = c.name
+	}
+	return in
+}
+
 func (o *room) names() []string {
 	in := map[string]bool{}
 	for _, c := range o.seats {
@@ -64,19 +92,32 @@ func (o *room) names() []string {
 	return slices.Sorted(maps.Keys(in))
 }
 
-func (s *Server) roomOf(r *http.Request) (key string, rev int64) {
-	key = cleanTitle(r.FormValue("title"))
-	if p, err := s.find(key); err == nil {
-		return p.Title, p.Rev
+// roomOf names the room for a page, or for the section with this heading.
+func (s *Server) roomOf(title string, p place) (key, text string, err error) {
+	if text, err = s.textAt(title, p); err != nil || p.At < 2 {
+		return title, text, err
 	}
-	return key, 0
+	whole, err := s.version(title, p.Base)
+	if err != nil {
+		return "", "", err
+	}
+	head, _, _ := strings.Cut(text, "\n")
+	from, _ := section(whole, p.At)
+	return fmt.Sprintf("%s\n%s\n%d", title, head, strings.Count("\n"+whole[:from], "\n"+head+"\n")), text, nil
 }
+
+func number(s string) int { n, _ := strconv.Atoi(s); return n }
 
 // sit gives an editor its place in the room of a page, and every change since the room was opened.
 func (s *Server) sit(w http.ResponseWriter, r *http.Request) {
 	u, me := s.user(r), r.FormValue("me")
-	key, rev := s.roomOf(r)
-	if u == nil || me == "" || len(me) > 40 || !validTitle(key) {
+	title := cleanTitle(r.FormValue("title"))
+	if p, err := s.find(title); err == nil {
+		title = p.Title
+	}
+	at := place{int64(number(r.FormValue("base"))), number(r.FormValue("at")), number(r.FormValue("tail"))}
+	key, _, err := s.roomOf(title, at)
+	if u == nil || me == "" || len(me) > 40 || !validTitle(title) || err != nil {
 		http.Error(w, "Sign in first.", http.StatusNoContent) // 204 also tells the browser not to try again
 		return
 	}
@@ -95,7 +136,7 @@ func (s *Server) sit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if o == nil {
-		o = &room{id: secret()[:12], first: rev, base: rev, seats: map[string]*seat{}, wrote: map[string]bool{}}
+		o = &room{id: secret()[:12], title: title, first: at, base: at, seats: map[string]*seat{}, wrote: map[string]bool{}}
 		if s.rooms.open == nil {
 			s.rooms.open = map[string]*room{}
 		}
@@ -110,16 +151,16 @@ func (s *Server) sit(w http.ResponseWriter, r *http.Request) {
 	}
 	c := &seat{u.Name, make(chan []byte, 256)}
 	o.seats[me] = c
-	hello := map[string]any{"id": o.id, "base": o.base, "v": 0, "steps": slices.Clone(o.steps)}
+	hello := map[string]any{"id": o.id, "place": o.base, "first": strconv.FormatInt(o.first.Base, 10), "v": 0, "steps": append([]json.RawMessage{}, o.steps...)}
 	first := o.first
-	o.tell(map[string]any{"who": o.names()})
+	o.tell(map[string]any{"who": o.who()})
 	s.rooms.Unlock()
 	defer func() {
 		s.rooms.Lock()
 		defer s.rooms.Unlock()
 		if o.seats[me] == c {
 			delete(o.seats, me)
-			o.tell(map[string]any{"who": o.names(), "left": me})
+			o.tell(map[string]any{"who": o.who(), "left": me})
 		}
 		if len(o.seats) == 0 && o.empty == nil {
 			o.empty = time.AfterFunc(roomStays, func() {
@@ -131,19 +172,17 @@ func (s *Server) sit(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}()
-	if first > 0 {
-		text, err := s.version(key, first)
-		if err != nil {
-			return
-		}
-		hello["text"] = text
+	if hello["text"], err = s.textAt(title, first); err != nil {
+		return
 	}
 	b, _ := json.Marshal(hello)
 	ctl := http.NewResponseController(w)
 	ctl.SetReadDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
-	for beat := time.NewTicker(25 * time.Second); ; {
+	beat := time.NewTicker(25 * time.Second)
+	defer beat.Stop()
+	for {
 		ctl.SetWriteDeadline(time.Now().Add(20 * time.Second))
 		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil || ctl.Flush() != nil {
 			return
@@ -165,11 +204,10 @@ func (s *Server) sit(w http.ResponseWriter, r *http.Request) {
 // typed takes changes made to version v of the room's text, if nobody was faster, or the place of a cursor.
 func (s *Server) typed(w http.ResponseWriter, r *http.Request) {
 	u, me := s.user(r), r.PostFormValue("me")
-	key, _ := s.roomOf(r)
 	s.rooms.Lock()
 	defer s.rooms.Unlock()
-	o := s.rooms.open[key]
-	if u == nil || o == nil || o.id != r.PostFormValue("id") || o.seats[me] == nil || o.seats[me].name != u.Name {
+	key, o := s.rooms.find(r.PostFormValue("id"))
+	if u == nil || o == nil || o.seats[me] == nil || o.seats[me].name != u.Name {
 		http.Error(w, "This room is closed.", http.StatusGone)
 		return
 	}
@@ -179,8 +217,8 @@ func (s *Server) typed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if base, err := strconv.ParseInt(r.PostFormValue("base"), 10, 64); err == nil { // the room has taken in an edit from outside
-		o.base = base
-		o.tell(map[string]any{"base": base})
+		o.base.Base = base
+		o.tell(map[string]any{"place": o.base})
 		return
 	}
 	var steps []json.RawMessage
@@ -228,41 +266,77 @@ func (h *rooms) shutAll() {
 	}
 }
 
+func (h *rooms) find(id string) (string, *room) {
+	for key, o := range h.open {
+		if o.id == id {
+			return key, o
+		}
+	}
+	return "", nil
+}
+
 // writers names the others who typed in the room a text is saved from.
 func (h *rooms) writers(id, me string) string {
 	h.Lock()
 	defer h.Unlock()
-	for _, o := range h.open {
-		if o.id == id && id != "" {
-			names := slices.DeleteFunc(slices.Sorted(maps.Keys(o.wrote)), func(n string) bool { return n == me })
-			if len(names) > 0 {
-				return "with " + strings.Join(names, ", ")
-			}
+	if _, o := h.find(id); o != nil {
+		names := slices.DeleteFunc(slices.Sorted(maps.Keys(o.wrote)), func(n string) bool { return n == me })
+		if len(names) > 0 {
+			return "with " + strings.Join(names, ", ")
 		}
 	}
 	return ""
 }
 
-// saved tells a room that its text is now a version of the page, so that the next save starts from there.
-// If somebody outside changed the page too, the browser that saved first brings that change into the room (settle in ed/live.js).
-func (h *rooms) saved(id, name string, p *Page, merged bool) {
+// saved tells a room that its text (part) is now in a version of the page, so that the next save starts from there.
+// If somebody outside changed the page too, a room for a section looks for its text again, and in a room for the page
+// the browser that saved brings the change in (merged in ed/live.js).
+func (h *rooms) saved(id, name, part string, p *Page, merged bool) {
 	h.Lock()
 	defer h.Unlock()
-	for _, o := range h.open {
-		if o.id == id && id != "" {
-			msg := map[string]any{"saved": name}
-			if !merged {
-				o.base = p.Rev
-				head, _ := split(p.Text)
-				msg["base"], msg["head"] = p.Rev, head
-			}
-			o.tell(msg)
+	key, o := h.find(id)
+	if o == nil {
+		return
+	}
+	msg := map[string]any{"saved": name, "rev": p.Rev}
+	if merged && o.base.At > 1 {
+		if part = strings.TrimSpace(part); strings.Count(p.Text, part) != 1 {
+			h.shut(key)
+			return
+		}
+		from := strings.Index(p.Text, part)
+		_, body := split(p.Text)
+		before := len(p.Text) - len(body)
+		rest := strings.TrimPrefix(strings.TrimPrefix(p.Text[from+len(part):], "\n"), "\n")
+		o.base.At, o.base.Tail, merged = 1+strings.Count(p.Text[before:from], "\n"), len(rest), false
+	}
+	if !merged {
+		o.base.Base = p.Rev
+		msg["place"] = o.base
+		if o.base.At < 2 {
+			msg["head"], _ = split(p.Text)
 		}
 	}
+	o.tell(msg)
 }
 
-func (h *rooms) has(key string) bool {
+// at tells who is writing in the rooms of a page, and which part has a room. The page itself comes first.
+func (h *rooms) at(title string) (names []string, at int) {
 	h.Lock()
 	defer h.Unlock()
-	return h.open[key] != nil
+	for key, o := range h.open {
+		if n := o.names(); o.title == title && len(n) > 0 && (names == nil || key == title) {
+			names, at = n, o.base.At
+		}
+	}
+	return
+}
+
+func (h *rooms) in(key string) []string {
+	h.Lock()
+	defer h.Unlock()
+	if o := h.open[key]; o != nil {
+		return o.names()
+	}
+	return nil
 }

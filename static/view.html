@@ -1,4 +1,5 @@
 {{template "head" .}}{{if .Old}}<p class="dim">Older version. <a href="{{url .P.Title}}">See the current one</a>.</p>{{end}}{{if .P.Deleted}}<form method="post" action="/s/deleted" class="bar"><input type="hidden" name="title" value="{{.P.Title}}">Deleted. Only admins can read this. <button name="do" value="restore">Restore this page</button></form>{{end}}
+{{if .Writing}}<p class="dim">{{.Writing}} writing here now. <a href="{{url .P.Title}}?edit{{if gt .At 1}}={{.At}}{{end}}&amp;live">Join</a></p>{{end}}
 <article>{{if .Heading}}<h1>{{.P.Title}}</h1>{{end}}{{.Body}}</article>
 {{if .Missing}}<p>No page here yet. <a href="{{url .P.Title}}?edit">Write it</a>.</p>{{end}}
 <footer>{{if .Tags}}<div>Tags: {{range .Tags}}<a href="/s/list/tag/{{inpath .}}">{{.}}</a> {{end}}</div>{{end}}{{if .Back}}<div><a href="/s/list/links/{{inpath .P.Title}}">What links here</a></div>{{end}}</footer>{{template "foot" .}}

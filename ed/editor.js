@@ -46,10 +46,14 @@ const view=new EditorView({doc:body,selection:{anchor:blank<0?body.length:blank}
 const name=()=>form.elements.at&&view.state.doc.line(1).text.replace(/^#+ +/,"").trim().replace(/ /g,"_"), was=name() // the heading of a section, to come back to
 area.hidden=true; view.focus(); meta.oninput=()=>{showTags();changed()}
 globalThis.naiadEditor={view,text}
-let last=""
-const room=form.elements.live&&live({view,form,cut,setHead,headTouched:()=>meta.value!=shown,untouched:()=>!dirty,who(names,saved){
-  const me=form.dataset.me, others=Array.isArray(names)?names.filter(n=>n!=me):0
-  $("who").textContent=others?(others.length?"Writing with "+others.join(", "):"")+(last=saved&&saved!=me?` ${saved} saved the page.`:last):names}})
+let seen=""
+const button=$("join"), join=button.textContent
+const room=live({view,form,cut,setHead,headTouched:()=>meta.value!=shown,dirty:()=>dirty,
+  who(names,saved){if(saved)seen=` ${saved} saved the page.`;button.textContent="Leave live"
+    $("who").textContent=(names.length?"Writing with "+names.join(", ")+".":"Live. Others can join from the page.")+seen},
+  over(why){button.textContent=join;$("who").textContent=why;seen=""}})
+button.onclick=()=>{leave();room.on()?room.stop():room.start()}
+if(button.dataset.join=="true") room.start()
 
 // ---- Toolbar
 
@@ -86,14 +90,18 @@ $("style").onchange=e=>{line(e.target.value);e.target.value="?"}
 
 try{const d=JSON.parse(localStorage.getItem(key)); if(d&&d.text!=area.value){
   const b=document.createElement("button");b.type="button";b.textContent="Bring back your unsaved text"
-  b.onclick=()=>{leave();room?.alone("");const [h,t]=cut(d.text);form.elements.base.value=d.base;setHead(h);view.dispatch({changes:{from:0,to:view.state.doc.length,insert:t}});changed();b.remove()};status.append(b)}}catch{}
+  b.onclick=()=>{leave();room.stop();const [h,t]=cut(d.text);form.elements.base.value=d.base;setHead(h);view.dispatch({changes:{from:0,to:view.state.doc.length,insert:t}});changed();b.remove()};status.append(b)}}catch{}
 form.addEventListener("submit",async e=>{
   e.preventDefault(); if(sending) return; sending=true; status.textContent="Saving"
-  await room?.saving()
+  await room.saving()
   area.value=text()
   try{const r=await fetch(form.action,{method:"POST",headers:{"X-Editor":"1"},body:new URLSearchParams(new FormData(form))})
-    if(r.ok){const o=r.headers.get("X-Merged");if(o)await room?.merged(o,()=>fetch(r.headers.get("X-Page")+"?raw").then(r=>r.text())).catch(()=>{})
-      dirty=false;clearTimeout(changed.t);localStorage.removeItem(key);location=r.headers.get("X-Page")+(name()==was?location.hash:"#"+encodeURIComponent(name()));return}
+    if(r.ok){const page=r.headers.get("X-Page"), end=page+(name()==was?location.hash:"#"+encodeURIComponent(name()))
+      dirty=false;clearTimeout(changed.t);localStorage.removeItem(key)
+      if(!room.on()){location=end;return}
+      await room.saved(r.headers.get("ETag").replaceAll('"',""),r.headers.get("X-Merged"),()=>fetch(page+"?raw").then(r=>r.text()))
+      const a=document.createElement("a");a.href=end;a.textContent="Back to the page"
+      status.replaceChildren("Saved at "+new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})+". ",a);sending=false;return}
     status.textContent=await r.text()
   }catch{status.textContent="Not saved: no connection. Your text is kept in this browser."}
   sending=false})

@@ -21,9 +21,15 @@ type peer struct {
 	leave      func() error
 }
 
-func sitDown(t *testing.T, at, title, me, token string) (*peer, map[string]any) {
+func sitDown(t *testing.T, at, title, me, token string, place ...string) (*peer, map[string]any) {
 	t.Helper()
-	r, _ := http.NewRequest("GET", at+"/s/live?"+url.Values{"title": {title}, "me": {me}}.Encode(), nil)
+	q := url.Values{"title": {title}, "me": {me}}
+	for i, k := range []string{"base", "at", "tail"} {
+		if i < len(place) {
+			q.Set(k, place[i])
+		}
+	}
+	r, _ := http.NewRequest("GET", at+"/s/live?"+q.Encode(), nil)
 	r.Header.Set("Authorization", "Bearer "+token)
 	w, err := http.DefaultClient.Do(r)
 	if err != nil {
@@ -82,6 +88,11 @@ func (p *peer) say(title string, f ...string) int {
 	return w.StatusCode
 }
 
+func baseOf(m map[string]any) string {
+	p, _ := m["place"].(map[string]any)
+	return fmt.Sprint(p["base"])
+}
+
 func TestLive(t *testing.T) {
 	s, do := setup(t)
 	srv := httptest.NewServer(s.handler())
@@ -90,17 +101,17 @@ func TestLive(t *testing.T) {
 	w, _ := do("PUT", "/w/Plough", ann, "one\n")
 	rev := strings.Trim(w.Header.Get("ETag"), `"`)
 
-	if p, _ := sitDown(t, srv.URL, "Plough", "x", "nobody"); p != nil {
+	if p, _ := sitDown(t, srv.URL, "Plough", "x", "nobody", rev); p != nil {
 		t.Error("a reader without an account got a seat")
 	}
-	a, hello := sitDown(t, srv.URL, "Plough", "a1", ann)
-	if hello["text"] != "one\n" || fmt.Sprint(hello["base"]) != rev {
+	a, hello := sitDown(t, srv.URL, "Plough", "a1", ann, rev)
+	if hello["text"] != "one\n" || hello["first"] != rev {
 		t.Errorf("hello: %v", hello)
 	}
 	if c := a.say("Plough", "v", "0", "steps", `[[3,[0," two"],1]]`); c != 200 {
 		t.Errorf("first change: %d", c)
 	}
-	b, hello := sitDown(t, srv.URL, "plough", "b1", bo) // capitals don't make another room
+	b, hello := sitDown(t, srv.URL, "plough", "b1", bo, rev) // capitals don't make another room
 	if st, _ := hello["steps"].([]any); b.id != a.id || len(st) != 1 {
 		t.Fatalf("Bo missed what was typed before: %v", hello)
 	}
@@ -134,7 +145,7 @@ func TestLive(t *testing.T) {
 	}
 	w = save(ann, rev, "one two!\n")
 	now := strings.Trim(w.Header.Get("ETag"), `"`)
-	if m := b.hear("saved"); m["saved"] != "Ann" || fmt.Sprint(m["base"]) != now {
+	if m := b.hear("saved"); m["saved"] != "Ann" || baseOf(m) != now {
 		t.Errorf("after a save: %v, want base %s", m, now)
 	}
 	if _, h := do("GET", "/w/Plough?history", "", ""); !strings.Contains(h, "with Bo") {
@@ -144,11 +155,11 @@ func TestLive(t *testing.T) {
 	if w = save(bo, now, "one two!\n\nthree\n"); w.StatusCode != 204 || w.Header.Get("X-Merged") == "" {
 		t.Errorf("save after an edit from outside: %d, merged %q", w.StatusCode, w.Header.Get("X-Merged"))
 	}
-	if m := a.hear("saved"); m["base"] != nil {
+	if m := a.hear("saved"); m["place"] != nil {
 		for m["saved"] != "Bo" {
 			m = a.hear("saved")
 		}
-		if m["base"] != nil {
+		if m["place"] != nil {
 			t.Error("the room skipped the edit from outside")
 		}
 	}
@@ -161,7 +172,7 @@ func TestLive(t *testing.T) {
 		t.Errorf("a room without end: %d", c)
 	}
 	a.hear("shut")
-	if s.rooms.has("Plough") {
+	if s.rooms.in("Plough") != nil {
 		t.Error("the room is still open")
 	}
 }
@@ -173,12 +184,72 @@ func TestLiveSeats(t *testing.T) {
 	k := account(t, s, "Ann", false)
 	do("PUT", "/w/Plough", k, "one\n")
 	for i := range mostSeats {
-		if p, _ := sitDown(t, srv.URL, "Plough", fmt.Sprint("m", i), k); p == nil {
+		if p, _ := sitDown(t, srv.URL, "Plough", fmt.Sprint("m", i), k, "1"); p == nil {
 			t.Fatalf("seat %d refused", i)
 		}
 	}
-	if p, _ := sitDown(t, srv.URL, "Plough", "more", k); p != nil {
+	if p, _ := sitDown(t, srv.URL, "Plough", "more", k, "1"); p != nil {
 		t.Error("one account took more seats than it may")
 	}
 	s.rooms.shutAll()
+}
+
+func TestLiveSection(t *testing.T) {
+	s, do := setup(t)
+	srv := httptest.NewServer(s.handler())
+	t.Cleanup(srv.Close)
+	ann, bo := account(t, s, "Ann", false), account(t, s, "Bo", false)
+	w, _ := do("PUT", "/w/Plough", ann, "Intro\n\n## Notes\n\none\n\n## Use\n\ntwo\n\n## Notes\n\nthree\n")
+	rev := strings.Trim(w.Header.Get("ETag"), `"`)
+	field := func(html, name string) string {
+		_, x, _ := strings.Cut(html, `name="`+name+`" value="`)
+		x, _, _ = strings.Cut(x, `"`)
+		return x
+	}
+	_, page := do("GET", "/w/Plough?edit=3", ann, "")
+	at, tail := field(page, "at"), field(page, "tail")
+	a, hello := sitDown(t, srv.URL, "Plough", "a1", ann, rev, at, tail)
+	if hello["text"] != "## Notes\n\none\n\n" {
+		t.Fatalf("the section: %q", hello["text"])
+	}
+	if _, x := do("GET", "/w/Plough?edit=3", bo, ""); !strings.Contains(x, "Join Ann") {
+		t.Error("the editor of the section does not offer to join")
+	}
+	if _, x := do("GET", "/w/Plough?edit=11", bo, ""); strings.Contains(x, "Join Ann") {
+		t.Error("the other section called Notes leads into the wrong room")
+	}
+	if _, x := do("GET", "/w/Plough", bo, ""); !strings.Contains(x, `?edit=3&amp;live">Join`) {
+		t.Error("the page does not say that somebody writes here")
+	}
+	if _, x := do("GET", "/w/Plough", "", ""); strings.Contains(x, "writing here") {
+		t.Error("readers without an account are told who writes")
+	}
+	// A new heading is written into the section. Saving twice must not double what follows it.
+	save := func(base, at, tail, text string) string {
+		w, b := do("POST", "/w/Plough", ann, url.Values{"text": {text}, "base": {base}, "at": {at}, "tail": {tail}, "live": {a.id}}.Encode(), "Content-Type", "application/x-www-form-urlencoded", "X-Editor", "1")
+		if w.StatusCode != 204 {
+			t.Fatalf("save: %d %s", w.StatusCode, b)
+		}
+		return strings.Trim(w.Header.Get("ETag"), `"`)
+	}
+	now := func() (base, at, tail string) {
+		p := a.hear("place")["place"].(map[string]any)
+		return fmt.Sprint(p["base"]), fmt.Sprint(p["At"]), fmt.Sprint(p["Tail"])
+	}
+	r2 := save(rev, at, tail, "## Notes\n\none\n\n## More\n\nnew\n")
+	b2, at2, t2 := now()
+	r3 := save(b2, at2, t2, "## Notes\n\none\n\n## More\n\nnewer\n")
+	b3, at3, t3 := now()
+	if b2 != r2 || b3 != r3 {
+		t.Errorf("the room is at %s and %s, saved were %s and %s", b2, b3, r2, r3)
+	}
+	// Somebody outside adds lines above. The next save is merged, and the one after it still finds its place.
+	_, x := do("GET", "/w/Plough?raw", "", "")
+	do("PUT", "/w/Plough", bo, "Much\n\nmore\n\n"+x, "If-Match", r3)
+	save(b3, at3, t3, "## Notes\n\none\n\n## More\n\nnewest\n")
+	b4, at4, t4 := now()
+	save(b4, at4, t4, "## Notes\n\none\n\n## More\n\nlast\n")
+	if _, x = do("GET", "/w/Plough?raw", "", ""); x != "Much\n\nmore\n\nIntro\n\n## Notes\n\none\n\n## More\n\nlast\n\n## Use\n\ntwo\n\n## Notes\n\nthree\n" {
+		t.Errorf("after four saves:\n%s", x)
+	}
 }
