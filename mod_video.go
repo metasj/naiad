@@ -38,8 +38,8 @@ import (
 //           with pure-Go WebM / MP4 (box walker + 64 KB streaming moov codec check) / Ogg validation.
 
 var (
-	videoRe       = regexp.MustCompile(`(?i)\.(webm|mp4|ogv|ogg)$`)
-	vttPageRe     = regexp.MustCompile(`(?i)^(.+\.(?:webm|mp4|ogv|ogg))\.([a-z]{2,3}(?:-[a-z0-9]{2,8})?)\.vtt$`)
+	videoRe       = regexp.MustCompile(`(?i)\.(webm|mp4|ogv|ogg|opus|mp3|m4a|wav)$`)
+	vttPageRe     = regexp.MustCompile(`(?i)^(.+\.(?:webm|mp4|ogv|ogg|opus|mp3|m4a|wav))\.([a-z]{2,3}(?:-[a-z0-9]{2,8})?)\.vtt$`)
 	vttTimeRe     = regexp.MustCompile(`^((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})\s+-->\s+((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})(.*)$`)
 	vttUnsafeBlk  = regexp.MustCompile(`(?is)<(?:script|style)\b[^>]*>.*?</(?:script|style)>`)
 	vttTagRe      = regexp.MustCompile(`</?[a-zA-Z!][^>]*>`)
@@ -215,28 +215,59 @@ func validateVideoUpload(f *os.File, filename string, size int64) (uploadCheck, 
 		if len(pr.codecs) > 0 {
 			codecStr = " (" + strings.Join(pr.codecs, ", ") + ")"
 		}
+		ext, mime, tag, kind := ".mp4", "video/mp4", "video", "MP4 video"
+		if strings.HasSuffix(strings.ToLower(filename), ".m4a") {
+			ext, mime, tag, kind = ".m4a", "audio/mp4", "audio", "M4A audio"
+		}
 		return uploadCheck{
-			Ext:     ".mp4",
-			MIME:    "video/mp4",
-			Tag:     "video",
-			Details: fmt.Sprintf("- **Format:** MP4 video%s, %s\n", codecStr, formatBytes(size)),
+			Ext:     ext,
+			MIME:    mime,
+			Tag:     tag,
+			Details: fmt.Sprintf("- **Format:** %s%s, %s\n", kind, codecStr, formatBytes(size)),
 			Meta:    string(meta),
 			Warning: warn,
 		}, true, nil
 	}
 
-	// 3. Ogg (OggS magic)
+	// 3. Ogg / Opus (OggS magic)
 	if len(b) >= 4 && string(b[:4]) == "OggS" {
-		ext, mime, kind := ".ogv", "video/ogg", "Ogg video"
-		if strings.HasSuffix(strings.ToLower(filename), ".ogg") && !bytes.Contains(b, []byte("theora")) {
-			ext, mime, kind = ".ogg", "audio/ogg", "Ogg audio"
+		low := strings.ToLower(filename)
+		ext, mime, tag, kind := ".ogv", "video/ogg", "video", "Ogg video"
+		if bytes.Contains(b, []byte("OpusHead")) || strings.HasSuffix(low, ".opus") {
+			ext, mime, tag, kind = ".opus", "audio/ogg", "audio", "Opus audio"
+		} else if strings.HasSuffix(low, ".ogg") && !bytes.Contains(b, []byte("theora")) {
+			ext, mime, tag, kind = ".ogg", "audio/ogg", "audio", "Ogg audio"
 		}
 		meta, _ := json.Marshal(map[string]any{"container": "ogg"})
 		return uploadCheck{
 			Ext:     ext,
 			MIME:    mime,
-			Tag:     "video",
+			Tag:     tag,
 			Details: fmt.Sprintf("- **Format:** %s, %s\n", kind, formatBytes(size)),
+			Meta:    string(meta),
+		}, true, nil
+	}
+
+	// 4. MP3 (ID3 tag or valid MPEG audio frame sync with .mp3 extension)
+	if len(b) >= 3 && (string(b[:3]) == "ID3" || (strings.HasSuffix(strings.ToLower(filename), ".mp3") && b[0] == 0xFF && (b[1]&0xE0) == 0xE0 && (b[1]&0x18) != 0x08 && (b[1]&0x06) != 0x00)) {
+		meta, _ := json.Marshal(map[string]any{"container": "mp3"})
+		return uploadCheck{
+			Ext:     ".mp3",
+			MIME:    "audio/mpeg",
+			Tag:     "audio",
+			Details: fmt.Sprintf("- **Format:** MP3 audio, %s\n", formatBytes(size)),
+			Meta:    string(meta),
+		}, true, nil
+	}
+
+	// 5. WAV (RIFF....WAVE)
+	if len(b) >= 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WAVE" {
+		meta, _ := json.Marshal(map[string]any{"container": "wav"})
+		return uploadCheck{
+			Ext:     ".wav",
+			MIME:    "audio/wav",
+			Tag:     "audio",
+			Details: fmt.Sprintf("- **Format:** WAV audio, %s\n", formatBytes(size)),
 			Meta:    string(meta),
 		}, true, nil
 	}
@@ -728,7 +759,10 @@ func (vr videoRenderer) resolveVideo(target string) (canonName, mime string, ok 
 		for _, n := range []string{target, cleanTitle(target)} {
 			if _, err := os.Stat(filepath.Join(vr.s.files, n)); err == nil {
 				ext := strings.ToLower(filepath.Ext(n))
-				mime = map[string]string{".webm": "video/webm", ".mp4": "video/mp4", ".ogv": "video/ogg", ".ogg": "audio/ogg"}[ext]
+				mime = map[string]string{
+					".webm": "video/webm", ".mp4": "video/mp4", ".ogv": "video/ogg",
+					".ogg": "audio/ogg", ".opus": "audio/ogg", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav",
+				}[ext]
 				return n, mime, true
 			}
 		}
@@ -956,10 +990,14 @@ func (vr videoRenderer) renderVideo(w util.BufWriter, _ []byte, node ast.Node, e
 		} else {
 			rangeTxt += "+"
 		}
+		fullLabel := "Full video"
+		if isAudio {
+			fullLabel = "Full audio"
+		}
 		if clipLabel != "" {
-			fmt.Fprintf(w, `<span class="nv-clip">Clip: %s (%s) <button type="button" class="nv-full">Full video</button></span>`, esc(clipLabel), esc(rangeTxt))
+			fmt.Fprintf(w, `<span class="nv-clip">Clip: %s (%s) <button type="button" class="nv-full">%s</button></span>`, esc(clipLabel), esc(rangeTxt), fullLabel)
 		} else {
-			fmt.Fprintf(w, `<span class="nv-clip">Clip %s <button type="button" class="nv-full">Full video</button></span>`, esc(rangeTxt))
+			fmt.Fprintf(w, `<span class="nv-clip">Clip %s <button type="button" class="nv-full">%s</button></span>`, esc(rangeTxt), fullLabel)
 		}
 	}
 	w.WriteString(`<label class="nv-spd">Speed <select class="nv-speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>`)

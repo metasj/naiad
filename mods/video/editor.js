@@ -5,7 +5,8 @@ import {hooks} from "../../ed/hooks.js"
 import {open, close, button, el} from "../../ed/popup.js"
 import "./editor.css"
 
-const VIDEO = /^!\[\[([^\]|#\n]+\.(?:webm|mp4|ogv|ogg))(?:#([^\]|\n]*))?((?:\|[^\]|\n]*)*)\]\]\s*$/i
+const AUDIO_EXT = /\.(ogg|opus|mp3|m4a|wav)$/i
+const VIDEO = /^!\[\[([^\]|#\n]+\.(?:webm|mp4|ogv|ogg|opus|mp3|m4a|wav))(?:#([^\]|\n]*))?((?:\|[^\]|\n]*)*)\]\]\s*$/i
 const CAPTION = /^\*(?![*\s]).*[^*\s]\*\s*$/
 const SIZES = [["", "Default (640px)"], ["|800", "Large (800px)"], ["|480", "Medium (480px)"], ["|320", "Small (320px)"]]
 const PLACES = [["", "In the middle"], ["|right", "At the right"], ["|left", "At the left"]]
@@ -82,7 +83,7 @@ function change(view, rect, b) {
       const curExtra = [...st.rest]
       if (loopChk.i.checked) curExtra.unshift("loop")
       if (mutedChk.i.checked) curExtra.unshift("muted")
-      const isAudio = /\.ogg$/i.test(b.file)
+      const isAudio = AUDIO_EXT.test(b.file)
       const res = await mod.openVideoEditor({
         file: b.file,
         videoURL: "/f/" + encodeURIComponent(b.file),
@@ -143,7 +144,7 @@ class VideoWidget extends WidgetType {
     card.title = "Click to resize, loop, mute, trim timeline, or crop frame"
 
     const st = splitFlags(b.extra)
-    if (!/\.ogg$/i.test(b.file)) {
+    if (!AUDIO_EXT.test(b.file)) {
       const thumb = el("div", "vpic-thumb")
       const img = el("img")
       const posterFile = st.poster || (b.file + ".poster.jpg")
