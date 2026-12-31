@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -483,17 +484,22 @@ func (s *Store) save(title, text, author, comment string, base int64) (p *Page, 
 	return p, merged, tx.Commit()
 }
 
-// merge joins two edits of old line by line. With 60,000 lines that can take a minute, and nobody else could save.
+// merge joins two edits of old line by line. Very long ones that differ everywhere
+// would take seconds, in which nobody else could save.
 func merge(old, now, mine string) (string, error) {
-	if max(strings.Count(old, "\n"), strings.Count(now, "\n"), strings.Count(mine, "\n")) > mostMerged {
+	if tooManyLines(old, now, mine) {
 		return "", ErrConflict
 	}
-	m, err := diff3.Merge(strings.NewReader(mine), strings.NewReader(old), strings.NewReader(now), false, "", "")
+	m, err := diff3.MergeWithOptions(strings.NewReader(mine), strings.NewReader(old), strings.NewReader(now), diff3.MergeOptions{Algorithm: diff3.DiffAlgorithmMyers, ExcludeFalseConflicts: true})
 	if err != nil || m.Conflicts {
 		return "", ErrConflict
 	}
 	b, err := io.ReadAll(m.Result)
 	return string(b), err
+}
+
+func tooManyLines(texts ...string) bool {
+	return slices.ContainsFunc(texts, func(t string) bool { return strings.Count(t, "\n") > mostMerged })
 }
 
 // store writes a new version of p, which is a new page if it has no number yet.

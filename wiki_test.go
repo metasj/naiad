@@ -837,3 +837,21 @@ func TestBriefHTTPAndPagination(t *testing.T) {
 		}
 	}
 }
+
+func TestSignInName(t *testing.T) {
+	s, do := setup(t)
+	for name, password := range map[string]string{"ann": "one", "Bob": "two", "bob": "three"} {
+		h, _ := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+		s.w.Exec(`insert into users values(?,?,0)`, name, string(h))
+	}
+	for _, x := range []struct{ name, password, as string }{{"ann", "one", "ann"}, {"Ann ", "one", "ann"}, {"Bob", "two", "Bob"}, {"bob", "three", "bob"}, {"Bob", "three", ""}, {"Ann", "two", ""}, {" ", "one", ""}} {
+		w, _ := do("POST", "/s/login", "", url.Values{"name": {x.name}, "password": {x.password}}.Encode(), "Content-Type", "application/x-www-form-urlencoded")
+		as := ""
+		if c := w.Cookies(); len(c) > 0 {
+			s.r.QueryRow(`select user from sessions where token=?`, hash(c[0].Value)).Scan(&as)
+		}
+		if as != x.as {
+			t.Errorf("%q with %q: signed in as %q", x.name, x.password, as)
+		}
+	}
+}

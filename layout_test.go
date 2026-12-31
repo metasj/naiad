@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -65,7 +66,7 @@ func TestLongMerge(t *testing.T) {
 	}
 	s.save("Long", many(2), "ann", "", p.Rev)
 	at := time.Now()
-	if _, _, err = s.save("Long", many(3), "bob", "", p.Rev); err != ErrConflict || time.Since(at) > 5*time.Second {
+	if _, _, err = s.save("Long", many(3), "bob", "", p.Rev); !errors.Is(err, ErrConflict) || time.Since(at) > 5*time.Second {
 		t.Error(err, time.Since(at))
 	}
 }

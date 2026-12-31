@@ -404,7 +404,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var h, name string
-		if s.r.QueryRow(`select hash, name from users where name=?`, r.PostFormValue("name")).Scan(&h, &name) != nil {
+		// Phones add spaces and capitals. Of two names that differ only in capitals, the one written exactly so counts.
+		if s.r.QueryRow(`select hash, name from users where name=?1 collate nocase order by name=?1 desc limit 1`, strings.TrimSpace(r.PostFormValue("name"))).Scan(&h, &name) != nil {
 			h = string(noHash)
 		}
 		if bcrypt.CompareHashAndPassword([]byte(h), []byte(r.PostFormValue("password"))) == nil && name != "" {
