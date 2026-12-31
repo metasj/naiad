@@ -462,15 +462,10 @@ func (s *Store) save(title, text, author, comment string, base int64) (p *Page, 
 			if err != nil {
 				return nil, false, ErrConflict
 			}
-			m, err := diff3.Merge(strings.NewReader(text), strings.NewReader(old), strings.NewReader(now), false, "", "")
-			if err != nil || m.Conflicts {
-				return nil, false, ErrConflict
-			}
-			b, err := io.ReadAll(m.Result)
-			if err != nil {
+			if text, err = merge(old, now, text); err != nil {
 				return nil, false, err
 			}
-			text, merged = tidy(string(b)), true
+			text, merged = tidy(text), true
 			if err = tooLarge(text); err != nil {
 				return nil, false, err
 			}
@@ -486,6 +481,19 @@ func (s *Store) save(title, text, author, comment string, base int64) (p *Page, 
 		return nil, false, err
 	}
 	return p, merged, tx.Commit()
+}
+
+// merge joins two edits of old line by line. With 60,000 lines that can take a minute, and nobody else could save.
+func merge(old, now, mine string) (string, error) {
+	if max(strings.Count(old, "\n"), strings.Count(now, "\n"), strings.Count(mine, "\n")) > mostMerged {
+		return "", ErrConflict
+	}
+	m, err := diff3.Merge(strings.NewReader(mine), strings.NewReader(old), strings.NewReader(now), false, "", "")
+	if err != nil || m.Conflicts {
+		return "", ErrConflict
+	}
+	b, err := io.ReadAll(m.Result)
+	return string(b), err
 }
 
 // store writes a new version of p, which is a new page if it has no number yet.

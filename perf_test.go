@@ -186,7 +186,7 @@ func BenchmarkTablesNoTable(b *testing.B) {
 	doc := strings.Repeat("See [[Horse|a well-known farm animal]] - used across the fields.\n", 1000)
 	b.ResetTimer()
 	for b.Loop() {
-		_ = ready(doc)
+		_ = ready(doc, true)
 	}
 }
 

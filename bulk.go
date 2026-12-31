@@ -8,6 +8,8 @@ type Bulk struct {
 	s  *Store
 	tx *sql.Tx
 	n  int
+
+	Dupes [][2]string // new titles that differ only in capitals from the one beside them
 }
 
 func (s *Store) bulk() *Bulk {
@@ -38,6 +40,12 @@ func (b *Bulk) add(title, text string) (err error) {
 	}
 	if t, _ := unpack(was); p.ID != 0 && t == text {
 		return nil
+	}
+	if p.ID == 0 {
+		var other string
+		if b.tx.QueryRow(`select p.title from names n join pages p on p.name=n.id where n.name=? and p.deleted=0 limit 1`, fold(title)).Scan(&other) == nil {
+			b.Dupes = append(b.Dupes, [2]string{title, other})
+		}
 	}
 	if err = store(b.tx, p, title, text, "import", ""); err != nil {
 		return err

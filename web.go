@@ -175,9 +175,9 @@ var (
 	bar     = regexp.MustCompile(`\\?\|`)
 )
 
-// ready turns the lines of boxes (> [!infobox]) into plain ones. In rows of a table it writes the bar inside
+// ready turns the lines of boxes (> [!infobox]) into plain ones, if boxes is true. In rows of a table it writes the bar inside
 // [[Page|words]] as \|, because it would end the cell.
-func ready(s string) string {
+func ready(s string, boxes bool) string {
 	if !strings.Contains(s, "[!") && !strings.Contains(s, "[[") {
 		return s
 	}
@@ -189,7 +189,10 @@ func ready(s string) string {
 			b.WriteString(line)
 			continue
 		}
-		m := boxOpen.FindStringSubmatch(line)
+		var m []string
+		if boxes {
+			m = boxOpen.FindStringSubmatch(line)
+		}
 		if m == nil && box {
 			m = boxLine.FindStringSubmatch(line)
 		} else if m != nil {
@@ -233,7 +236,7 @@ var md = goldmark.New(
 
 func (s *Server) layOut(srcText string) (template.HTML, error) {
 	_, body := split(srcText)
-	src := []byte(ready(body))
+	src := []byte(ready(body, true))
 	pc := parser.NewContext(parser.WithIDs(&headingIDs{map[string]int{}}))
 	doc := md.Parser().Parse(text.NewReader(src), parser.WithContext(pc))
 	type linkRef struct {

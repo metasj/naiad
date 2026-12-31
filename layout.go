@@ -8,6 +8,8 @@ const (
 	mostTags  = 500
 	mostBody  = 8 << 20 // bytes in a request
 
+	mostMerged = 10000 // lines in a text that is merged with another edit
+
 	mostWork   = 8000 * 8000 // the squares of the marks in each paragraph; the most in 164,000 real pages is 32,000
 	mostCells  = 300000
 	mostLines  = 50000 // the most in those pages is 3,300

@@ -177,6 +177,9 @@ func importDir(st *Store, root string) error {
 	if err := b.done(); err != nil {
 		return err
 	}
+	for _, d := range b.Dupes {
+		fmt.Fprintf(os.Stderr, "%q differs only in capitals from %q: links lead to one of them\n", d[0], d[1])
+	}
 	fmt.Println(n, "pages")
 	if out > 0 {
 		fmt.Println(out, "files left out, named above")

@@ -104,6 +104,21 @@ func TestImportKeepsRules(t *testing.T) {
 	if s.r.QueryRow(`select count(*) from tags where tag='bomtag'`).Scan(&bomTagged); bomTagged != 1 {
 		t.Errorf("BOM frontmatter tag count = %d, want 1", bomTagged)
 	}
+
+	// Case-variant titles during bulk import are recorded in Bulk.Dupes.
+	b := s.bulk()
+	if err := b.add("Plough", "One.\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.add("plough", "Two.\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.done(); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Dupes) != 1 || b.Dupes[0] != [2]string{"plough", "Plough"} {
+		t.Errorf("Bulk.Dupes = %+v, want [[plough Plough]]", b.Dupes)
+	}
 }
 
 func manyTags() string {

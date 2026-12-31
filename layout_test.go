@@ -48,3 +48,24 @@ func TestHeavyPages(t *testing.T) {
 		t.Error("more than 2 MB can be saved")
 	}
 }
+
+// Joining two edits of a text with very many lines could take a minute, in which nobody else could save.
+func TestLongMerge(t *testing.T) {
+	s, _ := setup(t)
+	many := func(n int) string {
+		var b strings.Builder
+		for i := range 60000 {
+			b.WriteString(strconv.Itoa(i*n%53) + "\n")
+		}
+		return b.String()
+	}
+	p, _, err := s.save("Long", many(1), "ann", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.save("Long", many(2), "ann", "", p.Rev)
+	at := time.Now()
+	if _, _, err = s.save("Long", many(3), "bob", "", p.Rev); err != ErrConflict || time.Since(at) > 5*time.Second {
+		t.Error(err, time.Since(at))
+	}
+}
