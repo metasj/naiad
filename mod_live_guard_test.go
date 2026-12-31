@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// 13.11 (cross-module): Held accounts (mod_hold) and fresh accounts (mod_join) cannot bypass
+// Held accounts (mod_hold) and fresh accounts (mod_join) cannot bypass
 // moderation or link/size limits through a live scratchpad, and Refused errors return 403.
 func TestLive13_11HoldAndJoinProtections(t *testing.T) {
 	s, do := setup(t)
@@ -86,7 +86,7 @@ func TestLive13_11HoldAndJoinProtections(t *testing.T) {
 	}
 }
 
-// 13.15 (cross-module): Held accounts (mod_hold) and fresh accounts (mod_join) cannot discard an in-use room.
+// Held accounts (mod_hold) and fresh accounts (mod_join) cannot discard an in-use room.
 func TestLive13_15HeldAndFreshCannotDiscard(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", false)

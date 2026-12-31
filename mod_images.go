@@ -102,7 +102,7 @@ func fileName(t string) (string, bool) {
 }
 
 // original finds an image on disk (either flat in -files or CAS-backed via blob_files).
-// Names in links may use _ or a space. Returns (diskPath, canonicalTitle, dims, ok).
+// Names in links may use _ or a space. Returns the path on disk, the name as it is kept, the size, and whether there is one.
 func (s *Server) original(name string) (string, string, dims, bool) {
 	if name, ok := fileName(name); ok && s.files != "" {
 		probe := func(p, canon string) (string, string, dims, bool) {
@@ -710,7 +710,7 @@ func (figureRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 	})
 }
 
-// picture writes the image of an embed, with smaller copies and optional T3A crop/turn/flip derivatives.
+// picture writes the image of an embed, with smaller copies and cropped, turned or flipped derivatives.
 func (s *Server) picture(w util.BufWriter, target string, sp imageSpec, exist bool) {
 	esc := template.HTMLEscapeString
 	href := esc(pageURL(cleanTitle(target)))

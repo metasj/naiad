@@ -22,7 +22,7 @@ import (
 	"unicode/utf8"
 )
 
-// ---- Task 1 (10% Spring version): Shared Brainstorming / Live Scratchpad
+// ---- Live scratchpad: several editors type in one page or section at once
 //
 // A lightweight toggle that turns a page or Markdown section into a real-time
 // shared-cursor scratchpad using CodeMirror 6's canonical ChangeSet JSON format
@@ -246,7 +246,7 @@ func bytesTrimSpace(b []byte) []byte {
 	return b[i:j]
 }
 
-// ---- Section lookup & splicing (reusing sections.go from core section editing, 13.16)
+// ---- Section lookup & splicing (reusing sections.go from core section editing)
 
 // resolveLiveSection locates a ##/### section by 1-based index (preferred when >0 so
 // duplicate headings and renamed headings resolve deterministically) or by heading title.
@@ -390,7 +390,7 @@ type liveRoom struct {
 	subs       map[chan liveSSEMsg]string // ch -> username
 	updated    time.Time
 	dirty      bool
-	closing    bool // 13.14: true while liveSave(close:true) is writing final revision
+	closing    bool // true while liveSave(close:true) is writing final revision
 	flusher    *time.Timer
 }
 
@@ -639,7 +639,7 @@ func (r *liveRoom) scheduleFlushLocked(st *Store) {
 }
 
 // pruneIdleLocked closes untouched rooms (text == baseText) that have been idle with no active editors.
-// Returns the pruned keys so the caller deletes SQLite rows AFTER releasing h.mu (13.17: no DB wait under lock).
+// Returns the pruned keys so the caller deletes SQLite rows AFTER releasing h.mu (no DB wait under lock).
 func (h *liveHub) pruneIdleLocked(now time.Time, ttl time.Duration) []string {
 	var pruned []string
 	for k, rm := range h.rooms {
@@ -674,8 +674,8 @@ func deleteLiveRoomRows(st *Store, keys []string) {
 }
 
 // liveRenamed migrates SQLite live_rooms and live_discarded rows inside the rename transaction.
-// It intentionally does NOT touch in-memory hubs (that runs in liveAfterRename after tx.Commit, 13.17)
-// and compares prefixes via substr rather than LIKE so '%' or '_' in titles are never wildcards (13.19).
+// It intentionally does NOT touch in-memory hubs (that runs in liveAfterRename after tx.Commit)
+// and compares prefixes via substr rather than LIKE so '%' or '_' in titles are never wildcards.
 func liveRenamed(tx *sql.Tx, p *Page, old string) error {
 	oldFold := fold(cleanTitle(old))
 	newTitle := cleanTitle(p.Title)
@@ -741,7 +741,7 @@ func liveRenamed(tx *sql.Tx, p *Page, old string) error {
 	return nil
 }
 
-// liveAfterRename updates the in-memory hub AFTER the rename transaction commits (13.17).
+// liveAfterRename updates the in-memory hub AFTER the rename transaction commits.
 func liveAfterRename(st *Store, p *Page, old string) {
 	if st == nil || p == nil {
 		return
@@ -780,7 +780,7 @@ func liveAfterRename(st *Store, p *Page, old string) {
 }
 
 // liveDeleted closes and removes any open live rooms and retained discarded drafts when their page is deleted.
-// Uses substr instead of LIKE so '%' or '_' in a page title never matches other pages (13.19).
+// Uses substr instead of LIKE so '%' or '_' in a page title never matches other pages.
 func liveDeleted(st *Store, p *Page) {
 	if st == nil || p == nil || p.Title == "" {
 		return
@@ -1004,7 +1004,7 @@ type livePageNotice struct {
 }
 
 func liveData(s *Server, _ *http.Request, u *User, name string, d map[string]any) error {
-	// Show live rooms & unsaved drafts only to signed-in editors (13.11).
+	// Show live rooms & unsaved drafts only to signed-in editors.
 	if name != "view" || u == nil {
 		return nil
 	}
@@ -1293,7 +1293,7 @@ func (s *Server) liveStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Page title is required.", http.StatusBadRequest)
 		return
 	}
-	// Require an existing, visible page (13.12: refuse titles without a page).
+	// Require an existing, visible page (refuse titles without a page).
 	p, err := s.load(page)
 	if err != nil || (p.Deleted && !u.Moderator) {
 		http.Error(w, "Save this page once before starting a live session.", http.StatusNotFound)
@@ -1351,7 +1351,7 @@ func (s *Server) liveStart(w http.ResponseWriter, r *http.Request) {
 	}
 	key := liveRoomKeyAt(page, section, keyIdx)
 
-	// Enforce account push/moderation checks before opening or joining a room (13.11).
+	// Enforce account push/moderation checks before opening or joining a room.
 	if err := s.checkLivePush(u, page, savedText, initText); err != nil {
 		var refused Refused
 		if errors.As(err, &refused) {
@@ -1649,7 +1649,7 @@ func (s *Server) livePush(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "This live session is saving and closing.", http.StatusServiceUnavailable)
 		return
 	}
-	// Idempotent repeat recognition (13.10): if this exact (clientID, seq) was already
+	// Idempotent repeat recognition: if this exact (clientID, seq) was already
 	// applied (e.g. HTTP ACK was lost), return its assigned version without re-applying.
 	if req.Seq > 0 && rm.seenSeq != nil {
 		if prevVer, dup := rm.seenSeq[req.ClientID+":"+strconv.Itoa(req.Seq)]; dup {
@@ -1686,7 +1686,7 @@ func (s *Server) livePush(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	// Check new-account / held-account protections before accepting the push (13.11).
+	// Check new-account / held-account protections before accepting the push.
 	if err := s.checkLivePush(u, rm.page, rm.baseText, nextText); err != nil {
 		rm.mu.Unlock()
 		var refused Refused
@@ -1753,7 +1753,7 @@ func (s *Server) liveCursor(w http.ResponseWriter, r *http.Request) {
 	if req.Leave {
 		delete(rm.cursors, req.ClientID)
 	} else {
-		// Prune expired cursors first, then enforce per-room cursor cap (13.12).
+		// Prune expired cursors first, then enforce per-room cursor cap.
 		rm.activeCursorsLocked(now)
 		if _, exists := rm.cursors[req.ClientID]; !exists && len(rm.cursors) >= liveMaxCursorsPerRoom {
 			rm.mu.Unlock()
@@ -1816,7 +1816,7 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Close {
-		// 13.14: Freeze pushes BEFORE reading rm.text so no push can be answered 200 OK
+		// Freeze pushes BEFORE reading rm.text so no push can be answered 200 OK
 		// and silently dropped while s.save is writing the final revision.
 		rm.closing = true
 	}
@@ -1848,7 +1848,7 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 	saveBase := baseRev
 	start, end := 0, 0
 	if section != "" || secIdx > 0 {
-		// 13.3 + 13.4 + 13.16: Splice the room's section into the BASE revision (not latest!)
+		// Splice the room's section into the BASE revision (not latest!)
 		// so s.save runs a true 3-way merge against external edits to the same
 		// or other sections, and never overwrites concurrent paragraphs without merging or 409.
 		cur, err := s.find(page)
@@ -1867,7 +1867,7 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 		saveBase = cur.Rev
 	}
 
-	// 13.11: Follow the exact same Take -> save -> error-translation -> Wrote path as write() in web.go.
+	// Follow the exact same Take -> save -> error-translation -> Wrote path as write() in web.go.
 	var p *Page
 	var held bool
 	var err error
@@ -1921,7 +1921,7 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 13.1 + 13.4 + 13.21: Read back what was saved, with others' changes merged in, and go on from there,
+	// Read back what was saved, with others' changes merged in, and go on from there,
 	// so that a second save never undoes them. The heading only gives the session its name.
 	mergedFull, _, _ := s.text(p.Rev)
 	newSection, newSecIdx := section, secIdx
@@ -2074,7 +2074,7 @@ func (s *Server) liveDiscard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 13.15: Enforce account checks, restrict discard to contributors or moderators,
+	// Enforce account checks, restrict discard to contributors or moderators,
 	// refuse while other editors are active in the room, and retain discarded text for 7 days.
 	rm.mu.Lock()
 	chkPage, chkBase, chkText := rm.page, rm.baseText, rm.text
@@ -2171,7 +2171,7 @@ func (s *Server) liveDiscard(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"discarded": true, "discardId": discardID, "page": page})
 }
 
-// liveRestore brings back a recently discarded live draft (kept in live_discarded for 7 days, 13.15).
+// liveRestore brings back a recently discarded live draft (kept in live_discarded for 7 days).
 func (s *Server) liveRestore(w http.ResponseWriter, r *http.Request) {
 	u := s.user(r)
 	if u == nil {

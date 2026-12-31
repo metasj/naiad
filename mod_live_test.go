@@ -260,7 +260,7 @@ func TestLiveDeletedPagePrivacyAndMultiHunkDiff(t *testing.T) {
 		t.Fatalf("expected multi-hunk diff excluding unchanged middle, got rem=%q add=%q", rem, add)
 	}
 
-	// 13.11: Deleting a page immediately closes its live room (unreachable by anyone).
+	// Deleting a page immediately closes its live room (unreachable by anyone).
 	if err := s.setDeleted(p, true); err != nil {
 		t.Fatal(err)
 	}
@@ -325,9 +325,9 @@ func TestLiveRenameMigratesRoomAndDraft(t *testing.T) {
 	}
 }
 
-// ---- Dedicated regression tests for PR #13 review points 13.1 through 13.12
+// ---- Faults found in review, each with a test
 
-// 13.1: Second save ("End live session") must keep external edits merged on the first save.
+// Second save ("End live session") must keep external edits merged on the first save.
 func TestLive13_1SecondSaveKeepsExternalEdit(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", false)
@@ -382,7 +382,7 @@ func TestLive13_1SecondSaveKeepsExternalEdit(t *testing.T) {
 	}
 }
 
-// 13.2: On a true conflict, liveSave refuses with 409 Conflict instead of overwriting.
+// On a true conflict, liveSave refuses with 409 Conflict instead of overwriting.
 func TestLive13_2ConflictRefusesInsteadOfOverriding(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", false)
@@ -429,7 +429,7 @@ func TestLive13_2ConflictRefusesInsteadOfOverriding(t *testing.T) {
 	}
 }
 
-// 13.3: Section room keeps base text and runs true 3-way merge against external edits inside the same section.
+// Section room keeps base text and runs true 3-way merge against external edits inside the same section.
 func TestLive13_3SectionRoomThreeWayMerge(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", false)
@@ -491,7 +491,7 @@ func TestLive13_3SectionRoomThreeWayMerge(t *testing.T) {
 	}
 }
 
-// 13.4: Renaming a heading does not double the section; fenced code blocks are ignored; duplicate headings stay distinct.
+// Renaming a heading does not double the section; fenced code blocks are ignored; duplicate headings stay distinct.
 func TestLive13_4RenameHeadingFencesAndDuplicateHeadings(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", false)
@@ -585,7 +585,7 @@ func TestLive13_4RenameHeadingFencesAndDuplicateHeadings(t *testing.T) {
 	}
 }
 
-// 13.7: Start and push use the same 512 KB UTF-8 limit (292 KB page edits & saves cleanly; >512 KB refused cleanly).
+// Start and push use the same 512 KB UTF-8 limit (292 KB page edits & saves cleanly; >512 KB refused cleanly).
 func TestLive13_7Consistent512KBLimit(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", false)
@@ -627,7 +627,7 @@ func TestLive13_7Consistent512KBLimit(t *testing.T) {
 	}
 }
 
-// 13.9: Reopening the same SQLite database file restores live rooms automatically without calling startLive manually;
+// Reopening the same SQLite database file restores live rooms automatically without calling startLive manually;
 // stopLive flushes dirty rooms within the 2s debounce window and closes open SSE streams immediately.
 func TestLive13_9RestartReopensRoomsAndShutdownFlushes(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "wiki.db")
@@ -722,7 +722,7 @@ func TestLive13_9RestartReopensRoomsAndShutdownFlushes(t *testing.T) {
 	}
 }
 
-// 13.10 (server-side): Idempotent (clientID, seq) repeat recognition and slow-SSE disconnect.
+// Idempotent (clientID, seq) repeat recognition and slow-SSE disconnect.
 func TestLive13_10ServerIdempotentSeqAndSlowSSE(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", false)
@@ -772,7 +772,7 @@ func TestLive13_10ServerIdempotentSeqAndSlowSSE(t *testing.T) {
 	}
 }
 
-// 13.11 (core): Rooms are visible only to signed-in editors, deleted pages close rooms, and Refused errors return 403.
+// Rooms are visible only to signed-in editors, deleted pages close rooms, and Refused errors return 403.
 func TestLive13_11SignedInOnlyAndRefusedStatus(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", false)
@@ -815,7 +815,7 @@ func TestLive13_11SignedInOnlyAndRefusedStatus(t *testing.T) {
 	}
 }
 
-// 13.12: Limits on missing pages, rooms per user, runtime idle pruning, step memory bytes, clientID/cursors/streams, and embedded newlines.
+// Limits on missing pages, rooms per user, runtime idle pruning, step memory bytes, clientID/cursors/streams, and embedded newlines.
 func TestLive13_12Limits(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", false)
@@ -936,7 +936,7 @@ func TestLive13_12Limits(t *testing.T) {
 	}
 }
 
-// 13.14: No push answered 200 OK can ever be lost during End & save (close: true).
+// No push answered 200 OK can ever be lost during End & save (close: true).
 func TestLive13_14NoLostPushDuringEndAndSave(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", false)
@@ -1036,7 +1036,7 @@ func TestLive13_14NoLostPushDuringEndAndSave(t *testing.T) {
 	}
 }
 
-// 13.15: Discard requires contributor or moderator, is refused while others are active, and retains a restorable copy.
+// Discard requires contributor or moderator, is refused while others are active, and retains a restorable copy.
 func TestLive13_15DiscardProtectionAndRecovery(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", false)
@@ -1112,7 +1112,7 @@ func TestLive13_15DiscardProtectionAndRecovery(t *testing.T) {
 	}
 }
 
-// 13.16: mod_live reuses sections.go (listSections/findSection/spliceSection) cleanly alongside PR #21.
+// mod_live reuses sections.go (listSections/findSection/spliceSection).
 func TestLive13_16ReusesCoreSections(t *testing.T) {
 	doc := "---\ntags: [test]\n---\n# Title\n\n```sh\n## NotAHeading\n```\n\n## Alpha\n\nOne.\n\n## Alpha\n\nTwo.\n"
 	secs := listSections(doc)
@@ -1129,7 +1129,7 @@ func TestLive13_16ReusesCoreSections(t *testing.T) {
 	}
 }
 
-// 13.17: Concurrent rename and idle room pruning never deadlock, and a rolled-back rename leaves hub rooms untouched.
+// Concurrent rename and idle room pruning never deadlock, and a rolled-back rename leaves hub rooms untouched.
 func TestLive13_17RenameAndIdlePruneNoDeadlockAndRollbackSafe(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", true)
@@ -1213,7 +1213,7 @@ func TestLive13_17RenameAndIdlePruneNoDeadlockAndRollbackSafe(t *testing.T) {
 	}
 }
 
-// 13.19 (SQLite substr vs LIKE): Deleting a page with '%' in its title must not delete rooms of other pages!
+// Deleting a page with '%' in its title must not delete rooms of other pages!
 func TestLive13_19PercentTitleDeleteDoesNotMatchOtherPages(t *testing.T) {
 	s, do := setup(t)
 	ann := account(t, s, "ann", true)

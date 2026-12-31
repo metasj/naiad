@@ -1,8 +1,11 @@
-# Live scratchpad (`mod/live`)
+# Live scratchpad
 
-A minimal 10% Spring brainstorming and scratchpad toggle (Task 1):
+Several editors type in one page, or in one section of it, at the same time and see each other's cursors. It is in no flavor yet: build it with `sh build.sh spring live`.
 
-- Click **Live** in the editor toolbar to turn the whole page or any `## Section` into a shared-cursor Markdown zone, or click the banner on a page where a live session is already open to join.
-- Uses CodeMirror 6's built-in `ChangeSet` OT format over plain HTTP (`SSE` + `POST`, zero WebSocket or third-party dependencies), checkpoints plain text to SQLite every 2 seconds, and loads `/s/static/live.js` lazily only when a session starts or is joined.
-- Anyone can click **Save this version** during a session (or **End live session**) to write an ordinary revision into the page's normal history with co-authors credited in the edit summary.
-- Visit `/s/live` to see open sessions.
+- **Live** in the toolbar of the editor starts a session. Others see a line at the top of the page: "Join live" opens the editor, and "Join live session" there takes them in. `/s/live` lists the open sessions.
+- **Save this version** writes an ordinary version into the history of the page, with everyone who took part named in the summary. **End live session** saves and closes it. What others saved in the page meanwhile is merged in; if both changed the same words, the save is refused and the session stays open.
+- A session's text is stored every two seconds and when the server stops, and comes back with the next start. A discarded session can be brought back for seven days.
+- Only signed-in editors see sessions. The limits of the modules `join` and `hold` count here too.
+- A session holds up to 512 KB of text. There can be 200 at once, and five begun by one account.
+
+It uses the change sets of CodeMirror over plain HTTP (events from the server, and `POST`), with no further library. `live.js` is loaded only when a session starts or someone joins one.

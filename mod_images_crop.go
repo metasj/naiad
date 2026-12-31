@@ -29,7 +29,7 @@ import (
 	"time"
 )
 
-// ---- T3A: Non-destructive per-page image crop, turn, and flip
+// ---- Pictures cropped, turned and flipped on a page; the file stays as it is
 //
 // Canonical FORMAT.md order:
 //   EXIF orientation -> turn= (90/180/270 cw) -> flip= (h/v) -> crop=x,y,w,h

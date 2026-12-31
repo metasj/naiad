@@ -21,7 +21,7 @@ import (
 	"naiad/blobstore"
 )
 
-// ---- Shared Uploads Seam
+// ---- Large files, sent in pieces
 //
 // Provides resumable, constant-RAM (64 KB buffer) chunked uploads backed by the
 // 2-level SHA-256 sharded CAS store in package blobstore. Media modules (images,
@@ -124,7 +124,7 @@ create index if not exists upload_sessions_author on upload_sessions(author);
 `
 
 func startUploads(st *Store) error {
-	// Migrate pre-9.8 databases safely (duplicate column errors are expected and ignored).
+	// Bring wiki files from before the daily limits up to date (duplicate column errors are expected and ignored).
 	for _, q := range []string{
 		`alter table blob_files add column author text not null default ''`,
 		`alter table blob_files add column created integer not null default 0`,
@@ -376,7 +376,7 @@ func parseEmbedOptions(label string, maxPx int, flagWords ...string) (px int, si
 	return px, side, named, flags
 }
 
-// parseCropRect parses "x,y,w,h" pixel crop coordinates (reused by T3A images and mod/video).
+// parseCropRect parses "x,y,w,h" pixel crop coordinates (for images and video).
 func parseCropRect(val string) ([4]int, bool) {
 	nums := strings.Split(val, ",")
 	if len(nums) != 4 {

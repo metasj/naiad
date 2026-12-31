@@ -1,4 +1,6 @@
-# Naiad Light
+# Naiad, with every module
+
+This is the branch `all`: Naiad Light and all its modules, from which Spring and Stream are built. Light alone is the branch `main`.
 
 Naiad is a minimal editor for reading and editing Markdown pages, with one program and one SQLite file. Optimized for wikis with millions of pages (so: no client-side indexing). Search, links and tags are indexed on the server; the browser loads only the page being read or edited.
 
@@ -23,6 +25,7 @@ Reading:
 Editing
 * visual editing: text, links, tables and pictures shown in place w/ a button for the Markdown, title completion after `[[` 
 * previews 
+* editing one section, from the link at its heading
 * merging edits 
 
 Exploration
@@ -98,4 +101,4 @@ Four things are the same on `main` and `all`: `addresses.go`, `version.go`, `FOR
 **Build requirements:** 
 You will need Go 1.27, Node, and a C compiler. 
 Run `(cd ed && npm ci)`, then `sh build.sh`, or `sh build.sh NAME...` with only some modules. 
-Test with `go test -tags sqlite_fts5 .`
+Test with `go test -tags sqlite_fts5 ./...`, and the editor with `node --test ed/*.test.*`.

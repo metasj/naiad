@@ -29,12 +29,12 @@ import (
 	"go.abhg.dev/goldmark/wikilink"
 )
 
-// ---- Video & Timed Text module (Task 4 first design: native preload="none" + thin JS)
+// ---- Films and sound, with captions
 //
 // Embeds:   ![[talk.webm]] | ![[talk.webm|640]] | ![[talk.webm#t=95,120|480|right]]
 // Captions: ordinary wiki pages named <file>.<lang>.vtt beside the file (FORMAT.md),
 //           e.g. talk.webm.en.vtt, talk.webm.fr.vtt (WebVTT or SRT normalized to WebVTT).
-// Uploads:  reuses the shared /s/uploads resumable disk-streaming seam (uploads.go)
+// Uploads:  reuses the shared /s/uploads resumable uploads (mod_uploads.go)
 //           with pure-Go WebM / MP4 (box walker + 64 KB streaming moov codec check) / Ogg validation.
 
 var (

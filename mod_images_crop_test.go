@@ -22,7 +22,7 @@ import (
 	"testing"
 )
 
-// makeCornerPNG builds a 4-quadrant color image (TL=Red, TR=Green, BL=Blue, BR=Yellow)
+// makeQuadrantImage builds a 4-quadrant color image (TL=Red, TR=Green, BL=Blue, BR=Yellow)
 // so any rotation, flip, or crop can be verified visually to the exact quadrant & pixel.
 func makeQuadrantImage(w, h int) *image.RGBA {
 	m := image.NewRGBA(image.Rect(0, 0, w, h))

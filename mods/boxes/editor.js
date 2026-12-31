@@ -14,7 +14,7 @@ const kindOf=t=>(t.match(BOX)||[])[1]?.toLowerCase()
 // The number of the line after the box that starts at line i. line(k) gives a line, or undefined after the last one.
 function after(line,i){let k=i+1;for(let t;(t=line(k))!==undefined&&QUOTED.test(t);k++);return k}
 
-// Rows as {role, label, value}, as on the server (boxes.go).
+// Rows as {role, label, value}, as on the server (mod_boxes.go).
 function parse(text){
   const all=text.split("\n"), l=all.slice(0,after(k=>all[k],0)), top=l[0].match(BOX), rows=[]
   if(top[2].trim()) rows.push({role:"title",label:"",value:top[2].trim()})

@@ -1,6 +1,6 @@
 # Modules
 
-Naiad Light reads and edits Markdown pages. Everything else is a module: the file `mod_NAME.go` and this folder's `NAME/`. A module can be left out. If it can't work without another, its file `needs` names that one, and `build.sh` adds it: `images` and `video` need `uploads`, `batch` needs `notes`, and `sheets` needs `guard`.
+Naiad Light reads and edits Markdown pages. Everything else is a module: the file `mod_NAME.go` and this folder's `NAME/`. A module can be left out. If it can't work without another, its file `needs` names that one, and `build.sh` adds it: `images` and `video` need `uploads`, `batch` needs `notes`, `sheets` needs `guard`, and so on.
 
     sh build.sh                 # with every module that is here
     sh build.sh refs images     # only these
@@ -8,7 +8,7 @@ Naiad Light reads and edits Markdown pages. Everything else is a module: the fil
     sh build.sh spring          # a flavor by name; build.sh lists its modules
     sh build.sh stream join     # a flavor and one more
 
-**In Go**, `mod_NAME.go` starts with `//go:build !no_NAME` and calls `register(Module{Name: "NAME", ...})` in `init`. The hooks are listed in `modules.go` (including `CSP` for permitted `Content-Security-Policy` additions such as `media-src`, `worker-src`, and `'wasm-unsafe-eval'`). A module keeps its data in tables of its own, so leaving it out leaves the pages alone. It can also replace `embedImage`, `sendImage`, `merge`, `pick`, `newest`, `signed` or `laidOut`.
+**In Go**, `mod_NAME.go` starts with `//go:build !no_NAME` and calls `register(Module{Name: "NAME", ...})` in `init`. The hooks are listed in `modules.go` (including `CSP` for permitted `Content-Security-Policy` additions such as `media-src`, `worker-src`, and `'wasm-unsafe-eval'`). A module keeps its data in tables of its own, so leaving it out leaves the pages alone. It can also take the place of a part of the core, such as `embedImage`, `merge` or `laidOut`: the full list stands below "Things a module can do in place of the basic version" in `modules.go`.
 
 **What a module says about itself.** The core and the other modules don't know its name or its addresses. It fills in:
 
