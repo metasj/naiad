@@ -74,7 +74,7 @@ A few flavor variations are maintained for environments of different capacities.
 | Flavor | Adds |
 | --- | --- |
 | **Light**  | reading, editing, links, search, history |
-| **Spring** | sources (references), images, undo, rename, a list of all edits |
+| **Spring 0.1** | sources (references), images (crop/turn/flip & derived file pages), tables & sheets, native video & WebVTT captions, inline comments (`notes`), undo, rename, recent changes (`sh build.sh spring`) |
 | **Stream** | bulk work: dated texts loaded and exported by file, subwikis, a tag tree, suggestions with drafts made in batches, error reports for scripts |
 | **Rapids** | ''planned'': parallel work and networks of automated systems working in tandem. editable shared prompts, jobs, and pipelines |
 
