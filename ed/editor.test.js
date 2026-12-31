@@ -165,7 +165,7 @@ test("blocksField maps decorations in place on prose edits outside blocks", () =
 
 // ---- blocks.js: inline preview parity
 
-test("inline renders strikethrough, plain markdown images, footnotes, and missing wikilinks", async () => {
+test("inline renders strikethrough and missing wikilinks, and leaves pictures and footnotes as Markdown", async () => {
   // Minimal DOM mock sufficient for inline()
   class Node {
     constructor(tag) { this.tag = tag; this.children = []; this.className = ""; this.classList = {add: c => { this.className += (this.className ? " " : "") + c }} }
@@ -178,21 +178,23 @@ test("inline renders strikethrough, plain markdown images, footnotes, and missin
   globalThis.document = {createElement: tag => new Node(tag)}
   try {
     const root = new Node("td")
-    inline("~~old~~ ![alt](sub/my%20pic.png) ![ext](https://example.org/a.png) word[^a] [[Missing|lbl]]", root, async t => t != "Missing")
+    inline("~~old~~ ![alt](sub/my%20pic.png) ![ext](https://example.org/a.png) ![[a.jpg|60]] word[^a] [[Missing|lbl]]", root, async t => t != "Missing")
     await new Promise(r => setTimeout(r, 0))
     const els = root.children.filter(c => c instanceof Node)
     assert.equal(els[0].tag, "del")
     assert.equal(els[0].textContent, "old")
-    assert.equal(els[1].tag, "img")
-    assert.equal(els[1].src, "/f/my%20pic.png")
-    assert.equal(els[1].alt, "alt")
-    assert.equal(els[2].tag, "img")
-    assert.equal(els[2].src, "https://example.org/a.png")
-    assert.equal(els[3].tag, "sup")
-    assert.equal(els[3].textContent, "a")
-    assert.equal(els[4].tag, "span")
-    assert.equal(els[4].textContent, "lbl")
-    assert.ok(els[4].className.includes("missing"))
+    assert.equal(els[1].textContent, "lbl")
+    assert.ok(els[1].className.includes("missing"))
+    assert.ok(root.children.includes(" ![alt](sub/my%20pic.png) ![ext](https://example.org/a.png) ![[a.jpg|60]] word[^a] "))
+
+    await import("../mods/images/cells.js") // the module images draws the pictures
+    const more = new Node("td")
+    inline("![alt](sub/my%20pic.png) ![ext](https://example.org/a.png) ![[a b.jpg|60]] [[Horse]]", more, async () => true)
+    const [plain, ext, own, link] = more.children.filter(c => c instanceof Node)
+    assert.deepEqual([plain.tag, plain.src, plain.alt], ["img", "/f/my%20pic.png", "alt"])
+    assert.deepEqual([ext.tag, ext.src], ["img", "https://example.org/a.png"])
+    assert.deepEqual([own.tag, own.src, own.width], ["img", "/f/a%20b.jpg", 60])
+    assert.equal(link.textContent, "Horse")
   } finally {
     globalThis.document = prevDoc
   }

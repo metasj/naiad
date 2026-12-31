@@ -9,7 +9,7 @@ const DELIM=/^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/, FENCE=/^ {0,3}(```|~~
 export const IMAGE=/^!\[\[([^\]|\n]+\.(?:jpe?g|png|gif|webp))(?:\|([^\]\n]*))?\]\]\s*$/i
 // The ordinary Markdown form of a picture of this wiki: ![words](name.jpg)
 const PLAIN=/^!\[[^\]\n]*\]\((?!\w+:|\/)(?:[^()\s]*\/)?([^()\s\/]+\.(?:jpe?g|png|gif|webp))\)\s*$/i
-const named=f=>{try{return decodeURIComponent(f)}catch{return f}}
+export const named=f=>{try{return decodeURIComponent(f)}catch{return f}}
 export function imgWidth(opts){
   if(!opts) return 0
   for(let o of opts.split("|")){
@@ -103,8 +103,7 @@ export function updateScan(v,tr){
 
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
 export const src=f=>"/f/"+encodeURIComponent(f)
-const plainImgSrc=d=>/^(?:https?:|\/)/i.test(d)?d:/^\w+:/.test(d)?"":src(named(d.split("/").pop()))
-export const INLINE_RE=/\\([!-/:-@[-`{-~])|!\[\[([^\]|]+\.(?:jpe?g|png|gif|webp))(?:\\?\|([^\]]*))?\]\]|!\[([^\]\n]*)\]\(([^)\s]+)\)|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\[\^([^\]\s]+)\]|~~(.+?)~~|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|`([^`]+)`|(<br\s*\/?>)|\[([^\]]+)\]\(([^)\s]+)\)/gi
+export const INLINE_RE=/\\([!-/:-@[-`{-~])|(?<!!)\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|~~(.+?)~~|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|`([^`]+)`|(<br\s*\/?>)|(?<!!)\[([^\]]+)\]\(([^)\s]+)\)/gi
 export const INLINE_GROUPS=new RegExp(INLINE_RE.source+"|").exec("").length-1
 export function inline(raw,into,check=exists){
   const fm=raw.match(/^`(=[^`]+)`$/); if(fm){into.append(el("code","cm-formula",fm[1]));return}
@@ -113,17 +112,14 @@ export function inline(raw,into,check=exists){
   for(const m of raw.matchAll(re)){
     into.append(raw.slice(at,m.index)); at=m.index+m[0].length
     if(m[1]) into.append(m[1])
-    else if(m[2]){const g=el("img");g.src=src(m[2]);g.alt=m[2];const px=imgWidth(m[3]);if(px)g.width=px;into.append(g)}
-    else if(m[5]){const g=el("img");g.alt=m[4];g.src=plainImgSrc(m[5]);into.append(g)}
-    else if(m[6]){const s=el("span","cm-atomic-wiki-link",m[7]??m[6].replace(/\\$/,""));into.append(s);check(pageOf(m[6])).then(ok=>{if(!ok)s.classList.add("missing")})}
-    else if(m[8]) into.append(el("sup","cm-atomic-link",m[8]))
-    else if(m[9]) inline(m[9],into.appendChild(el("del")),check)
-    else if(m[10]) inline(m[10],into.appendChild(el("strong")),check)
-    else if(m[11]) inline(m[11],into.appendChild(el("em")),check)
-    else if(m[12]) into.append(el("code","",m[12]))
-    else if(m[13]) into.append(el("br"))
-    else if(m[14]==null){const i=m.findIndex((x,i)=>i>INLINE_GROUPS&&x!=null);if(i>INLINE_GROUPS)into.append(hooks.inline[i-INLINE_GROUPS-1].draw(m[i]))}
-    else inline(m[14],into.appendChild(el("span","cm-atomic-link")),check)
+    else if(m[2]){const s=el("span","cm-atomic-wiki-link",m[3]??m[2].replace(/\\$/,""));into.append(s);check(pageOf(m[2])).then(ok=>{if(!ok)s.classList.add("missing")})}
+    else if(m[4]) inline(m[4],into.appendChild(el("del")),check)
+    else if(m[5]) inline(m[5],into.appendChild(el("strong")),check)
+    else if(m[6]) inline(m[6],into.appendChild(el("em")),check)
+    else if(m[7]) into.append(el("code","",m[7]))
+    else if(m[8]) into.append(el("br"))
+    else if(m[9]==null){const i=m.findIndex((x,i)=>i>INLINE_GROUPS&&x!=null);if(i>INLINE_GROUPS)into.append(hooks.inline[i-INLINE_GROUPS-1].draw(m[i]))}
+    else inline(m[9],into.appendChild(el("span","cm-atomic-link")),check)
   }
   into.append(raw.slice(at))
 }
