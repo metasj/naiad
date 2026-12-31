@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -494,6 +495,9 @@ func previewCachePut(key string, e previewEntry) {
 // via composeD4 + turned{} and crop via cropped{}, scales to targetW (0 = full),
 // and encodes JPEG (or PNG if source is PNG or has transparency).
 func renderTransform(path, canonName string, d dims, sp imageSpec, targetW int) (data []byte, mime string, err error) {
+	if d.big {
+		return nil, "", errImageTooBig
+	}
 	tw, th, rect := sp.outputDims(d)
 	if tw <= 0 || th <= 0 {
 		return nil, "", fmt.Errorf("invalid image dimensions")
@@ -509,12 +513,7 @@ func renderTransform(path, canonName string, d dims, sp imageSpec, targetW int) 
 	defer debug.FreeOSMemory()
 	defer debug.SetGCPercent(debug.SetGCPercent(10))
 
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, "", err
-	}
-	defer f.Close()
-	src, _, err := image.Decode(f)
+	src, err := decodeImageBounded(path)
 	if err != nil {
 		return nil, "", err
 	}
@@ -573,6 +572,10 @@ func (s *Server) serveCrop(w http.ResponseWriter, r *http.Request, diskPath, can
 		if !ok {
 			data, mime, err := renderTransform(diskPath, canonName, d, sp, wantW)
 			if err != nil {
+				if errors.Is(err, errImageTooBig) {
+					http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+					return true
+				}
 				fail(w, err)
 				return true
 			}
@@ -622,6 +625,10 @@ func (s *Server) serveCrop(w http.ResponseWriter, r *http.Request, diskPath, can
 
 	data, mime, err := renderTransform(diskPath, canonName, d, sp, wantW)
 	if err != nil {
+		if errors.Is(err, errImageTooBig) {
+			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+			return true
+		}
 		fail(w, err)
 		return true
 	}
@@ -688,6 +695,10 @@ func (s *Server) serveDerived(w http.ResponseWriter, r *http.Request, name strin
 
 	data, mime, err := renderTransform(der.srcPath, der.srcCanon, der.srcDims, der.sp, wantW)
 	if err != nil {
+		if errors.Is(err, errImageTooBig) {
+			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+			return true
+		}
 		fail(w, err)
 		return true
 	}

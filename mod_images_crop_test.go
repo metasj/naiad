@@ -4,8 +4,11 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/gif"
@@ -519,4 +522,41 @@ func TestT3DerivedFilePages(t *testing.T) {
 		t.Errorf("deleted derived page leaked: %d", w.StatusCode)
 	}
 }
+
+func TestImageDecompressionBombGuard(t *testing.T) {
+	// Construct a tiny 33-byte valid PNG header declaring 8000x6000 (48M pixels > pixelsMost).
+	// decodeImageBounded and renderTransform must reject it via DecodeConfig before image.Decode.
+	var hdr bytes.Buffer
+	hdr.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	ihdr := []byte{
+		'I', 'H', 'D', 'R',
+		0, 0, 0x1f, 0x40, // width = 8000
+		0, 0, 0x17, 0x70, // height = 6000
+		8, 2, 0, 0, 0, // 8-bit RGB
+	}
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], 13)
+	hdr.Write(lenBuf[:])
+	hdr.Write(ihdr)
+	var crcBuf [4]byte
+	binary.BigEndian.PutUint32(crcBuf[:], crc32.ChecksumIEEE(ihdr))
+	hdr.Write(crcBuf[:])
+
+	p := filepath.Join(t.TempDir(), "bomb.png")
+	if err := os.WriteFile(p, hdr.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeImageBounded(p); !errors.Is(err, errImageTooBig) {
+		t.Fatalf("decodeImageBounded(8000x6000) = %v, want errImageTooBig", err)
+	}
+	// Even if dims were forged with big=false, renderTransform must still reject via decodeImageBounded!
+	if _, _, err := renderTransform(p, "bomb.png", dims{w: 8000, h: 6000, big: false}, imageSpec{Turn: 90}, 480); !errors.Is(err, errImageTooBig) {
+		t.Fatalf("renderTransform(8000x6000) = %v, want errImageTooBig", err)
+	}
+	// Overflow safety on extreme dimensions.
+	if !tooBig(image.Config{Width: 1 << 30, Height: 1 << 30, ColorModel: color.NRGBAModel}, nil) {
+		t.Fatal("tooBig did not catch int overflow dimensions")
+	}
+}
+
 

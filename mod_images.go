@@ -192,10 +192,19 @@ func moving(f io.Reader) bool {
 	}
 }
 
+var errImageTooBig = errors.New("The image has too many pixels to resize safely.")
+
 // tooBig tells whether reading a picture would take too much memory, more than about 200 MB. Two
 // kinds take more for each pixel: 16 bits a color, and progressive JPEGs, which sharpen as they load.
 func tooBig(c image.Config, head []byte) bool {
-	n := c.Width * c.Height
+	if c.Width <= 0 || c.Height <= 0 {
+		return true
+	}
+	w, h := int64(c.Width), int64(c.Height)
+	n := w * h
+	if n/w != h {
+		return true
+	}
 	switch c.ColorModel {
 	case color.RGBA64Model, color.NRGBA64Model:
 		n *= 2
@@ -204,7 +213,34 @@ func tooBig(c image.Config, head []byte) bool {
 			n *= 3
 		}
 	}
-	return n > pixelsMost
+	return n > int64(pixelsMost)
+}
+
+// decodeImageBounded checks image.DecodeConfig + tooBig before full pixel decoding
+// so decompression bombs (small compressed files with huge pixel dimensions) cannot OOM the server.
+func decodeImageBounded(path string) (image.Image, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	c, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	head := make([]byte, 128<<10)
+	n, _ := io.ReadFull(f, head)
+	if tooBig(c, head[:n]) {
+		return nil, errImageTooBig
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	src, _, err := image.Decode(f)
+	return src, err
 }
 
 func progressive(b []byte) bool {
@@ -295,12 +331,10 @@ func (s *Server) thumb(path, canonName string, d dims, want int) (string, error)
 	defer debug.FreeOSMemory() // a large picture leaves a lot behind
 	// Go lets as much waste pile up as there is in use. Next to a large picture that is too much.
 	defer debug.SetGCPercent(debug.SetGCPercent(10))
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
+	if d.big {
+		return "", errImageTooBig
 	}
-	defer f.Close()
-	src, _, err := image.Decode(f)
+	src, err := decodeImageBounded(path)
 	if err != nil {
 		return "", err
 	}
