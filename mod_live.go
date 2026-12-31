@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // ---- Task 1 (10% Spring version): Shared Brainstorming / Live Scratchpad
@@ -44,6 +45,21 @@ create table if not exists live_rooms(
   base_rev    integer not null,
   authors     text not null default '',
   updated     integer not null
+);
+create table if not exists live_discarded(
+  id           integer primary key autoincrement,
+  key          text not null,
+  page         text not null,
+  section      text not null default '',
+  section_idx  integer not null default 0,
+  creator      text not null default '',
+  text         text not null,
+  base_text    text not null default '',
+  version      integer not null default 0,
+  base_rev     integer not null default 0,
+  authors      text not null default '',
+  discarded_by text not null,
+  discarded_at integer not null
 );`
 	liveMaxDocBytes       = 512 << 10        // 512 KB UTF-8 per live room (same limit on start and push)
 	liveMaxStepLog        = 2000             // max step count kept per room
@@ -58,8 +74,9 @@ create table if not exists live_rooms(
 	liveMaxSeenSeq        = 512              // recent idempotent push seqs remembered per room
 	liveCursorTTL         = 30 * time.Second // inactive cursor expiry
 	liveFlushDelay        = 2 * time.Second
-	liveIdleActiveTTL     = 30 * time.Minute // runtime prune of untouched idle rooms (text == baseText)
-	liveIdleRoomTTL       = 24 * time.Hour   // startup prune of untouched rooms
+	liveIdleActiveTTL     = 30 * time.Minute   // runtime prune of untouched idle rooms (text == baseText)
+	liveIdleRoomTTL       = 24 * time.Hour     // startup prune of untouched rooms
+	liveDiscardRetainTTL  = 7 * 24 * time.Hour // retention window for recently discarded drafts
 	liveEventBufSize      = 64
 )
 
@@ -69,13 +86,14 @@ var livePalette = []string{
 
 func init() {
 	register(Module{
-		Name:    "live",
-		Schema:  liveSchema,
-		Start:   startLive,
-		Stop:    stopLive,
-		Deleted: liveDeleted,
-		Data:    liveData,
-		Renamed: liveRenamed,
+		Name:        "live",
+		Schema:      liveSchema,
+		Start:       startLive,
+		Stop:        stopLive,
+		Deleted:     liveDeleted,
+		Data:        liveData,
+		Renamed:     liveRenamed,
+		AfterRename: liveAfterRename,
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /s/live", s.liveList)
 			m.HandleFunc("POST /s/live/start", s.liveStart)
@@ -86,6 +104,7 @@ func init() {
 			m.HandleFunc("POST /s/live/cursor", s.liveCursor)
 			m.HandleFunc("POST /s/live/save", s.liveSave)
 			m.HandleFunc("POST /s/live/discard", s.liveDiscard)
+			m.HandleFunc("POST /s/live/restore", s.liveRestore)
 		},
 	})
 }
@@ -219,185 +238,49 @@ func bytesTrimSpace(b []byte) []byte {
 	return b[i:j]
 }
 
-// ---- Section slicing & splicing for section-scoped live scratchpads
-//
-// Skips YAML frontmatter and CommonMark fenced code blocks (``` / ~~~) so lines
-// starting with '#' inside code blocks are never mistaken for headings, and tracks
-// 1-based heading indices so duplicate headings and renamed headings stay unambiguous.
+// ---- Section lookup & splicing (reusing sections.go from core section editing, 13.16)
 
-type liveSection struct {
-	Index int // 1-based ordinal among all ATX headings in the document
-	Level int // 1..6
-	Title string
-	Start int // start byte offset in doc
-	End   int // end byte offset (exclusive) in doc
+// resolveLiveSection locates a ##/### section by 1-based index (preferred when >0 so
+// duplicate headings and renamed headings resolve deterministically) or by heading title.
+func resolveLiveSection(doc string, idx int, want string) (pageSection, bool) {
+	if idx > 0 {
+		if sec, ok := findSection(doc, strconv.Itoa(idx)); ok {
+			if want == "" || fold(sec.Title) == fold(want) || fold(sec.ID) == fold(want) || fold(slug(sec.Title)) == fold(slug(want)) {
+				return sec, true
+			}
+		}
+	}
+	if strings.TrimSpace(want) != "" {
+		if sec, ok := findSection(doc, want); ok {
+			return sec, true
+		}
+	}
+	if idx > 0 {
+		return findSection(doc, strconv.Itoa(idx))
+	}
+	return pageSection{}, false
 }
 
-func listLiveSections(doc string) []liveSection {
-	head, _ := split(doc)
-	pos := len(head)
-
-	type rawHead struct {
-		level int
-		title string
-		start int
-	}
-	var heads []rawHead
-	var fenceChar byte
-	var fenceLen int
-
-	for pos < len(doc) {
-		lineStart := pos
-		nl := strings.IndexByte(doc[pos:], '\n')
-		var line string
-		if nl < 0 {
-			line = doc[pos:]
-			pos = len(doc)
-		} else {
-			line = doc[pos : pos+nl]
-			pos = pos + nl + 1
-		}
-		line = strings.TrimRight(line, "\r")
-
-		lead := 0
-		for lead < len(line) && lead < 3 && line[lead] == ' ' {
-			lead++
-		}
-		trimmed := line[lead:]
-		if fenceChar != 0 {
-			if len(trimmed) >= fenceLen && trimmed[0] == fenceChar {
-				k := 0
-				for k < len(trimmed) && trimmed[k] == fenceChar {
-					k++
-				}
-				if k >= fenceLen && strings.Trim(trimmed[k:], " \t") == "" {
-					fenceChar, fenceLen = 0, 0
-				}
-			}
-			continue
-		}
-		if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
-			ch := trimmed[0]
-			k := 0
-			for k < len(trimmed) && trimmed[k] == ch {
-				k++
-			}
-			if k >= 3 && (ch == '~' || !strings.ContainsRune(trimmed[k:], '`')) {
-				fenceChar, fenceLen = ch, k
-				continue
-			}
-		}
-
-		if len(trimmed) == 0 || trimmed[0] != '#' {
-			continue
-		}
-		lvl := 0
-		for lvl < len(trimmed) && lvl < 6 && trimmed[lvl] == '#' {
-			lvl++
-		}
-		if lvl < len(trimmed) && trimmed[lvl] != ' ' && trimmed[lvl] != '\t' {
-			continue
-		}
-		rawTitle := strings.TrimSpace(trimmed[lvl:])
-		if rawTitle != "" {
-			end := len(rawTitle)
-			for end > 0 && rawTitle[end-1] == '#' {
-				end--
-			}
-			if end == 0 {
-				rawTitle = ""
-			} else if end < len(rawTitle) && (rawTitle[end-1] == ' ' || rawTitle[end-1] == '\t') {
-				rawTitle = strings.TrimSpace(rawTitle[:end])
-			}
-		}
-		if rawTitle != "" {
-			heads = append(heads, rawHead{level: lvl, title: rawTitle, start: lineStart})
-		}
-	}
-
-	out := make([]liveSection, 0, len(heads))
-	for i, h := range heads {
-		end := len(doc)
-		for j := i + 1; j < len(heads); j++ {
-			if heads[j].level <= h.level {
-				end = heads[j].start
-				break
-			}
-		}
-		out = append(out, liveSection{
-			Index: i + 1,
-			Level: h.level,
-			Title: h.title,
-			Start: h.start,
-			End:   end,
-		})
-	}
-	return out
-}
-
-// findSectionRange locates the byte range [start, end) of the first Markdown section
-// whose heading matches want (case-folded), skipping frontmatter and code fences.
-func findSectionRange(doc, want string) (start, end int, ok bool) {
-	sec, found := findLiveSection(doc, 0, want)
-	if !found {
-		return 0, 0, false
-	}
-	return sec.Start, sec.End, true
-}
-
-// findLiveSection locates a section by 1-based index (preferred when >0 so duplicate
-// headings and renamed headings resolve deterministically) or by heading title fallback.
-func findLiveSection(doc string, idx int, want string) (liveSection, bool) {
-	secs := listLiveSections(doc)
-	if idx >= 1 && idx <= len(secs) {
-		if want == "" || fold(secs[idx-1].Title) == fold(want) || slug(secs[idx-1].Title) == slug(want) {
-			return secs[idx-1], true
-		}
-	}
-	if wantFold := fold(want); wantFold != "" {
-		wantSlug := slug(want)
-		for _, s := range secs {
-			if fold(s.Title) == wantFold || slug(s.Title) == wantSlug {
-				return s, true
-			}
-		}
-	}
-	if idx >= 1 && idx <= len(secs) {
-		return secs[idx-1], true
-	}
-	return liveSection{}, false
-}
-
-// firstLiveHeading returns the first ATX heading title inside a section fragment (skipping fences).
+// firstLiveHeading returns the first ##/### heading title inside a section fragment.
 func firstLiveHeading(fragment string) string {
-	secs := listLiveSections(fragment)
+	secs := listSections(fragment)
 	if len(secs) > 0 {
 		return secs[0].Title
 	}
 	return ""
 }
 
-// spliceSectionAt replaces section (idx, want) in fullDoc with replacement while preserving
-// surrounding blank-line boundaries cleanly.
-func spliceSectionAt(fullDoc string, idx int, want, replacement string) (spliced string, replaced bool) {
-	rep := strings.TrimRight(replacement, "\n") + "\n"
-	if sec, ok := findLiveSection(fullDoc, idx, want); ok {
-		tail := fullDoc[sec.End:]
-		if tail != "" && !strings.HasSuffix(rep, "\n\n") {
-			rep += "\n"
-		}
-		return fullDoc[:sec.Start] + rep + tail, true
+// spliceLiveSection replaces section (idx, want) in fullDoc using sections.go's spliceSection.
+func spliceLiveSection(fullDoc string, idx int, want, replacement string) (spliced string, replaced bool) {
+	if sec, ok := resolveLiveSection(fullDoc, idx, want); ok {
+		return spliceSection(fullDoc, sec, replacement), true
 	}
+	rep := strings.TrimRight(replacement, "\n") + "\n"
 	base := strings.TrimRight(fullDoc, "\n")
 	if base == "" {
 		return rep, false
 	}
 	return base + "\n\n" + rep, false
-}
-
-func spliceSection(fullDoc, want, replacement string) string {
-	out, _ := spliceSectionAt(fullDoc, 0, want, replacement)
-	return out
 }
 
 // ---- In-memory room hub (keyed by *sql.DB writer so open()/Start() and Server share one hub)
@@ -454,6 +337,7 @@ type liveRoom struct {
 	subs       map[chan liveSSEMsg]string // ch -> username
 	updated    time.Time
 	dirty      bool
+	closing    bool // 13.14: true while liveSave(close:true) is writing final revision
 	flusher    *time.Timer
 }
 
@@ -702,11 +586,13 @@ func (r *liveRoom) scheduleFlushLocked(st *Store) {
 }
 
 // pruneIdleLocked closes untouched rooms (text == baseText) that have been idle with no active editors.
-func (h *liveHub) pruneIdleLocked(st *Store, now time.Time, ttl time.Duration) {
+// Returns the pruned keys so the caller deletes SQLite rows AFTER releasing h.mu (13.17: no DB wait under lock).
+func (h *liveHub) pruneIdleLocked(now time.Time, ttl time.Duration) []string {
+	var pruned []string
 	for k, rm := range h.rooms {
 		rm.mu.Lock()
 		active := max(len(rm.activeCursorsLocked(now)), len(rm.subs))
-		idle := active == 0 && !rm.hasChangesLocked() && now.Sub(rm.updated) > ttl
+		idle := !rm.closing && active == 0 && !rm.hasChangesLocked() && now.Sub(rm.updated) > ttl
 		if idle {
 			if rm.flusher != nil {
 				rm.flusher.Stop()
@@ -718,18 +604,25 @@ func (h *liveHub) pruneIdleLocked(st *Store, now time.Time, ttl time.Duration) {
 			}
 			rm.closeSubsLocked()
 			delete(h.rooms, k)
-			rm.mu.Unlock()
-			if st != nil && st.w != nil {
-				_, _ = st.w.Exec(`delete from live_rooms where key=?`, k)
-			}
-			continue
+			pruned = append(pruned, k)
 		}
 		rm.mu.Unlock()
 	}
+	return pruned
 }
 
-// liveRenamed migrates any active live room or preserved unsaved draft when a
-// page is renamed so drafts follow the page to its new title.
+func deleteLiveRoomRows(st *Store, keys []string) {
+	if st == nil || st.w == nil || len(keys) == 0 {
+		return
+	}
+	for _, k := range keys {
+		_, _ = st.w.Exec(`delete from live_rooms where key=?`, k)
+	}
+}
+
+// liveRenamed migrates SQLite live_rooms and live_discarded rows inside the rename transaction.
+// It intentionally does NOT touch in-memory hubs (that runs in liveAfterRename after tx.Commit, 13.17)
+// and compares prefixes via substr rather than LIKE so '%' or '_' in titles are never wildcards (13.19).
 func liveRenamed(tx *sql.Tx, p *Page, old string) error {
 	oldFold := fold(cleanTitle(old))
 	newTitle := cleanTitle(p.Title)
@@ -737,9 +630,12 @@ func liveRenamed(tx *sql.Tx, p *Page, old string) error {
 	if oldFold == "" || newFold == "" || oldFold == newFold {
 		return nil
 	}
+	oldPref := oldFold + "#"
+	oldPrefLen := utf8.RuneCountInString(oldPref)
+
 	type pair struct{ oldKey, newKey string }
 	var pairs []pair
-	rows, err := tx.Query(`select key from live_rooms where key=? or key like ?`, oldFold, oldFold+"#%")
+	rows, err := tx.Query(`select key from live_rooms where key=? or substr(key, 1, ?)=?`, oldFold, oldPrefLen, oldPref)
 	if err != nil {
 		return err
 	}
@@ -749,7 +645,7 @@ func liveRenamed(tx *sql.Tx, p *Page, old string) error {
 			rows.Close()
 			return err
 		}
-		if key == oldFold || strings.HasPrefix(key, oldFold+"#") {
+		if key == oldFold || strings.HasPrefix(key, oldPref) {
 			pairs = append(pairs, pair{oldKey: key, newKey: newFold + strings.TrimPrefix(key, oldFold)})
 		}
 	}
@@ -766,40 +662,77 @@ func liveRenamed(tx *sql.Tx, p *Page, old string) error {
 			return err
 		}
 	}
-	liveHubs.Range(func(_, v any) bool {
-		h := v.(*liveHub)
-		h.mu.Lock()
-		var move []*liveRoom
-		for k, r := range h.rooms {
-			if k == oldFold || strings.HasPrefix(k, oldFold+"#") {
-				move = append(move, r)
-				delete(h.rooms, k)
+
+	// Also migrate any retained live_discarded rows for the renamed page.
+	type dpair struct {
+		id     int64
+		newKey string
+	}
+	var dpairs []dpair
+	drows, derr := tx.Query(`select id, key from live_discarded where key=? or substr(key, 1, ?)=?`, oldFold, oldPrefLen, oldPref)
+	if derr == nil {
+		for drows.Next() {
+			var id int64
+			var key string
+			if drows.Scan(&id, &key) == nil && (key == oldFold || strings.HasPrefix(key, oldPref)) {
+				dpairs = append(dpairs, dpair{id: id, newKey: newFold + strings.TrimPrefix(key, oldFold)})
 			}
 		}
-		for _, r := range move {
-			r.mu.Lock()
-			r.page = newTitle
-			r.key = newFold + strings.TrimPrefix(r.key, oldFold)
-			h.rooms[r.key] = r
-			r.mu.Unlock()
+		drows.Close()
+		for _, dp := range dpairs {
+			if _, err := tx.Exec(`update live_discarded set key=?, page=? where id=?`, dp.newKey, newTitle, dp.id); err != nil {
+				return err
+			}
 		}
-		h.mu.Unlock()
-		return true
-	})
+	}
 	return nil
 }
 
-// liveDeleted closes and removes any open live rooms when their page is deleted.
+// liveAfterRename updates the in-memory hub AFTER the rename transaction commits (13.17).
+func liveAfterRename(st *Store, p *Page, old string) {
+	if st == nil || p == nil {
+		return
+	}
+	oldFold := fold(cleanTitle(old))
+	newTitle := cleanTitle(p.Title)
+	newFold := fold(newTitle)
+	if oldFold == "" || newFold == "" || oldFold == newFold {
+		return
+	}
+	oldPref := oldFold + "#"
+	h := hubFor(st)
+	h.mu.Lock()
+	var move []*liveRoom
+	for k, r := range h.rooms {
+		if k == oldFold || strings.HasPrefix(k, oldPref) {
+			move = append(move, r)
+			delete(h.rooms, k)
+		}
+	}
+	for _, r := range move {
+		r.mu.Lock()
+		r.page = newTitle
+		r.key = newFold + strings.TrimPrefix(r.key, oldFold)
+		h.rooms[r.key] = r
+		r.mu.Unlock()
+	}
+	h.mu.Unlock()
+}
+
+// liveDeleted closes and removes any open live rooms and retained discarded drafts when their page is deleted.
+// Uses substr instead of LIKE so '%' or '_' in a page title never matches other pages (13.19).
 func liveDeleted(st *Store, p *Page) {
 	if st == nil || p == nil || p.Title == "" {
 		return
 	}
 	want := fold(cleanTitle(p.Title))
+	wantPref := want + "#"
+	wantPrefLen := utf8.RuneCountInString(wantPref)
 	h := hubFor(st)
 	var doomed []*liveRoom
 	h.mu.Lock()
 	for k, rm := range h.rooms {
-		if k == want || strings.HasPrefix(k, want+"#") {
+		if k == want || strings.HasPrefix(k, wantPref) {
 			doomed = append(doomed, rm)
 			delete(h.rooms, k)
 		}
@@ -825,7 +758,8 @@ func liveDeleted(st *Store, p *Page) {
 		}
 		h.mu.Unlock()
 	}
-	_, _ = st.w.Exec(`delete from live_rooms where key=? or key like ?`, want, want+"#%")
+	_, _ = st.w.Exec(`delete from live_rooms where key=? or substr(key, 1, ?)=?`, want, wantPrefLen, wantPref)
+	_, _ = st.w.Exec(`delete from live_discarded where key=? or substr(key, 1, ?)=?`, want, wantPrefLen, wantPref)
 }
 
 // stopLive flushes all dirty rooms to SQLite and closes open SSE streams immediately
@@ -854,20 +788,33 @@ func stopLive(st *Store) {
 }
 
 func startLive(st *Store) error {
-	// Migrate existing databases that predate newer live_rooms columns.
+	// Migrate existing databases that predate newer live_rooms columns / live_discarded table.
 	_, _ = st.w.Exec(`alter table live_rooms add column base_text text not null default ''`)
 	_, _ = st.w.Exec(`alter table live_rooms add column section_idx integer not null default 0`)
 	_, _ = st.w.Exec(`alter table live_rooms add column creator text not null default ''`)
+	_, _ = st.w.Exec(`create table if not exists live_discarded(
+	  id           integer primary key autoincrement,
+	  key          text not null,
+	  page         text not null,
+	  section      text not null default '',
+	  section_idx  integer not null default 0,
+	  creator      text not null default '',
+	  text         text not null,
+	  base_text    text not null default '',
+	  version      integer not null default 0,
+	  base_rev     integer not null default 0,
+	  authors      text not null default '',
+	  discarded_by text not null,
+	  discarded_at integer not null
+	)`)
 
 	h := hubFor(st)
 	rows, err := st.r.Query(`select key, page, section, section_idx, creator, text, base_text, version, base_rev, authors, updated from live_rooms`)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.loaded = true
+	var staleKeys []string
+	var loaded []*liveRoom
 	for rows.Next() {
 		var key, page, section, creator, txt, baseTxt, authCSV string
 		var secIdx, ver int
@@ -880,7 +827,7 @@ func startLive(st *Store) error {
 		}
 		// Never auto-discard unsaved edits: only prune stale untouched rooms.
 		if txt == baseTxt && time.Since(time.Unix(upd, 0)) > liveIdleRoomTTL {
-			_, _ = st.w.Exec(`delete from live_rooms where key=?`, key)
+			staleKeys = append(staleKeys, key)
 			continue
 		}
 		authors := map[string]bool{}
@@ -889,7 +836,7 @@ func startLive(st *Store) error {
 				authors[a] = true
 			}
 		}
-		h.rooms[key] = &liveRoom{
+		loaded = append(loaded, &liveRoom{
 			key:        key,
 			page:       page,
 			section:    section,
@@ -905,8 +852,19 @@ func startLive(st *Store) error {
 			cursors:    map[string]*liveCursorState{},
 			subs:       map[chan liveSSEMsg]string{},
 			updated:    time.Unix(upd, 0),
-		}
+		})
 	}
+	rows.Close()
+
+	h.mu.Lock()
+	h.loaded = true
+	for _, rm := range loaded {
+		h.rooms[rm.key] = rm
+	}
+	h.mu.Unlock()
+
+	deleteLiveRoomRows(st, staleKeys)
+	_, _ = st.w.Exec(`delete from live_discarded where discarded_at < ?`, time.Now().Add(-liveDiscardRetainTTL).Unix())
 	return nil
 }
 
@@ -1045,6 +1003,62 @@ type liveRoomSummary struct {
 	Updated    int64    `json:"updated"`
 }
 
+type liveDiscardedSummary struct {
+	ID          int64    `json:"id"`
+	Key         string   `json:"key"`
+	Page        string   `json:"page"`
+	Section     string   `json:"section,omitempty"`
+	Authors     []string `json:"authors"`
+	DiscardedBy string   `json:"discardedBy"`
+	DiscardedAt int64    `json:"discardedAt"`
+}
+
+func (s *Server) listDiscardedLive(u *User, wantPage string) []liveDiscardedSummary {
+	cutoff := time.Now().Add(-liveDiscardRetainTTL).Unix()
+	rows, err := s.r.Query(`select id, key, page, section, creator, authors, discarded_by, discarded_at from live_discarded where discarded_at >= ? order by discarded_at desc limit 50`, cutoff)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []liveDiscardedSummary
+	for rows.Next() {
+		var id, at int64
+		var key, page, section, creator, authCSV, by string
+		if rows.Scan(&id, &key, &page, &section, &creator, &authCSV, &by, &at) != nil {
+			continue
+		}
+		if wantPage != "" && fold(page) != wantPage {
+			continue
+		}
+		if !s.livePageVisible(page, u) {
+			continue
+		}
+		var authors []string
+		isAuthor := u.Moderator || creator == u.Name || by == u.Name
+		for a := range strings.SplitSeq(authCSV, ",") {
+			if a = strings.TrimSpace(a); a != "" {
+				authors = append(authors, a)
+				if a == u.Name {
+					isAuthor = true
+				}
+			}
+		}
+		if !isAuthor {
+			continue
+		}
+		out = append(out, liveDiscardedSummary{
+			ID:          id,
+			Key:         key,
+			Page:        page,
+			Section:     section,
+			Authors:     authors,
+			DiscardedBy: by,
+			DiscardedAt: at,
+		})
+	}
+	return out
+}
+
 func (s *Server) liveList(w http.ResponseWriter, r *http.Request) {
 	u := s.user(r)
 	if u == nil {
@@ -1060,7 +1074,7 @@ func (s *Server) liveList(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 
 	h.mu.Lock()
-	h.pruneIdleLocked(s.Store, now, liveIdleActiveTTL)
+	pruned := h.pruneIdleLocked(now, liveIdleActiveTTL)
 	var list []liveRoomSummary
 	for _, rm := range h.rooms {
 		rm.mu.Lock()
@@ -1097,6 +1111,7 @@ func (s *Server) liveList(w http.ResponseWriter, r *http.Request) {
 		rm.mu.Unlock()
 	}
 	h.mu.Unlock()
+	deleteLiveRoomRows(s.Store, pruned)
 
 	list = slices.DeleteFunc(list, func(rm liveRoomSummary) bool { return !s.livePageVisible(rm.Page, u) })
 
@@ -1104,10 +1119,14 @@ func (s *Server) liveList(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []liveRoomSummary{}
 	}
+	discarded := s.listDiscardedLive(u, wantPage)
+	if discarded == nil {
+		discarded = []liveDiscardedSummary{}
+	}
 	if r.FormValue("format") == "json" || strings.Contains(r.Header.Get("Accept"), "application/json") {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(map[string]any{"rooms": list})
+		_ = json.NewEncoder(w).Encode(map[string]any{"rooms": list, "discarded": discarded})
 		return
 	}
 
@@ -1140,6 +1159,18 @@ func (s *Server) liveList(w http.ResponseWriter, r *http.Request) {
 		}
 		sb.WriteString("</ul>")
 	}
+	if len(discarded) > 0 {
+		sb.WriteString("<h2>Recently discarded drafts (kept for 7 days)</h2><ul>")
+		for _, d := range discarded {
+			scope := "whole page"
+			if d.Section != "" {
+				scope = "§ " + d.Section
+			}
+			fmt.Fprintf(&sb, `<li><a href="%s">%s</a> <span class=dim>(%s · %s · discarded by %s)</span><form class=in method=post action="/s/live/restore"><input type=hidden name=id value="%d"><button>Restore</button></form></li>`,
+				esc(pageURL(d.Page)), esc(d.Page), esc(scope), esc(strings.Join(d.Authors, ", ")), esc(d.DiscardedBy), d.ID)
+		}
+		sb.WriteString("</ul>")
+	}
 	io.WriteString(w, sb.String())
 }
 
@@ -1169,7 +1200,10 @@ func (s *Server) liveStart(w http.ResponseWriter, r *http.Request) {
 				http.NotFound(w, r)
 				return
 			}
-			if err := s.checkLivePush(u, existing.page, existing.baseText, existing.text); err != nil {
+			existing.mu.Lock()
+			exPage, exBase, exText := existing.page, existing.baseText, existing.text
+			existing.mu.Unlock()
+			if err := s.checkLivePush(u, exPage, exBase, exText); err != nil {
 				var refused Refused
 				if errors.As(err, &refused) {
 					http.Error(w, err.Error(), http.StatusForbidden)
@@ -1179,7 +1213,6 @@ func (s *Server) liveStart(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			existing.mu.Lock()
-			existing.authors[u.Name] = true
 			resp := liveStartPayloadLocked(existing, u.Name, false)
 			existing.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -1215,7 +1248,7 @@ func (s *Server) liveStart(w http.ResponseWriter, r *http.Request) {
 		initText = req.Text
 	}
 	if section != "" || secIdx > 0 {
-		sec, ok := findLiveSection(initText, secIdx, section)
+		sec, ok := resolveLiveSection(initText, secIdx, section)
 		if !ok {
 			http.Error(w, "Section heading not found on this page.", http.StatusNotFound)
 			return
@@ -1223,7 +1256,7 @@ func (s *Server) liveStart(w http.ResponseWriter, r *http.Request) {
 		section = sec.Title
 		secIdx = sec.Index
 		initText = initText[sec.Start:sec.End]
-		if ssec, sok := findLiveSection(savedText, secIdx, section); sok {
+		if ssec, sok := resolveLiveSection(savedText, secIdx, section); sok {
 			savedText = savedText[ssec.Start:ssec.End]
 		} else {
 			savedText = initText
@@ -1237,7 +1270,7 @@ func (s *Server) liveStart(w http.ResponseWriter, r *http.Request) {
 	// Compute key: distinguish duplicate headings by 1-based index when not the first occurrence.
 	keyIdx := 0
 	if secIdx > 0 {
-		secs := listLiveSections(p.Text)
+		secs := listSections(p.Text)
 		occ := 0
 		for i := 0; i < secIdx && i < len(secs); i++ {
 			if fold(secs[i].Title) == fold(section) {
@@ -1263,12 +1296,13 @@ func (s *Server) liveStart(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now()
 	h.mu.Lock()
-	h.pruneIdleLocked(s.Store, now, liveIdleActiveTTL)
+	pruned := h.pruneIdleLocked(now, liveIdleActiveTTL)
 	rm, exists := h.rooms[key]
 	created := false
 	if !exists {
 		if len(h.rooms) >= liveMaxRooms {
 			h.mu.Unlock()
+			deleteLiveRoomRows(s.Store, pruned)
 			http.Error(w, "Too many live sessions open right now.", http.StatusTooManyRequests)
 			return
 		}
@@ -1283,6 +1317,7 @@ func (s *Server) liveStart(w http.ResponseWriter, r *http.Request) {
 			}
 			if owned >= liveMaxRoomsPerUser {
 				h.mu.Unlock()
+				deleteLiveRoomRows(s.Store, pruned)
 				http.Error(w, fmt.Sprintf("You already have %d live sessions open. Save or close one before starting another.", liveMaxRoomsPerUser), http.StatusTooManyRequests)
 				return
 			}
@@ -1308,12 +1343,11 @@ func (s *Server) liveStart(w http.ResponseWriter, r *http.Request) {
 		h.rooms[key] = rm
 		created = true
 		h.mu.Unlock()
+		deleteLiveRoomRows(s.Store, pruned)
 		persistLiveRoom(s.Store, rm)
 	} else {
 		h.mu.Unlock()
-		rm.mu.Lock()
-		rm.authors[u.Name] = true
-		rm.mu.Unlock()
+		deleteLiveRoomRows(s.Store, pruned)
 	}
 
 	rm.mu.Lock()
@@ -1541,6 +1575,11 @@ func (s *Server) livePush(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rm.mu.Lock()
+	if rm.closing {
+		rm.mu.Unlock()
+		http.Error(w, "This live session is saving and closing.", http.StatusServiceUnavailable)
+		return
+	}
 	// Idempotent repeat recognition (13.10): if this exact (clientID, seq) was already
 	// applied (e.g. HTTP ACK was lost), return its assigned version without re-applying.
 	if req.Seq > 0 && rm.seenSeq != nil {
@@ -1702,10 +1741,29 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rm.mu.Lock()
+	if rm.closing {
+		rm.mu.Unlock()
+		http.Error(w, "This live session is already saving and closing.", http.StatusConflict)
+		return
+	}
+	if req.Close {
+		// 13.14: Freeze pushes BEFORE reading rm.text so no push can be answered 200 OK
+		// and silently dropped while s.save is writing the final revision.
+		rm.closing = true
+	}
 	page, section, secIdx, txt, baseRev := rm.page, rm.section, rm.sectionIdx, rm.text, rm.baseRev
 	rm.authors[u.Name] = true
 	authors := rm.authorListLocked()
 	rm.mu.Unlock()
+
+	closedOK := false
+	defer func() {
+		if req.Close && !closedOK {
+			rm.mu.Lock()
+			rm.closing = false
+			rm.mu.Unlock()
+		}
+	}()
 
 	comment := strings.TrimSpace(req.Comment)
 	if comment == "" {
@@ -1719,9 +1777,9 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 	saveText := txt
 	saveBase := baseRev
 	if section != "" || secIdx > 0 {
-		// 13.3 + 13.4: Splice the room's section into the BASE revision (not latest!) so
-		// s.save runs a true 3-way merge against external edits to the same or other sections,
-		// and never overwrites Bob's concurrent paragraph without merging or raising 409.
+		// 13.3 + 13.4 + 13.16: Splice the room's section into the BASE revision (not latest!)
+		// via sections.go so s.save runs a true 3-way merge against external edits to the same
+		// or other sections, and never overwrites concurrent paragraphs without merging or 409.
 		cur, err := s.find(page)
 		if err != nil || cur.Deleted {
 			http.Error(w, "This page no longer exists.", http.StatusNotFound)
@@ -1732,7 +1790,7 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, ErrConflict.Error(), http.StatusConflict)
 			return
 		}
-		saveText, _ = spliceSectionAt(baseFull, secIdx, section, txt)
+		saveText, _ = spliceLiveSection(baseFull, secIdx, section, txt)
 		saveBase = baseRev
 	} else if cur, err := s.find(page); err == nil && !cur.Deleted && saveBase == 0 {
 		saveBase = cur.Rev
@@ -1792,8 +1850,8 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 13.1 + 13.4: Read back the actual saved (possibly 3-way merged) text and track any
-	// renamed heading so a second save never undoes external edits or duplicates a section!
+	// 13.1 + 13.4 + 13.16: Read back the actual saved (possibly 3-way merged) text and track any
+	// renamed heading via sections.go so a second save never undoes external edits or duplicates a section!
 	mergedFull, _, _ := s.text(p.Rev)
 	mergedRoomText := mergedFull
 	newSection := section
@@ -1804,7 +1862,7 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 		if renamed != "" {
 			wantHeading = renamed
 		}
-		if sec, ok := findLiveSection(mergedFull, secIdx, wantHeading); ok {
+		if sec, ok := resolveLiveSection(mergedFull, secIdx, wantHeading); ok {
 			mergedRoomText = mergedFull[sec.Start:sec.End]
 			newSection = sec.Title
 			newSecIdx = sec.Index
@@ -1817,6 +1875,7 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Close {
+		closedOK = true
 		h := hubFor(s.Store)
 		h.mu.Lock()
 		delete(h.rooms, req.Key)
@@ -1934,13 +1993,59 @@ func (s *Server) liveDiscard(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	h := hubFor(s.Store)
-	h.mu.Lock()
-	delete(h.rooms, req.Key)
-	h.mu.Unlock()
 
+	// 13.15: Enforce account checks, restrict discard to contributors or moderators,
+	// refuse while other editors are active in the room, and retain discarded text for 7 days.
 	rm.mu.Lock()
-	page := rm.page
+	chkPage, chkBase, chkText := rm.page, rm.baseText, rm.text
+	rm.mu.Unlock()
+	if err := s.checkLivePush(u, chkPage, chkBase, chkText); err != nil {
+		var refused Refused
+		if errors.As(err, &refused) {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		fail(w, err)
+		return
+	}
+
+	now := time.Now()
+	rm.mu.Lock()
+	if rm.closing {
+		rm.mu.Unlock()
+		http.Error(w, "This live session is currently saving.", http.StatusConflict)
+		return
+	}
+	if !u.Moderator && !rm.authors[u.Name] && rm.creator != u.Name {
+		rm.mu.Unlock()
+		http.Error(w, "Only editors who contributed to this live session (or a moderator) can discard it.", http.StatusForbidden)
+		return
+	}
+	otherActive := false
+	for _, c := range rm.activeCursorsLocked(now) {
+		if c.User != "" && c.User != u.Name {
+			otherActive = true
+			break
+		}
+	}
+	if !otherActive {
+		for _, subUser := range rm.subs {
+			if subUser != "" && subUser != u.Name {
+				otherActive = true
+				break
+			}
+		}
+	}
+	if otherActive {
+		rm.mu.Unlock()
+		http.Error(w, "Cannot discard while other editors are active in this live session.", http.StatusConflict)
+		return
+	}
+
+	page, section, secIdx, creator := rm.page, rm.section, rm.sectionIdx, rm.creator
+	txt, baseTxt, ver, baseRev := rm.text, rm.baseText, rm.version, rm.baseRev
+	hasChanges := rm.hasChangesLocked()
+	authorsCSV := strings.Join(rm.authorListLocked(), ",")
 	if rm.flusher != nil {
 		rm.flusher.Stop()
 		rm.flusher = nil
@@ -1949,11 +2054,14 @@ func (s *Server) liveDiscard(w http.ResponseWriter, r *http.Request) {
 	rm.stepBytes = 0
 	rm.steps = nil
 	rm.dirty = false
+	rm.closing = true
 	rm.broadcastLocked("discarded", map[string]any{"by": u.Name})
 	rm.closeSubsLocked()
 	rm.mu.Unlock()
 
+	h := hubFor(s.Store)
 	h.mu.Lock()
+	delete(h.rooms, req.Key)
 	h.totalStepBytes -= stepB
 	if h.totalStepBytes < 0 {
 		h.totalStepBytes = 0
@@ -1961,10 +2069,131 @@ func (s *Server) liveDiscard(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 
 	_, _ = s.w.Exec(`delete from live_rooms where key=?`, req.Key)
+	var discardID int64
+	if hasChanges {
+		_, _ = s.w.Exec(`delete from live_discarded where discarded_at < ?`, now.Add(-liveDiscardRetainTTL).Unix())
+		if res, err := s.w.Exec(
+			`insert into live_discarded(key, page, section, section_idx, creator, text, base_text, version, base_rev, authors, discarded_by, discarded_at)
+			 values(?,?,?,?,?,?,?,?,?,?,?,?)`,
+			req.Key, page, section, secIdx, creator, txt, baseTxt, ver, baseRev, authorsCSV, u.Name, now.Unix(),
+		); err == nil {
+			discardID, _ = res.LastInsertId()
+		}
+	}
 	if isForm {
 		http.Redirect(w, r, pageURL(page), http.StatusSeeOther)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]any{"discarded": true, "page": page})
+	_ = json.NewEncoder(w).Encode(map[string]any{"discarded": true, "discardId": discardID, "page": page})
+}
+
+// liveRestore brings back a recently discarded live draft (kept in live_discarded for 7 days, 13.15).
+func (s *Server) liveRestore(w http.ResponseWriter, r *http.Request) {
+	u := s.user(r)
+	if u == nil {
+		http.Error(w, "Sign in first.", http.StatusUnauthorized)
+		return
+	}
+	var id int64
+	isForm := strings.Contains(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") ||
+		strings.Contains(r.Header.Get("Content-Type"), "multipart/form-data")
+	if isForm {
+		id, _ = strconv.ParseInt(r.FormValue("id"), 10, 64)
+	} else {
+		var req struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			http.Error(w, "Invalid restore request.", http.StatusBadRequest)
+			return
+		}
+		id = req.ID
+	}
+	if id <= 0 {
+		http.Error(w, "Missing discard id.", http.StatusBadRequest)
+		return
+	}
+	var key, page, section, creator, txt, baseTxt, authCSV, discardedBy string
+	var secIdx, ver int
+	var baseRev, discardedAt int64
+	err := s.r.QueryRow(
+		`select key, page, section, section_idx, creator, text, base_text, version, base_rev, authors, discarded_by, discarded_at
+		 from live_discarded where id=?`, id,
+	).Scan(&key, &page, &section, &secIdx, &creator, &txt, &baseTxt, &ver, &baseRev, &authCSV, &discardedBy, &discardedAt)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if time.Since(time.Unix(discardedAt, 0)) > liveDiscardRetainTTL {
+		_, _ = s.w.Exec(`delete from live_discarded where id=?`, id)
+		http.NotFound(w, r)
+		return
+	}
+	if !s.livePageVisible(page, u) {
+		http.NotFound(w, r)
+		return
+	}
+	authors := map[string]bool{}
+	allowed := u.Moderator || creator == u.Name || discardedBy == u.Name
+	for a := range strings.SplitSeq(authCSV, ",") {
+		if a = strings.TrimSpace(a); a != "" {
+			authors[a] = true
+			if a == u.Name {
+				allowed = true
+			}
+		}
+	}
+	if !allowed {
+		http.Error(w, "Only contributors to this draft (or a moderator) can restore it.", http.StatusForbidden)
+		return
+	}
+	if err := s.checkLivePush(u, page, baseTxt, txt); err != nil {
+		var refused Refused
+		if errors.As(err, &refused) {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		fail(w, err)
+		return
+	}
+
+	now := time.Now()
+	h := hubFor(s.Store)
+	h.mu.Lock()
+	if _, exists := h.rooms[key]; exists {
+		h.mu.Unlock()
+		http.Error(w, "A live session for this page or section is already open.", http.StatusConflict)
+		return
+	}
+	rm := &liveRoom{
+		key:        key,
+		page:       page,
+		section:    section,
+		sectionIdx: secIdx,
+		creator:    creator,
+		text:       txt,
+		baseText:   baseTxt,
+		version:    ver,
+		baseRev:    baseRev,
+		baseOff:    ver,
+		seenSeq:    map[string]int{},
+		authors:    authors,
+		cursors:    map[string]*liveCursorState{},
+		subs:       map[chan liveSSEMsg]string{},
+		updated:    now,
+		dirty:      true,
+	}
+	h.rooms[key] = rm
+	h.mu.Unlock()
+
+	persistLiveRoom(s.Store, rm)
+	_, _ = s.w.Exec(`delete from live_discarded where id=?`, id)
+
+	if isForm {
+		http.Redirect(w, r, pageURL(page)+"?edit", http.StatusSeeOther)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"restored": true, "key": key, "page": page, "text": txt})
 }

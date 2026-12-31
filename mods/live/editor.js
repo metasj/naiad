@@ -14,8 +14,8 @@ hooks.always.push(() => liveCompartment.of([]))
 const CM = {ChangeSet, StateEffect, StateField, Transaction, EditorView, Decoration, WidgetType, undo, redo, liveCompartment}
 let activeLive = null
 
-// Skip fenced code blocks (``` / ~~~) and preserve 1-based heading indices so duplicate
-// headings resolve deterministically (13.4).
+// Skip fenced code blocks (``` / ~~~) and preserve 1-based ## / ### heading indices
+// matching sections.go so duplicate headings resolve deterministically (13.4, 13.16).
 function listHeadings(doc) {
   const out = []
   let fenceChar = "", fenceLen = 0, idx = 0
@@ -34,7 +34,7 @@ function listHeadings(doc) {
       while (k < trimmed.length && trimmed[k] === ch) k++
       if (k >= 3 && (ch === "~" || !trimmed.slice(k).includes("`"))) { fenceChar = ch; fenceLen = k; continue }
     }
-    const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(trimmed)
+    const m = /^(#{2,3})[ \t]+(.+?)\s*#*\s*$/.exec(trimmed)
     if (m) {
       idx++
       out.push({title: m[2].trim(), index: idx})
@@ -60,6 +60,7 @@ hooks.buttons.push({
   title: "Turn this page or a section into a shared-cursor brainstorming scratchpad",
   after: "table",
   run(ed) {
+    if (ed.form?.elements?.section) return
     if (activeLive) { activeLive.focusBar(); return }
     const page = ed.form?.dataset?.title
     if (!page) { alert("Save this page once before starting a live session."); return }
@@ -99,8 +100,30 @@ hooks.buttons.push({
   },
 })
 
-// Silently check whether an active live session OR preserved unsaved live draft exists on this page.
+// Silently check whether an active live session OR preserved unsaved live draft exists on this page,
+// hide Live on single-section edit forms (13.18), and offer pre-live draft backup recovery (13.19).
 hooks.start.push(ed => {
+  if (ed.form?.elements?.section) {
+    const lb = document.querySelector("#tb [data-do=live]")
+    if (lb) lb.hidden = true
+    return
+  }
+  try {
+    const bkKey = "draft-backup:" + location.pathname
+    const d = JSON.parse(localStorage.getItem(bkKey) || "null")
+    if (d && d.text && d.text !== ed.text()) {
+      const b = document.createElement("button")
+      b.type = "button"
+      b.textContent = "Bring back your pre-live text"
+      b.onclick = () => {
+        ed.put(d.base || "0", d.text)
+        ed.touch()
+        try { localStorage.removeItem(bkKey) } catch {}
+        b.remove()
+      }
+      ed.status?.append(b)
+    }
+  } catch {}
   const page = ed.form?.dataset?.title
   if (!page) return
   fetch(`/s/live?page=${encodeURIComponent(page)}&format=json`)
@@ -158,7 +181,7 @@ hooks.start.push(ed => {
       acts.append(joinBtn)
       if (isDraft) {
         const dropBtn = button("Discard draft", async () => {
-          if (!confirm("Discard the unsaved live scratchpad draft? This cannot be undone.")) return
+          if (!confirm("Discard the unsaved live scratchpad draft? You can still restore it from /s/live within 7 days.")) return
           dropBtn.disabled = true
           const r = await fetch("/s/live/discard", {
             method: "POST",

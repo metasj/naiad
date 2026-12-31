@@ -207,6 +207,26 @@ export function backupDraftBeforeJoin(storage, pathname, base, text) {
   }
 }
 
+// Helper for 13.19: offer to restore a pre-live backup copy in ed.status if one exists.
+export function offerDraftBackup(ed, storage, pathname, makeBtn = () => document.createElement("button")) {
+  if (!ed || !storage || !pathname || ed.form?.elements?.section) return null
+  const bkKey = "draft-backup:" + pathname
+  let d = null
+  try { d = JSON.parse(storage.getItem(bkKey) || "null") } catch { return null }
+  if (!d || !d.text || d.text === ed.text()) return null
+  const b = makeBtn()
+  b.type = "button"
+  b.textContent = "Bring back your pre-live text"
+  b.onclick = () => {
+    ed.put(d.base || "0", d.text)
+    ed.touch()
+    try { storage.removeItem(bkKey) } catch {}
+    if (b.remove) b.remove()
+  }
+  ed.status?.append?.(b)
+  return b
+}
+
 export async function startLiveSession({ ed, CM, page, section = "", sectionIndex = 0, roomKey = "", onClose }) {
   const { ChangeSet, StateEffect, StateField, Transaction, EditorView, Decoration, WidgetType, undo, redo, liveCompartment } = CM
   const view = ed.view
@@ -431,6 +451,7 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
       await restoreFullPage()
       view.focus()
     }
+    ed.live = false
     if (statusText && ed.status) ed.status.textContent = statusText
     if (onClose) onClose()
   }
@@ -651,8 +672,10 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
     }
   })
 
-  // 13.6: Clear ed's separate YAML head box via ed.put(base, "") BEFORE loading init.text
-  // into CodeMirror, so a whole-page room never doubles its `---` frontmatter!
+  // 13.6 + 13.18: Pause whole-page server draft autosave (ed.live = true) and clear
+  // ed's separate YAML head box via ed.put(base, "") BEFORE loading init.text into
+  // CodeMirror, so a whole-page room never doubles its `---` frontmatter or overwrites drafts!
+  ed.live = true
   ed.put(init.baseRev, "")
   view.dispatch({
     changes: { from: 0, to: view.state.doc.length, insert: init.text },

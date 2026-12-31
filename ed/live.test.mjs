@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { ChangeSet, Compartment, EditorState, StateEffect, StateField, Text, Transaction } from "@codemirror/state"
 import { history, undo } from "@codemirror/commands"
-import { LiveOTClient, RecentStepLog, backupDraftBeforeJoin, startLiveSession } from "../mods/live/live.js"
+import { LiveOTClient, RecentStepLog, backupDraftBeforeJoin, offerDraftBackup, startLiveSession } from "../mods/live/live.js"
 import { cut } from "./format.js"
 
 test("LiveOTClient converges concurrent edits including emoji surrogate pairs on 409 rebase", () => {
@@ -708,4 +708,74 @@ test("13.8 joining an existing room with unsaved edits asks first and backs up d
   } finally {
     h.restore()
   }
+})
+
+test("13.18 startLiveSession sets ed.live=true while active (pausing mods/drafts) and clears it on Leave", async () => {
+  const fullPage = "# Plan\n\nIntro.\n\n## Ideas\n\n- Seed\n"
+  const secText = "## Ideas\n\n- Seed\n"
+  const h = makeSessionHarness({
+    pathname: "/w/Plan",
+    initialPage: fullPage,
+    initialRev: "2",
+    fetchImpl: async (url) => {
+      if (url === "/s/live/start") {
+        return { ok: true, json: async () => ({ key: "plan#ideas", page: "Plan", section: "Ideas", version: 0, text: secText, baseRev: 2, created: true, authors: ["ann"], cursors: [], me: "ann", color: "#1a5fb4" }) }
+      }
+      if (url === "/w/Plan?raw") {
+        return { ok: true, headers: { get: k => (k === "ETag" ? '"2"' : null) }, text: async () => fullPage }
+      }
+      return { ok: true, status: 204, json: async () => ({}) }
+    },
+  })
+  try {
+    assert.equal(Boolean(h.ed.live), false)
+    const sess = await startLiveSession({ ed: h.ed, CM: h.CM, page: "Plan", section: "Ideas" })
+    assert.equal(h.ed.live, true, "ed.live must be true while inside a live session so drafts skips PUT /s/draft")
+    await sess.leave()
+    assert.equal(h.ed.live, false, "ed.live must be cleared after Leave restores the full page")
+  } finally {
+    h.restore()
+  }
+})
+
+test("13.19 offerDraftBackup offers 'Bring back your pre-live text' and restores & clears the backup on click", () => {
+  const store = new Map()
+  const storage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: k => store.delete(k),
+  }
+  backupDraftBeforeJoin(storage, "/w/Farm", "7", "My backed up paragraphs")
+  const appended = []
+  let putArgs = null
+  let touched = false
+  let removed = false
+  const fakeEd = {
+    form: { elements: {} },
+    text: () => "Current page text",
+    put: (base, text) => { putArgs = { base, text } },
+    touch: () => { touched = true },
+    status: { append: el => appended.push(el) },
+  }
+  const btn = offerDraftBackup(fakeEd, storage, "/w/Farm", () => ({
+    type: "",
+    textContent: "",
+    onclick: null,
+    remove() { removed = true },
+  }))
+  assert.ok(btn)
+  assert.equal(btn.textContent, "Bring back your pre-live text")
+  assert.equal(appended.length, 1)
+
+  // Clicking restores text + base, marks dirty, removes backup key and button.
+  btn.onclick()
+  assert.deepEqual(putArgs, { base: "7", text: "My backed up paragraphs" })
+  assert.equal(touched, true)
+  assert.equal(removed, true)
+  assert.equal(storage.getItem("draft-backup:/w/Farm"), null)
+
+  // On a single-section edit form (form.elements.section), offerDraftBackup must do nothing (13.18).
+  backupDraftBeforeJoin(storage, "/w/Farm", "7", "Whole page text")
+  const secBtn = offerDraftBackup({ ...fakeEd, form: { elements: { section: { value: "1" } } } }, storage, "/w/Farm")
+  assert.equal(secBtn, null)
 })

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -54,15 +55,15 @@ func TestLiveApplyChangeSetUTF16(t *testing.T) {
 
 func TestLiveSectionSliceAndSplice(t *testing.T) {
 	doc := "# Notes\n\nIntro.\n\n## Ideas\n\n- A\n- B\n\n## Actions\n\n- Do X\n"
-	st, en, ok := findSectionRange(doc, "Ideas")
+	sec, ok := resolveLiveSection(doc, 0, "Ideas")
 	if !ok {
 		t.Fatal("section Ideas not found")
 	}
-	if got := doc[st:en]; got != "## Ideas\n\n- A\n- B\n\n" {
+	if got := doc[sec.Start:sec.End]; got != "## Ideas\n\n- A\n- B\n\n" {
 		t.Fatalf("slice = %q", got)
 	}
-	updated := spliceSection(doc, "Ideas", "## Ideas\n\n- A\n- B\n- C")
-	if !strings.Contains(updated, "- C\n\n## Actions\n\n- Do X\n") || !strings.Contains(updated, "Intro.") {
+	updated, replaced := spliceLiveSection(doc, 0, "Ideas", "## Ideas\n\n- A\n- B\n- C")
+	if !replaced || !strings.Contains(updated, "- C\n\n## Actions\n\n- Do X\n") || !strings.Contains(updated, "Intro.") {
 		t.Fatalf("spliced doc mismatch:\n%s", updated)
 	}
 }
@@ -500,10 +501,10 @@ func TestLive13_4RenameHeadingFencesAndDuplicateHeadings(t *testing.T) {
 	}
 
 	// (a) Headings inside ``` and ~~~ code blocks must be ignored.
-	secs := listLiveSections(doc)
+	secs := listSections(doc)
 	for _, sc := range secs {
 		if sc.Title == "FakeBacktick" || sc.Title == "FakeTilde" {
-			t.Fatalf("listLiveSections picked up fenced heading %q", sc.Title)
+			t.Fatalf("listSections picked up fenced heading %q", sc.Title)
 		}
 	}
 	if w, _ := do("POST", "/s/live/start", ann, `{"page":"SectionsPage","section":"FakeBacktick"}`, "Content-Type", "application/json"); w.StatusCode != 404 {
@@ -547,7 +548,7 @@ func TestLive13_4RenameHeadingFencesAndDuplicateHeadings(t *testing.T) {
 	}
 
 	// (c) Duplicate "## Notes" headings: pick the SECOND occurrence by sectionIndex and verify only the second changes!
-	curSecs := listLiveSections(got.Text)
+	curSecs := listSections(got.Text)
 	var secondNotesIdx int
 	seenNotes := 0
 	for _, sc := range curSecs {
@@ -931,6 +932,326 @@ func TestLive13_12Limits(t *testing.T) {
 		if _, err := applyChangeSet("", ops); err == nil {
 			t.Errorf("applyChangeSet should reject embedded line break in %s", raw)
 		}
+	}
+}
+
+// 13.14: No push answered 200 OK can ever be lost during End & save (close: true).
+func TestLive13_14NoLostPushDuringEndAndSave(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", false)
+	bob := account(t, s, "bob", false)
+
+	base := strings.Repeat("word ", 9600) + "\n" // ~48 KB page matching SJK's reproduction
+	for round := 0; round < 8; round++ {
+		title := "RaceClose" + strconv.Itoa(round)
+		if _, _, err := s.save(title, base, "ann", "init", 0); err != nil {
+			t.Fatal(err)
+		}
+		w, body := do("POST", "/s/live/start", ann, `{"page":`+jsonStr(title)+`}`, "Content-Type", "application/json")
+		if w.StatusCode != 200 {
+			t.Fatalf("round %d start: %d %s", round, w.StatusCode, body)
+		}
+		var st struct {
+			Key  string `json:"key"`
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal([]byte(body), &st)
+
+		var mu sync.Mutex
+		var acked []string
+		var wg sync.WaitGroup
+		wg.Add(2)
+
+		// Goroutine 1: rapidly pushes distinct markers while Goroutine 2 hits End & save!
+		go func() {
+			defer wg.Done()
+			ver := 0
+			docLen := len(st.Text)
+			for i := 1; i <= 25; i++ {
+				tok := "M" + strconv.Itoa(i) + "!"
+				push := `{"key":` + jsonStr(st.Key) + `,"version":` + strconv.Itoa(ver) + `,"clientID":"b1","seq":` + strconv.Itoa(i) + `,"changes":[` + strconv.Itoa(docLen) + `,[0,` + jsonStr(tok) + `]]}`
+				rw, _ := do("POST", "/s/live/push", bob, push)
+				if rw.StatusCode == 200 {
+					mu.Lock()
+					acked = append(acked, tok)
+					mu.Unlock()
+					ver++
+					docLen += len(tok)
+				} else if rw.StatusCode == 503 || rw.StatusCode == 404 {
+					return
+				}
+			}
+		}()
+
+		// Goroutine 2: calls End & save shortly after pushes begin.
+		go func() {
+			defer wg.Done()
+			time.Sleep(time.Duration(round%4) * time.Millisecond)
+			rw, out := do("POST", "/s/live/save", ann, `{"key":`+jsonStr(st.Key)+`,"close":true}`)
+			if rw.StatusCode != 200 {
+				t.Errorf("round %d end&save: %d %s", round, rw.StatusCode, out)
+			}
+		}()
+
+		wg.Wait()
+		got, err := s.load(title)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tok := range acked {
+			if !strings.Contains(got.Text, tok) {
+				t.Fatalf("round %d: push %q got 200 OK but was lost in final saved revision!", round, tok)
+			}
+		}
+	}
+
+	// Verify failed End & save (409 conflict) clears rm.closing so pushes continue working.
+	p0, _, err := s.save("CloseRollback", "a\nb\nc\n", "ann", "init", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, body := do("POST", "/s/live/start", ann, `{"page":"CloseRollback"}`, "Content-Type", "application/json")
+	if w.StatusCode != 200 {
+		t.Fatal(w.StatusCode, body)
+	}
+	var st2 struct {
+		Key  string `json:"key"`
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal([]byte(body), &st2)
+	cs, _ := json.Marshal(diffChangeSet(st2.Text, "a\nANN\nc\n"))
+	if w, _ := do("POST", "/s/live/push", ann, `{"key":`+jsonStr(st2.Key)+`,"version":0,"clientID":"a1","seq":1,"changes":`+string(cs)+`}`); w.StatusCode != 200 {
+		t.Fatal(w.StatusCode)
+	}
+	if _, _, err := s.save("CloseRollback", "a\nBOB\nc\n", "bob", "bob", p0.Rev); err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := do("POST", "/s/live/save", ann, `{"key":`+jsonStr(st2.Key)+`,"close":true}`); w.StatusCode != 409 {
+		t.Fatalf("expected 409 on conflict close, got %d", w.StatusCode)
+	}
+	// Room must NOT stay stuck in closing state after 409.
+	if w, out := do("POST", "/s/live/push", ann, `{"key":`+jsonStr(st2.Key)+`,"version":1,"clientID":"a1","seq":2,"changes":[8,[0,"ok"]]}`); w.StatusCode != 200 {
+		t.Fatalf("push after failed close should succeed, got %d %s", w.StatusCode, out)
+	}
+}
+
+// 13.15: Discard requires contributor or moderator, is refused while others are active, and retains a restorable copy.
+func TestLive13_15DiscardProtectionAndRecovery(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", false)
+	bob := account(t, s, "bob", false)
+	carol := account(t, s, "carol", false)
+
+	if _, _, err := s.save("SharedIdeas", "# SharedIdeas\n\nSeed.\n", "ann", "init", 0); err != nil {
+		t.Fatal(err)
+	}
+	w, body := do("POST", "/s/live/start", ann, `{"page":"SharedIdeas"}`, "Content-Type", "application/json")
+	if w.StatusCode != 200 {
+		t.Fatalf("start: %d %s", w.StatusCode, body)
+	}
+	var st struct {
+		Key  string `json:"key"`
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal([]byte(body), &st)
+
+	// Ann writes an edit and has an active cursor.
+	if w, out := do("POST", "/s/live/push", ann, `{"key":`+jsonStr(st.Key)+`,"version":0,"clientID":"ann1","seq":1,"changes":[`+strconv.Itoa(len(st.Text))+`,[0,"Ann idea"]]}`); w.StatusCode != 200 {
+		t.Fatalf("ann push: %d %s", w.StatusCode, out)
+	}
+	if w, _ := do("POST", "/s/live/cursor", ann, `{"key":`+jsonStr(st.Key)+`,"clientID":"ann1","from":0,"to":0}`); w.StatusCode != 204 {
+		t.Fatalf("ann cursor: %d", w.StatusCode)
+	}
+
+	// 1. Bob joins without writing anything -> STILL NOT a contributor -> discard returns 403!
+	if w, _ := do("POST", "/s/live/start", bob, `{"key":`+jsonStr(st.Key)+`}`, "Content-Type", "application/json"); w.StatusCode != 200 {
+		t.Fatalf("bob join: %d", w.StatusCode)
+	}
+	if w, out := do("POST", "/s/live/discard", bob, `{"key":`+jsonStr(st.Key)+`}`); w.StatusCode != 403 {
+		t.Fatalf("non-contributor discard: got %d %s, want 403", w.StatusCode, out)
+	}
+
+	// 2. Bob writes an edit (now a contributor), but Ann is still active in the room -> discard returns 409!
+	if w, out := do("POST", "/s/live/push", bob, `{"key":`+jsonStr(st.Key)+`,"version":1,"clientID":"bob1","seq":1,"changes":[`+strconv.Itoa(len(st.Text)+8)+`,[0," + Bob"]]}`); w.StatusCode != 200 {
+		t.Fatalf("bob push: %d %s", w.StatusCode, out)
+	}
+	if w, out := do("POST", "/s/live/discard", bob, `{"key":`+jsonStr(st.Key)+`}`); w.StatusCode != 409 {
+		t.Fatalf("discard while Ann is active: got %d %s, want 409", w.StatusCode, out)
+	}
+
+	// 3. Once Ann leaves, Bob (a contributor) can discard, AND a recoverable copy is kept in live_discarded!
+	if w, _ := do("POST", "/s/live/cursor", ann, `{"key":`+jsonStr(st.Key)+`,"clientID":"ann1","leave":true}`); w.StatusCode != 204 {
+		t.Fatalf("ann leave: %d", w.StatusCode)
+	}
+	w, discBody := do("POST", "/s/live/discard", bob, `{"key":`+jsonStr(st.Key)+`}`)
+	if w.StatusCode != 200 {
+		t.Fatalf("contributor discard after Ann left: %d %s", w.StatusCode, discBody)
+	}
+	var discResp struct {
+		Discarded bool  `json:"discarded"`
+		DiscardID int64 `json:"discardId"`
+	}
+	_ = json.Unmarshal([]byte(discBody), &discResp)
+	if !discResp.Discarded || discResp.DiscardID <= 0 {
+		t.Fatalf("expected discardId > 0, got %s", discBody)
+	}
+
+	// 4. Non-contributor Carol cannot see or restore it (403); contributor Ann sees it in /s/live and restores it!
+	if w, out := do("POST", "/s/live/restore", carol, `{"id":`+strconv.FormatInt(discResp.DiscardID, 10)+`}`); w.StatusCode != 403 {
+		t.Fatalf("non-contributor restore: got %d %s, want 403", w.StatusCode, out)
+	}
+	if w, lst := do("GET", "/s/live?format=json", ann, ""); w.StatusCode != 200 || !strings.Contains(lst, `"discarded"`) || !strings.Contains(lst, "SharedIdeas") {
+		t.Fatalf("discarded draft not listed for contributor Ann: %d %s", w.StatusCode, lst)
+	}
+	if w, rest := do("POST", "/s/live/restore", ann, `{"id":`+strconv.FormatInt(discResp.DiscardID, 10)+`}`); w.StatusCode != 200 || !strings.Contains(rest, "Ann idea + Bob") {
+		t.Fatalf("restore failed: %d %s", w.StatusCode, rest)
+	}
+	if w, stBody := do("GET", "/s/live/state?key="+url.QueryEscape(st.Key), ann, ""); w.StatusCode != 200 || !strings.Contains(stBody, "Ann idea + Bob") {
+		t.Fatalf("restored room state missing edits: %d %s", w.StatusCode, stBody)
+	}
+}
+
+// 13.16: mod_live reuses sections.go (listSections/findSection/spliceSection) cleanly alongside PR #21.
+func TestLive13_16ReusesCoreSections(t *testing.T) {
+	doc := "---\ntags: [test]\n---\n# Title\n\n```sh\n## NotAHeading\n```\n\n## Alpha\n\nOne.\n\n## Alpha\n\nTwo.\n"
+	secs := listSections(doc)
+	if len(secs) != 2 {
+		t.Fatalf("expected 2 sections from core sections.go, got %d: %+v", len(secs), secs)
+	}
+	sec2, ok := resolveLiveSection(doc, 2, "Alpha")
+	if !ok || sec2.Start != secs[1].Start || sec2.End != secs[1].End {
+		t.Fatalf("resolveLiveSection did not match sections.go second Alpha: %+v vs %+v", sec2, secs[1])
+	}
+	spliced, replaced := spliceLiveSection(doc, 2, "Alpha", "## Alpha\n\nTwo edited.")
+	if !replaced || !strings.Contains(spliced, "One.") || !strings.Contains(spliced, "Two edited.") {
+		t.Fatalf("spliceLiveSection mismatch:\n%s", spliced)
+	}
+}
+
+// 13.17: Concurrent rename and idle room pruning never deadlock, and a rolled-back rename leaves hub rooms untouched.
+func TestLive13_17RenameAndIdlePruneNoDeadlockAndRollbackSafe(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", true)
+
+	if _, _, err := s.save("MoveA", "Alpha\n", "ann", "init", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.save("IdleOne", "Idle\n", "ann", "init", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.save("OtherPage", "Other\n", "ann", "init", 0); err != nil {
+		t.Fatal(err)
+	}
+	w, body := do("POST", "/s/live/start", ann, `{"page":"MoveA"}`, "Content-Type", "application/json")
+	if w.StatusCode != 200 {
+		t.Fatal(w.StatusCode, body)
+	}
+	w, body = do("POST", "/s/live/start", ann, `{"page":"IdleOne"}`, "Content-Type", "application/json")
+	if w.StatusCode != 200 {
+		t.Fatal(w.StatusCode, body)
+	}
+
+	// (a) Stress rename + idle prune concurrently with a strict 5s timeout (previously deadlocked >8s!).
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				from, to := "MoveA", "MoveB"
+				if i%2 == 1 {
+					from, to = "MoveB", "MoveA"
+				}
+				_, _ = s.rename(from, to, "ann")
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				if rm := s.getLiveRoom(liveRoomKey("IdleOne", "")); rm != nil {
+					rm.mu.Lock()
+					rm.updated = time.Now().Add(-(liveIdleActiveTTL + time.Minute))
+					rm.mu.Unlock()
+				}
+				do("GET", "/s/live?format=json", ann, "")
+				do("POST", "/s/live/start", ann, `{"page":"IdleOne"}`, "Content-Type", "application/json")
+			}
+		}()
+		wg.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("deadlock between rename and pruneIdleLocked!")
+	}
+
+	// (b) Rolled-back rename transaction must NOT move in-memory rooms to the new title!
+	if _, _, err := s.save("StayHere", "Keep me\n", "ann", "init", 0); err != nil {
+		t.Fatal(err)
+	}
+	w, body = do("POST", "/s/live/start", ann, `{"page":"StayHere"}`, "Content-Type", "application/json")
+	if w.StatusCode != 200 {
+		t.Fatal(w.StatusCode, body)
+	}
+	tx, err := s.w.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := liveRenamed(tx, &Page{Title: "NeverCommitted"}, "StayHere"); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	_ = tx.Rollback()
+	if s.getLiveRoom(liveRoomKey("StayHere", "")) == nil {
+		t.Fatal("rolled-back rename moved room out of StayHere in memory")
+	}
+	if s.getLiveRoom(liveRoomKey("NeverCommitted", "")) != nil {
+		t.Fatal("rolled-back rename left room under NeverCommitted in memory")
+	}
+}
+
+// 13.19 (SQLite substr vs LIKE): Deleting a page with '%' in its title must not delete rooms of other pages!
+func TestLive13_19PercentTitleDeleteDoesNotMatchOtherPages(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", true)
+
+	p1, _, err := s.save("100%", "Exact 100%\n", "ann", "init", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.save("100% Cotton", "# Cotton\n\n## Loom\n\nWeave.\n", "ann", "init", 0); err != nil {
+		t.Fatal(err)
+	}
+
+	w1, b1 := do("POST", "/s/live/start", ann, `{"page":"100%"}`, "Content-Type", "application/json")
+	w2, b2 := do("POST", "/s/live/start", ann, `{"page":"100% Cotton"}`, "Content-Type", "application/json")
+	w3, b3 := do("POST", "/s/live/start", ann, `{"page":"100% Cotton","section":"Loom"}`, "Content-Type", "application/json")
+	if w1.StatusCode != 200 || w2.StatusCode != 200 || w3.StatusCode != 200 {
+		t.Fatalf("starts failed: %d %d %d", w1.StatusCode, w2.StatusCode, w3.StatusCode)
+	}
+	var r1, r2, r3 struct{ Key string }
+	_ = json.Unmarshal([]byte(b1), &r1)
+	_ = json.Unmarshal([]byte(b2), &r2)
+	_ = json.Unmarshal([]byte(b3), &r3)
+
+	// Delete "100%": only "100%" room should be deleted; both "100% Cotton" rooms MUST survive in memory AND SQLite!
+	if err := s.setDeleted(p1, true); err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := do("GET", "/s/live/state?key="+url.QueryEscape(r1.Key), ann, ""); w.StatusCode != 404 {
+		t.Errorf("deleted 100%% room still reachable: %d", w.StatusCode)
+	}
+	if w, _ := do("GET", "/s/live/state?key="+url.QueryEscape(r2.Key), ann, ""); w.StatusCode != 200 {
+		t.Errorf("100%% Cotton room was wrongly deleted: %d", w.StatusCode)
+	}
+	if w, _ := do("GET", "/s/live/state?key="+url.QueryEscape(r3.Key), ann, ""); w.StatusCode != 200 {
+		t.Errorf("100%% Cotton#Loom room was wrongly deleted: %d", w.StatusCode)
+	}
+	var cnt int
+	if err := s.r.QueryRow(`select count(*) from live_rooms where key in (?, ?)`, r2.Key, r3.Key).Scan(&cnt); err != nil || cnt != 2 {
+		t.Fatalf("SQLite live_rooms rows for 100%% Cotton were wrongly deleted by LIKE wildcard: count=%d err=%v", cnt, err)
 	}
 }
 

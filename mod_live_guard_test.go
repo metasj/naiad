@@ -85,3 +85,49 @@ func TestLive13_11HoldAndJoinProtections(t *testing.T) {
 		t.Fatalf("Refused from s.save should return 403 with real message, got %d %q", w.StatusCode, out)
 	}
 }
+
+// 13.15 (cross-module): Held accounts (mod_hold) and fresh accounts (mod_join) cannot discard an in-use room.
+func TestLive13_15HeldAndFreshCannotDiscard(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", false)
+	held := account(t, s, "helduser", false)
+	fresh := account(t, s, "freshuser", false)
+
+	if err := s.setClass("helduser", uncertain, "test probation"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.Exec(`insert into joined(name, made, state) values(?,?,?)`, "freshuser", time.Now().Unix(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.save("TeamScratch", "Start.\n", "ann", "init", 0); err != nil {
+		t.Fatal(err)
+	}
+	w, body := do("POST", "/s/live/start", ann, `{"page":"TeamScratch"}`, "Content-Type", "application/json")
+	if w.StatusCode != 200 {
+		t.Fatalf("start: %d %s", w.StatusCode, body)
+	}
+	var st struct {
+		Key  string `json:"key"`
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal([]byte(body), &st)
+	if w, out := do("POST", "/s/live/push", ann, `{"key":`+jsonStr(st.Key)+`,"version":0,"clientID":"a1","seq":1,"changes":[`+strconv.Itoa(len(st.Text))+`,[0,"Important notes"]]}`); w.StatusCode != 200 {
+		t.Fatalf("push: %d %s", w.StatusCode, out)
+	}
+	if w, _ := do("POST", "/s/live/cursor", ann, `{"key":`+jsonStr(st.Key)+`,"clientID":"a1","from":0,"to":0}`); w.StatusCode != 204 {
+		t.Fatalf("cursor: %d", w.StatusCode)
+	}
+
+	// Held account refused with 403.
+	if w, out := do("POST", "/s/live/discard", held, `{"key":`+jsonStr(st.Key)+`}`); w.StatusCode != 403 {
+		t.Fatalf("held account discard: got %d %s, want 403", w.StatusCode, out)
+	}
+	// Fresh non-contributor account refused with 403.
+	if w, out := do("POST", "/s/live/discard", fresh, `{"key":`+jsonStr(st.Key)+`}`); w.StatusCode != 403 {
+		t.Fatalf("fresh account discard: got %d %s, want 403", w.StatusCode, out)
+	}
+	// Room is still intact!
+	if w, stBody := do("GET", "/s/live/state?key="+st.Key, ann, ""); w.StatusCode != 200 || !strings.Contains(stBody, "Important notes") {
+		t.Fatalf("room was damaged after refused discards: %d %s", w.StatusCode, stBody)
+	}
+}

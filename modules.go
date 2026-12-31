@@ -20,30 +20,31 @@ import (
 // it out. It fills in only the hooks it needs. mods/README.md says how to write one.
 
 type Module struct {
-	Name     string
-	Schema   string                                                                           // its own tables
-	Start    func(s *Store) error                                                             // brings an older wiki file up to date
-	Stop     func(s *Store)                                                                   // flushes state and closes streams when the server stops
-	Deleted  func(s *Store, p *Page)                                                          // p has just been deleted
-	Index    func(tx *sql.Tx, page int64, title, text string) error                           // the current text of a page has gone into links, tags and search
-	Exist    func(s *Store, names []string, have map[string]bool) error                       // marks more names as having something to show
-	Follow   func(*Server, []string, map[string]bool, map[string]string) error                // adds to what leads found: the title, or title#section, that a name stands for
-	Under    func(tx *sql.Tx, page int64) error                                               // a version has gone into the history below others
-	Markdown func(s *Server, exist map[string]bool) []goldmark.Option                         // more syntax
-	Saved    func(tx *sql.Tx, p *Page, was int64) error                                       // a new version of p is in, on top of version was; an error undoes the save
-	Renamed  func(tx *sql.Tx, p *Page, old string) error                                      // p has a new title; old is the one before
-	Wrote    func(s *Server, r *http.Request, u *User, p *Page) error                         // someone saved p from the editor or a tool
-	View     func(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev int64) bool // answers /w/TITLE?something itself
-	Missing  func(s *Server, w http.ResponseWriter, r *http.Request, title string) bool       // answers /w/TITLE when there is no such page
-	Take     func(s *Server, u *User, title, text, comment string, base int64) (bool, error)  // keeps a save by u aside instead of putting it into the page
-	Own      func(s *Server, r *http.Request, u *User, p *Page) bool                          // puts into p a text that only u gets to see, and the version it was made on
-	Suggest  func(s *Store, start string) ([]string, error)                                   // more titles for the search box and for links
-	Data     func(s *Server, r *http.Request, u *User, page string, d map[string]any) error   // adds to what a template gets
-	Guard    func(s *Server, r *http.Request, u *User) error                                  // why someone may not send this just now; u is nil without an account
-	CSP      map[string]string                                                                // extra Content-Security-Policy values from allowedCSP, e.g. {"media-src": "'self'"}
-	Routes   func(s *Server, m *http.ServeMux)
-	Usage    string                                          // its lines in the list of commands
-	Commands map[string]func(s *Server, args []string) error // commands beside serve, import and the others
+	Name        string
+	Schema      string                                                                           // its own tables
+	Start       func(s *Store) error                                                             // brings an older wiki file up to date
+	Stop        func(s *Store)                                                                   // flushes state and closes streams when the server stops
+	Deleted     func(s *Store, p *Page)                                                          // p has just been deleted
+	Index       func(tx *sql.Tx, page int64, title, text string) error                           // the current text of a page has gone into links, tags and search
+	Exist       func(s *Store, names []string, have map[string]bool) error                       // marks more names as having something to show
+	Follow      func(*Server, []string, map[string]bool, map[string]string) error                // adds to what leads found: the title, or title#section, that a name stands for
+	Under       func(tx *sql.Tx, page int64) error                                               // a version has gone into the history below others
+	Markdown    func(s *Server, exist map[string]bool) []goldmark.Option                         // more syntax
+	Saved       func(tx *sql.Tx, p *Page, was int64) error                                       // a new version of p is in, on top of version was; an error undoes the save
+	Renamed     func(tx *sql.Tx, p *Page, old string) error                                      // p has a new title; old is the one before (inside tx)
+	AfterRename func(s *Store, p *Page, old string)                                              // called after rename tx commits (safe for in-memory hubs)
+	Wrote       func(s *Server, r *http.Request, u *User, p *Page) error                         // someone saved p from the editor or a tool
+	View        func(s *Server, w http.ResponseWriter, r *http.Request, p *Page, rev int64) bool // answers /w/TITLE?something itself
+	Missing     func(s *Server, w http.ResponseWriter, r *http.Request, title string) bool       // answers /w/TITLE when there is no such page
+	Take        func(s *Server, u *User, title, text, comment string, base int64) (bool, error)  // keeps a save by u aside instead of putting it into the page
+	Own         func(s *Server, r *http.Request, u *User, p *Page) bool                          // puts into p a text that only u gets to see, and the version it was made on
+	Suggest     func(s *Store, start string) ([]string, error)                                   // more titles for the search box and for links
+	Data        func(s *Server, r *http.Request, u *User, page string, d map[string]any) error   // adds to what a template gets
+	Guard       func(s *Server, r *http.Request, u *User) error                                  // why someone may not send this just now; u is nil without an account
+	CSP         map[string]string                                                                // extra Content-Security-Policy values from allowedCSP, e.g. {"media-src": "'self'"}
+	Routes      func(s *Server, m *http.ServeMux)
+	Usage       string                                          // its lines in the list of commands
+	Commands    map[string]func(s *Server, args []string) error // commands beside serve, import and the others
 }
 
 var (
