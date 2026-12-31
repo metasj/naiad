@@ -175,6 +175,8 @@ var (
 	bar     = regexp.MustCompile(`\\?\|`)
 )
 
+const boxGap = "\t \t\n" // the empty line ready puts before a box; layOut does not count it
+
 // ready turns the lines of boxes (> [!infobox]) into plain ones, if boxes is true. In rows of a table it writes the bar inside
 // [[Page|words]] as \|, because it would end the cell.
 func ready(s string, boxes bool) string {
@@ -196,7 +198,7 @@ func ready(s string, boxes bool) string {
 		if m == nil && box {
 			m = boxLine.FindStringSubmatch(line)
 		} else if m != nil {
-			b.WriteString("\n")
+			b.WriteString(boxGap)
 		}
 		if box = m != nil; box {
 			line = strings.TrimRight(m[1], " \r\n") + "  \n" // two spaces keep the line
@@ -246,11 +248,26 @@ func (s *Server) layOut(srcText string) (template.HTML, error) {
 	var refs []linkRef
 	var names []string
 	seen := map[string]bool{}
+	at, line := 0, 1
 	ast.Walk(doc, func(node ast.Node, enter bool) (ast.WalkStatus, error) {
 		if !enter {
 			return ast.WalkContinue, nil
 		}
 		switch n := node.(type) {
+		case *ast.Heading: // a link that opens the section, and comes back here
+			if n.Level < 2 || n.Lines().Len() == 0 || n.Parent() != doc {
+				break
+			}
+			start := n.Lines().At(0).Start // after the ##
+			if start == 0 || src[start-1] == '\n' {
+				break // a heading underlined with ---
+			}
+			line += bytes.Count(src[at:start], []byte("\n")) - bytes.Count(src[at:start], []byte(boxGap))
+			at = start
+			id, _ := n.AttributeString("id")
+			a := ast.NewString(fmt.Appendf(nil, `<a class="ed" href="?edit=%d#%s"></a>`, line, template.HTMLEscapeString(url.PathEscape(string(id.([]byte))))))
+			a.SetCode(true) // written as it is
+			n.AppendChild(n, a)
 		case *ast.Image:
 			d := string(n.Destination)
 			if u, err := url.Parse(d); err == nil && u.Scheme == "" && u.Host == "" && !strings.HasPrefix(d, "/") && imageRe.MatchString(u.Path) {
@@ -616,13 +633,16 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, p.Text)
 	case q.Has("edit"):
 		if u == nil {
-			http.Redirect(w, r, "/s/login?next="+url.QueryEscape(r.URL.EscapedPath()+"?edit"), http.StatusSeeOther)
+			http.Redirect(w, r, "/s/login?next="+url.QueryEscape(r.URL.EscapedPath()+"?"+r.URL.RawQuery), http.StatusSeeOther)
 			return
 		}
 		if missing {
 			p.Text = "# " + p.Title + "\n\n"
 		}
-		s.html(w, r, "edit", p.Title, map[string]any{"P": p})
+		at, _ := strconv.Atoi(q.Get("edit"))
+		from, to := section(p.Text, at)
+		p.Text = p.Text[from:to]
+		s.html(w, r, "edit", p.Title, map[string]any{"P": p, "At": at})
 	case q.Has("history"):
 		type row struct {
 			ID, Time, Size  int64
@@ -783,6 +803,30 @@ func (s *Server) find_(w http.ResponseWriter, r *http.Request) {
 	s.html(w, r, "search", "Search: "+q, map[string]any{"Q": q, "Hits": hits, "N": n, "More": n >= rankCap, "Ms": time.Since(start).Milliseconds(), "Valid": validTitle(cleanTitle(q))})
 }
 
+var headingLine = regexp.MustCompile(`^ {0,3}(#{2,6})[ \t]`)
+
+// section says where the section with the heading on this line of the page starts and ends, or the last heading before it.
+func section(text string, line int) (from, to int) {
+	_, body := split(text)
+	if line < 2 {
+		return 0, len(text)
+	}
+	var f fence
+	level, at, n := 0, len(text)-len(body), 0
+	for l := range strings.Lines(body) {
+		n++
+		if m := headingLine.FindStringSubmatch(l); !f.step(l) && m != nil {
+			if n <= line {
+				from, level = at, len(m[1])
+			} else if len(m[1]) <= level {
+				return from, at
+			}
+		}
+		at += len(l)
+	}
+	return from, len(text)
+}
+
 // write takes a page from the editor (a form) or from a tool (PUT with the text as body).
 func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 	u := s.user(r)
@@ -806,6 +850,18 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 		text, base, comment = r.PostFormValue("text"), r.PostFormValue("base"), r.PostFormValue("comment")
 	}
 	b, _ := strconv.ParseInt(base, 10, 64)
+	if at, _ := strconv.Atoi(r.PostFormValue("at")); at > 1 && r.Method == "POST" { // one section: put it back into the page it is from
+		whole, err := s.version(r.PathValue("title"), b)
+		if err != nil {
+			http.Error(w, ErrConflict.Error(), http.StatusConflict)
+			return
+		}
+		from, to := section(whole, at)
+		if text = strings.TrimRight(text, " \t\r\n"); text != "" {
+			text += "\n\n"
+		}
+		text = whole[:from] + text + whole[to:]
+	}
 	p, _, err := s.save(r.PathValue("title"), text, u.Name, comment, b)
 	switch {
 	case err == ErrConflict:

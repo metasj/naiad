@@ -161,6 +161,22 @@ func (s *Store) load(title string) (*Page, error) {
 	return p, err
 }
 
+// version is the text of a version of this page, but not of a hidden one.
+func (s *Store) version(title string, rev int64) (string, error) {
+	p, err := s.find(title)
+	if err != nil {
+		return "", err
+	}
+	var ok bool
+	if err = s.r.QueryRow(`select page=? and (hidden=0 or id=?) from revisions where id=?`, p.ID, p.Rev, rev).Scan(&ok); err != nil {
+		return "", err
+	} else if !ok || p.Deleted {
+		return "", ErrConflict
+	}
+	text, _, err := s.text(rev)
+	return text, err
+}
+
 // listed gives the marks and values for "in (...)". It repeats the last value to reach 8, 16, 32 and so on,
 // so that there are only a few different queries, which the connections keep.
 func listed[T any](vals []T) (string, []any) {

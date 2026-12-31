@@ -25,7 +25,7 @@ setInner(()=>[keymap.of([saveKey,...marks(),...defaultKeymap.filter(k=>k.key!="E
 setOnCell(on=>$("tb").classList.toggle("cell",on))
 const visual=()=>[look,inlinePreview(),blocks()], source=()=>[look,EditorView.editorAttributes.of({class:"source"})]
 const mode=new Compartment()
-const key="draft:"+location.pathname
+const key="draft:"+location.pathname+(form.elements.at?"?"+form.elements.at.value:"")
 let plain=false, dirty=false, sending=false
 const changed=()=>{dirty=true;clearTimeout(changed.t);changed.t=setTimeout(()=>{if(dirty)try{localStorage.setItem(key,JSON.stringify({base:form.elements.base.value,text:text()}))}catch{}},300)}
 
@@ -42,6 +42,7 @@ const view=new EditorView({doc:body,selection:{anchor:blank<0?body.length:blank}
   EditorView.contentAttributes.of({"aria-label":"Page text"}),
   EditorView.updateListener.of(u=>{if(u.docChanged)changed()}),
   mode.of(visual())]})
+const name=()=>form.elements.at&&view.state.doc.line(1).text.replace(/^#+ +/,"").trim().replace(/ /g,"_"), was=name() // the heading of a section, to come back to
 area.hidden=true; view.focus(); meta.oninput=()=>{showTags();changed()}
 globalThis.naiadEditor={view,text}
 
@@ -85,7 +86,7 @@ form.addEventListener("submit",async e=>{
   e.preventDefault(); if(sending) return; sending=true; status.textContent="Saving"
   area.value=text()
   try{const r=await fetch(form.action,{method:"POST",headers:{"X-Editor":"1"},body:new URLSearchParams(new FormData(form))})
-    if(r.ok){dirty=false;clearTimeout(changed.t);localStorage.removeItem(key);location=r.headers.get("X-Page");return}
+    if(r.ok){dirty=false;clearTimeout(changed.t);localStorage.removeItem(key);location=r.headers.get("X-Page")+(name()==was?location.hash:"#"+encodeURIComponent(name()));return}
     status.textContent=await r.text()
   }catch{status.textContent="Not saved: no connection. Your text is kept in this browser."}
   sending=false})

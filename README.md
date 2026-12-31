@@ -23,6 +23,7 @@ Reading:
 Editing
 * visual editing: text, links, tables and pictures shown in place w/ a button for the Markdown, title completion after `[[` 
 * previews 
+* editing one section, from the link at its heading
 * merging edits 
 
 Exploration
