@@ -146,3 +146,21 @@ func TestHiddenBaseOfDraft(t *testing.T) {
 		t.Errorf("%d %s", code, b)
 	}
 }
+
+// A draft on the server is one of the whole page. Opening a section must not put it into the section's form.
+func TestSectionEditWithDraft(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", false)
+	if _, _, err := s.save("P", "Lead\n\n## A\n\na\n\n## B\n\nb\n", "ann", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, b := do("GET", "/w/P?edit&section=1", ann, ""); !strings.Contains(b, `name="section"`) || strings.Contains(b, "Lead\n") {
+		t.Fatal("without a draft only the section should open")
+	}
+	if w, b := do("PUT", "/s/draft/P", ann, "Lead, longer\n\n## A\n\na\n\n## B\n\nb\n", "If-Match", "1"); w.StatusCode >= 300 {
+		t.Fatal(w.StatusCode, b)
+	}
+	if _, b := do("GET", "/w/P?edit&section=1", ann, ""); strings.Contains(b, `name="section"`) || !strings.Contains(b, "Lead, longer") {
+		t.Fatal("a draft of the whole page was opened as a section")
+	}
+}

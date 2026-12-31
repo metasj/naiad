@@ -4,7 +4,8 @@ import "./editor.css"
 
 const $=id=>document.getElementById(id)
 let timer, keeping=Promise.resolve()
-function keep(ed){clearTimeout(timer);if(!ed.dirty||ed.sending||!ed.form.dataset.title)return;const t=ed.text()
+const section=ed=>ed.form.elements.section // a part of the page: the draft on the server is one of the whole page
+function keep(ed){clearTimeout(timer);if(!ed.dirty||ed.sending||!ed.form.dataset.title||section(ed))return;const t=ed.text()
   keeping=keeping.then(()=>fetch("/s/draft/"+encodeURIComponent(ed.form.dataset.title),{method:"PUT",headers:{"If-Match":ed.form.elements.base.value},body:t}))
     .then(r=>{if(r.ok&&!ed.sending&&ed.text()==t){ed.clean();ed.status.textContent="Draft saved. Others can read it, marked as unfinished."}}).catch(()=>{})}
 hooks.words={save:"Publish",saving:"Publishing"}
@@ -22,6 +23,7 @@ function clash(ed,{rev,parts}){const box=$("clash"),both=parts.filter(p=>p.both)
     for(const [t,l] of [["Keep the page\u2019s",now],["Keep yours",mine],["Keep both",[...now,...(now.at(-1)?[""]:[]),...mine]]]){const b=bar.appendChild(e("button","",t));b.type="button"
       b.onclick=()=>{p.pick=l;for(const x of bar.children)x.setAttribute("aria-pressed",x==b);if(both.every(x=>x.pick))done()}}
     d.append(bar)}
-  const done=()=>{ed.put(rev,parts.flatMap(p=>p.both?p.pick:p.same||[]).join("\n"));box.replaceChildren();$("mine")?.remove()
+  const done=()=>{if(section(ed)){section(ed).remove();document.querySelector(".sec-bar")?.remove();$("details").hidden=false} // the text is now the whole page
+    ed.put(rev,parts.flatMap(p=>p.both?p.pick:p.same||[]).join("\n"));box.replaceChildren();$("mine")?.remove()
     ed.status.textContent="Both texts are together now. Check the page, then publish."}
   box.scrollIntoView({block:"nearest"})}

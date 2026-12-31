@@ -505,10 +505,10 @@
       });
     });
 
-    // Whisper-quiet filter bar only on long tables (>= 20 data rows).
+    // Whisper-quiet filter bar on long tables (>= 20 data rows), plus Copy TSV / CSV export on all data tables.
+    const bar = document.createElement("div");
+    bar.className = origOrder.length >= 20 ? "tbl-bar" : "tbl-bar tbl-bar-slim";
     if (origOrder.length >= 20) {
-      const bar = document.createElement("div");
-      bar.className = "tbl-bar";
       filterInput = document.createElement("input");
       filterInput.type = "search";
       filterInput.className = "tbl-filter";
@@ -523,7 +523,6 @@
       resetBtn.textContent = "Reset";
       resetBtn.hidden = true;
       bar.append(filterInput, statusEl, resetBtn);
-      wrap.parentNode.insertBefore(bar, wrap);
 
       let timer = 0;
       filterInput.addEventListener("input", () => {
@@ -544,6 +543,115 @@
         else applyFilter();
       });
     }
+    attachExportButtons(bar, table);
+    wrap.parentNode.insertBefore(bar, wrap);
+  }
+
+  const SAFE_SIGNED_NUM = /^[+-]\s*(?:[$£€¥₹]\s*)?\d[\d,]*(?:\.\d+)?%?$/;
+
+  function sanitizeSpreadsheetCell(val) {
+    const s = String(val ?? "");
+    if (!s) return "";
+    const ch = s[0];
+    if ((ch === "=" || ch === "@" || ch === "\t" || ch === "\r") ||
+        ((ch === "+" || ch === "-") && !SAFE_SIGNED_NUM.test(s))) {
+      return "'" + s;
+    }
+    return s;
+  }
+
+  function formatCSVCell(val) {
+    const s = sanitizeSpreadsheetCell(val);
+    if (/[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  }
+
+  function formatTSVCell(val) {
+    return String(val ?? "").replace(/[\t\r\n]+/g, " ");
+  }
+
+  function tableRows(table) {
+    const rows = [];
+    const readSection = (sec) => {
+      if (!sec) return;
+      for (const tr of sec.rows) {
+        if (tr.hidden) continue;
+        const cells = [];
+        for (const c of tr.cells) cells.push(cellText(c));
+        if (cells.length) rows.push(cells);
+      }
+    };
+    readSection(table.tHead);
+    for (const tb of table.tBodies) readSection(tb);
+    readSection(table.tFoot);
+    return rows;
+  }
+
+  function serializeTable(table, fmt = "tsv") {
+    const rows = tableRows(table);
+    if (fmt === "csv") {
+      return rows.map((r) => r.map(formatCSVCell).join(",")).join("\r\n") + "\r\n";
+    }
+    return rows.map((r) => r.map(formatTSVCell).join("\t")).join("\n") + "\n";
+  }
+
+  function csvFilename(table) {
+    let base = (document.querySelector("h1")?.textContent || document.title || "table").trim();
+    const cap = table.querySelector("caption")?.textContent?.trim();
+    if (cap) base = cap;
+    return (base.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 60) || "table") + ".csv";
+  }
+
+  function attachExportButtons(bar, table) {
+    const grp = document.createElement("span");
+    grp.className = "tbl-export";
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "tbl-exp-btn";
+    copyBtn.textContent = "Copy TSV";
+    copyBtn.title = "Copy visible rows as tab-separated values for spreadsheets";
+    copyBtn.addEventListener("click", async () => {
+      const tsv = serializeTable(table, "tsv");
+      let ok = false;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(tsv);
+          ok = true;
+        }
+      } catch {}
+      if (!ok) {
+        const ta = document.createElement("textarea");
+        ta.value = tsv;
+        ta.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+        document.body.appendChild(ta);
+        ta.select();
+        try { ok = document.execCommand("copy"); } catch {}
+        ta.remove();
+      }
+      copyBtn.textContent = ok ? "Copied!" : "Copy failed";
+      setTimeout(() => { copyBtn.textContent = "Copy TSV"; }, 1400);
+    });
+
+    const csvBtn = document.createElement("button");
+    csvBtn.type = "button";
+    csvBtn.className = "tbl-exp-btn";
+    csvBtn.textContent = "CSV";
+    csvBtn.title = "Download visible rows as a CSV file";
+    csvBtn.addEventListener("click", () => {
+      const csv = serializeTable(table, "csv");
+      const url = URL.createObjectURL(new Blob(["\ufeff" + csv], // the mark tells Excel that this is UTF-8
+        { type: "text/csv;charset=utf-8" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = csvFilename(table);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+
+    grp.append(copyBtn, csvBtn);
+    bar.append(grp);
   }
 
   function init() {
@@ -553,7 +661,10 @@
     });
   }
 
-  globalThis.naiadTables = { enhance, classify, cellText, parseNumber, parseDate, detectType };
+  globalThis.naiadTables = {
+    enhance, classify, cellText, parseNumber, parseDate, detectType,
+    sanitizeSpreadsheetCell, formatCSVCell, formatTSVCell, serializeTable,
+  };
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", init);
