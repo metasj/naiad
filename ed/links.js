@@ -2,7 +2,7 @@
 import {ViewPlugin, Decoration} from "@codemirror/view"
 import {StateEffect, RangeSetBuilder} from "@codemirror/state"
 
-export const suggest=async q=>(await (await fetch("/suggest?q="+encodeURIComponent(q))).json())
+export const suggest=async q=>(await (await fetch("/s/suggest?q="+encodeURIComponent(q))).json())
 const known=new Map() // title -> Promise<boolean>
 let batch=null
 const answer=StateEffect.define(), missing=new Set(), views=new Set()
@@ -15,7 +15,7 @@ export function exists(title){
       const names=new Set(), done=new Promise(r=>setTimeout(r,30)).then(async()=>{
         batch=null
         try{
-          const r=await fetch("/exists",{method:"POST",body:new URLSearchParams([...names].map(n=>["t",n]))})
+          const r=await fetch("/s/exists",{method:"POST",body:new URLSearchParams([...names].map(n=>["t",n]))})
           if(!r.ok) throw 0
           const m=new Set(await r.json()) // the missing ones
           if(m.size){for(const t of m)missing.add(t);for(const w of views)try{w.dispatch({effects:answer.of(0)})}catch{}}

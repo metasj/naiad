@@ -99,15 +99,17 @@ func openReaders(path string, cacheMB, n int) (*sql.DB, error) {
 	return r, err
 }
 
+// fold gives the name under which a title is found, whatever its capitals. D:Ream is a page, so its name must
+// not read like that of an item.
 func fold(t string) string {
 	t = cleanTitle(t)
-	for i := 0; i < len(t); i++ {
-		if (t[i] >= 'A' && t[i] <= 'Z') || t[i] >= 0x80 {
-			return strings.ToLower(t)
-		}
+	if l := strings.ToLower(t); !hasShort(l) || hasShort(t) {
+		return l
+	} else {
+		return l[:1] + " " + l[1:]
 	}
-	return t
 }
+
 func cleanTitle(t string) string {
 	clean := len(t) > 0 && t[0] > ' ' && t[len(t)-1] > ' '
 	for i := 0; clean && i < len(t); i++ {
@@ -115,10 +117,10 @@ func cleanTitle(t string) string {
 			clean = false
 		}
 	}
-	if clean {
-		return t
+	if !clean {
+		t = strings.Join(strings.Fields(strings.ReplaceAll(t, "_", " ")), " ")
 	}
-	return strings.Join(strings.Fields(strings.ReplaceAll(t, "_", " ")), " ")
+	return newPrefix(t)
 }
 func validTitle(t string) bool {
 	return t != "" && len(t) <= 250 && !strings.ContainsAny(t, "[]|#<>") && strings.IndexFunc(t, unicode.IsControl) < 0

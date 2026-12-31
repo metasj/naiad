@@ -45,9 +45,15 @@ type Server struct {
 	name, files string
 }
 
-func pageURL(title string) string { return "/w/" + strings.ReplaceAll(inPath(title), "%20", "_") }
+func pageURL(title string) string {
+	at := "/w/"
+	if hasShort(title) {
+		at, title = "/"+title[:1]+"/", title[2:]
+	}
+	return at + strings.ReplaceAll(inPath(title), "%20", "_")
+}
 
-// inPath writes a title or a tag so that it can end an address, such as /list/links/ and the title.
+// inPath writes a title or a tag so that it can end an address, such as /s/list/links/ and the title.
 // Templates have it too. Without it, a ? or # in the title would cut the address short.
 func inPath(title string) string {
 	parts := strings.Split(url.PathEscape(title), "%2F")
@@ -423,10 +429,14 @@ func from(r *http.Request) string {
 // The address is written anew, because http.Redirect shortens /w/../\x to /\x, which browsers read as another site.
 func nextPage(next string) string {
 	u, err := url.Parse(next)
-	if err != nil || !strings.HasPrefix(next, "/w/") {
+	if err != nil || !strings.HasPrefix(next, "/") {
 		return "/"
 	}
-	to := pageURL(strings.TrimPrefix(u.Path, "/w/"))
+	title, ok := titleIn(u.Path)
+	if !ok {
+		return "/"
+	}
+	to := pageURL(title)
 	if u.RawQuery != "" {
 		to += "?" + u.RawQuery
 	}
@@ -572,6 +582,14 @@ func brief(text string) (first, source string) {
 
 func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 	title, q := r.PathValue("title"), r.URL.Query()
+	if hasShort(cleanTitle(title)) && strings.HasPrefix(r.URL.Path, "/w/") && !q.Has("raw") { // such as /w/t:grain
+		to := pageURL(cleanTitle(title))
+		if r.URL.RawQuery != "" {
+			to += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, to, http.StatusFound)
+		return
+	}
 	u := s.user(r)
 	p, err := s.find(title)
 	missing := err != nil || p.Deleted
@@ -588,7 +606,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 	}
 	if missing {
 		p = &Page{Title: cleanTitle(title)}
-	} else if clean := pageURL(p.Title); clean != pageURL(strings.TrimPrefix(r.URL.Path, "/w/")) && !q.Has("raw") {
+	} else if clean := pageURL(p.Title); clean != pageURL(title) && !q.Has("raw") {
 		if r.URL.RawQuery != "" {
 			clean += "?" + r.URL.RawQuery
 		}
@@ -640,7 +658,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, p.Text)
 	case q.Has("edit"):
 		if u == nil {
-			http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.EscapedPath()+"?edit"), http.StatusSeeOther)
+			http.Redirect(w, r, "/s/login?next="+url.QueryEscape(r.URL.EscapedPath()+"?edit"), http.StatusSeeOther)
 			return
 		}
 		if missing {
@@ -897,25 +915,38 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
+// stored finds a picture that a fuller version keeps under the hash of its content, in the folder blobs. This version
+// never makes such files, and most wikis don't have their table.
+func (s *Server) stored(name string) (file, kind string) {
+	var h string
+	if s.r.QueryRow(`select sha256, mime from blob_files where fold=?`, fold(name)).Scan(&h, &kind) != nil || !hashRe.MatchString(h) || !strings.HasPrefix(kind, "image/") {
+		return "", ""
+	}
+	return filepath.Join("blobs", h[:2], h[2:4], h), kind
+}
+
+var hashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 func (s *Server) handler() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/w/index", http.StatusFound) })
 	m.HandleFunc("GET /w/{title...}", s.view)
 	m.HandleFunc("POST /w/{title...}", s.write)
 	m.HandleFunc("PUT /w/{title...}", s.write)
-	m.HandleFunc("GET /list/{kind}/{key...}", s.list)
-	m.HandleFunc("GET /search", s.find_)
-	m.HandleFunc("GET /recent", s.recent)
-	m.HandleFunc("/admin", s.admin)
-	m.HandleFunc("/login", s.login)
-	m.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
+	shortRoutes(m, s.view, s.write)
+	m.HandleFunc("GET /s/list/{kind}/{key...}", s.list)
+	m.HandleFunc("GET /s/search", s.find_)
+	m.HandleFunc("GET /s/recent", s.recent)
+	m.HandleFunc("/s/deleted", s.admin)
+	m.HandleFunc("/s/login", s.login)
+	m.HandleFunc("POST /s/logout", func(w http.ResponseWriter, r *http.Request) {
 		if c, err := r.Cookie("naiad"); err == nil {
 			s.w.Exec(`delete from sessions where token=?`, hash(c.Value))
 		}
 		http.SetCookie(w, &http.Cookie{Name: "naiad", Path: "/", MaxAge: -1})
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	})
-	m.HandleFunc("GET /suggest", func(w http.ResponseWriter, r *http.Request) {
+	m.HandleFunc("GET /s/suggest", func(w http.ResponseWriter, r *http.Request) {
 		l, err := s.suggest(r.FormValue("q"))
 		if err != nil {
 			fail(w, err)
@@ -925,7 +956,7 @@ func (s *Server) handler() http.Handler {
 		json.NewEncoder(w).Encode(l)
 	})
 	// Which of the titles t have no page? The editor marks links to them.
-	m.HandleFunc("POST /exists", func(w http.ResponseWriter, r *http.Request) {
+	m.HandleFunc("POST /s/exists", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "Too long.", http.StatusBadRequest)
@@ -949,7 +980,7 @@ func (s *Server) handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(missing)
 	})
-	m.HandleFunc("POST /preview", func(w http.ResponseWriter, r *http.Request) {
+	m.HandleFunc("POST /s/preview", func(w http.ResponseWriter, r *http.Request) {
 		if s.user(r) == nil {
 			http.Error(w, "Sign in first.", http.StatusUnauthorized)
 			return
@@ -974,16 +1005,25 @@ func (s *Server) handler() http.Handler {
 	})
 	m.HandleFunc("GET /f/{file}", func(w http.ResponseWriter, r *http.Request) {
 		f := r.PathValue("file")
-		if s.files == "" || !imageRe.MatchString(f) || strings.ContainsAny(f, `/\`) {
+		p, err := s.find(f)
+		gone := err == nil && p.Deleted // its picture is gone too, except for admins
+		if u := s.user(r); s.files == "" || !imageRe.MatchString(f) || strings.ContainsAny(f, `/\`) || gone && (u == nil || !u.Admin) {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Cache-Control", "max-age=86400")
+		if gone {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		if b, kind := s.stored(f); b != "" {
+			w.Header().Set("Content-Type", kind)
+			f = b
+		}
 		http.ServeFile(w, r, filepath.Join(s.files, f))
 	})
 	m.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	fs := http.FileServerFS(static)
-	m.HandleFunc("GET /static/{file}", func(w http.ResponseWriter, r *http.Request) {
+	fs := http.StripPrefix("/s", http.FileServerFS(static))
+	m.HandleFunc("GET /s/static/{file}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "max-age=3600")
 		fs.ServeHTTP(w, r)
 	})

@@ -27,6 +27,7 @@ const usage = `naiad [-db FILE] COMMAND
   backup FILE         write a complete copy while the wiki keeps running
   user NAME [admin]   add an account or change its password; prints the password
   token NAME          print a one-year access token for an agent or a tool
+  version             print the name and number of this program
 `
 
 var errUsage = errors.New("usage")
@@ -62,6 +63,10 @@ func main() {
 		if layout(*db, *files) != nil {
 			os.Exit(1)
 		}
+		return
+	}
+	if flag.Arg(0) == "version" {
+		fmt.Println(about())
 		return
 	}
 	err := run(flag.Args(), *db, *addr, *files, *name, *cache)
@@ -163,7 +168,7 @@ func importDir(st *Store, root string) error {
 			return err
 		}
 		rel, _ := filepath.Rel(root, strings.TrimSuffix(p, ".md"))
-		err = b.add(filepath.ToSlash(rel), string(text))
+		err = b.add(titleOfFile(filepath.ToSlash(rel)), string(text))
 		if err == ErrTitle || errors.As(err, new(Refused)) {
 			out++
 			why, _, _ := strings.Cut(strings.TrimPrefix(err.Error(), "Not saved: "), ". ")
@@ -213,6 +218,7 @@ func exportDir(st *Store, dir string) error {
 		if err != nil {
 			return err
 		}
+		t = fileOf(t)
 		if !filepath.IsLocal(t + ".md") {
 			log.Printf("skipped %q: not a usable file name", t)
 			continue

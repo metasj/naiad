@@ -90,6 +90,6 @@ form.addEventListener("submit",async e=>{
   }catch{status.textContent="Not saved: no connection. Your text is kept in this browser."}
   sending=false})
 $("preview").onclick=async()=>{
-  const r=await fetch("/preview",{method:"POST",body:new URLSearchParams({text:text()})})
+  const r=await fetch("/s/preview",{method:"POST",body:new URLSearchParams({text:text()})})
   const o=$("out"); o.innerHTML=await r.text(); o.scrollIntoView()}
 addEventListener("beforeunload",e=>{if(dirty)e.preventDefault()})
