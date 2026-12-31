@@ -6,14 +6,15 @@
 set -eu
 cd "$(dirname "$0")"
 all=$(cd mods && ls -d */ 2>/dev/null | tr -d / || true)
-spring="refs images undo rename changes tables sheets video notes"
+spring="refs images undo rename changes tables sheets video notes guard"
 stream="$spring history subwikis tags batch reports"
 want=
+flavor=
 for m in ${*:-$all}; do
     case $m in
-    light | none) ;;
-    spring) want="$want $spring" ;;
-    stream) want="$want $stream" ;;
+    light | none) [ "$flavor" ] || flavor=Light ;;
+    spring) want="$want $spring" flavor=Spring ;;
+    stream) want="$want $stream" flavor=Stream ;;
     *) want="$want $m" ;;
     esac
 done
@@ -37,6 +38,5 @@ for m in $all; do
 done
 echo 'import "./editor.js"' >> ed/entry.js
 (cd ed && NODE_PATH=node_modules npx esbuild entry.js --bundle --minify --format=iife --loader:.woff2=dataurl --alias:@codemirror/lang-html=./no-html.js --log-level=warning --outfile=../static/editor.js)
-CGO_ENABLED=1 go build -tags "$tags" -ldflags "-s -w" -o naiad .
-echo "Built naiad with: ${want:-no modules}" | tr '\n' ' '
-echo
+CGO_ENABLED=1 go build -tags "$tags" -ldflags "-s -w -X main.flavor=$flavor" -o naiad .
+./naiad version

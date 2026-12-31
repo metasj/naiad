@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -465,4 +466,21 @@ func TestHistoryKeepsRules(t *testing.T) {
 	load(line("Sap", "# Sap\nmoisture"), 1, 0)
 	s.w.Exec(`update revisions set text=? where page=(select id from pages where title='Sap')`, pack("# Sap\nmoisture"))
 	load(line("Sap", "# Sap\nmoisture"), 0, 1)
+}
+
+// Texts with many equal lines or words took minutes.
+func TestAgainEqualLines(t *testing.T) {
+	at := time.Now()
+	for _, row := range []string{"| - |\n", "same "} {
+		same := strings.Repeat(row, 3000)
+		got, ok := again("a\n"+same+"\nz\n", "b\n"+same+"\nz\n", "a\n"+same+"\ny\n")
+		if want := "b\n" + same + "\ny\n"; !ok || got != want {
+			t.Errorf("%q: %v, %d bytes, not %d", row, ok, len(got), len(want))
+		}
+		old := strings.Repeat(row, 6000)
+		again(old, "x"+old, old+"y")
+	}
+	if d := time.Since(at); d > 3*time.Second {
+		t.Error("took", d)
+	}
 }

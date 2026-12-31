@@ -565,10 +565,10 @@ func TestEmbedFallbackAndMediaFragments(t *testing.T) {
 // Without a form for boxes, they show as lines.
 func TestPlainBoxes(t *testing.T) {
 	for in, want := range map[string]string{
-		"A.\n\n> [!infobox] Plough\n> Made of: ash\n>\n> ![[x.jpg]]\nB.":  "A.\n\nPlough  \nMade of: ash  \n  \n![[x.jpg]]  \n\nB.",
-		"> [!navbox]\n> Field: [[Plough]]\n\n> A quotation.\n> [!note] C": "Field: [[Plough]]  \n\n\n> A quotation.\n> [!note] C",
+		"A.\n\n> [!infobox] Plough\n> Made of: ash\n>\n> ![[x.jpg]]\nB.":  "A.\n\n\nPlough  \nMade of: ash  \n  \n![[x.jpg]]  \nB.",
+		"> [!navbox]\n> Field: [[Plough]]\n\n> A quotation.\n> [!note] C": "\n  \nField: [[Plough]]  \n\n> A quotation.\n> [!note] C",
 	} {
-		if got := basicBoxes(in); got != want {
+		if got := ready(in, true); got != want {
 			t.Errorf("%q", got)
 		}
 	}
@@ -905,6 +905,24 @@ func TestBriefHTTPAndPagination(t *testing.T) {
 		_, p2 := do("GET", base+"?after="+after, "", "")
 		if !strings.Contains(p2, "P204") || strings.Contains(p2, `after=`) {
 			t.Errorf("%s page 2 unexpected: %q", base, p2)
+		}
+	}
+}
+
+func TestSignInName(t *testing.T) {
+	s, do := setup(t)
+	for name, password := range map[string]string{"ann": "one", "Bob": "two", "bob": "three"} {
+		h, _ := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+		s.w.Exec(`insert into users values(?,?,0)`, name, string(h))
+	}
+	for _, x := range []struct{ name, password, as string }{{"ann", "one", "ann"}, {"Ann ", "one", "ann"}, {"Bob", "two", "Bob"}, {"bob", "three", "bob"}, {"Bob", "three", ""}, {"Ann", "two", ""}, {" ", "one", ""}} {
+		w, _ := do("POST", "/s/login", "", url.Values{"name": {x.name}, "password": {x.password}}.Encode(), "Content-Type", "application/x-www-form-urlencoded")
+		as := ""
+		if c := w.Cookies(); len(c) > 0 {
+			s.r.QueryRow(`select user from sessions where token=?`, hash(c[0].Value)).Scan(&as)
+		}
+		if as != x.as {
+			t.Errorf("%q with %q: signed in as %q", x.name, x.password, as)
 		}
 	}
 }

@@ -53,12 +53,14 @@ var (
 )
 
 func init() {
-	isFreshAccount = func(r *sql.DB, name string) bool {
+	freshAccount = func(r *sql.DB, name string) bool {
 		_, fresh := accountState(r, name)
 		return fresh
 	}
-	livePushChecks = append(livePushChecks, joinLiveCheck)
-	register(Module{Name: "join", Schema: joinSchema, Guard: joinGuard, Saved: joinSaved,
+	register(Module{Name: "join",
+		Sends:  map[string]Sent{"/s/join": Checked, "/s/accounts": Checked},
+		Pages:  []SpecialPage{{"moderators", 1, "accounts", "Accounts", "moderators"}},
+		Schema: joinSchema, Guard: joinGuard, Typing: joinTyping, Saved: joinSaved,
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /s/join", s.join)
 			m.HandleFunc("POST /s/join", s.join)
@@ -118,25 +120,24 @@ func accountState(q interface {
 }
 
 func joinGuard(s *Server, r *http.Request, u *User) error {
-	if u == nil || u.Moderator || r.URL.Path == "/s/logout" || r.URL.Path == "/s/login" {
+	if u == nil || u.Moderator || sentTo(r.URL.Path) == Sign {
 		return nil
 	}
 	blocked, fresh := accountState(s.r, u.Name)
 	if blocked {
 		return Refused("An admin has blocked this account, so it can only read.")
 	}
-	isUploadStart := r.URL.Path == "/s/upload" || r.URL.Path == "/s/uploads"
-	isUploadChunk := strings.HasPrefix(r.URL.Path, "/s/uploads/")
-	if fresh && !isUploadStart && !isUploadChunk && (r.ContentLength < 0 || r.ContentLength > newBytes) {
+	kind := sentTo(r.URL.Path)
+	if fresh && kind != File && kind != Piece && (r.ContentLength < 0 || r.ContentLength > newBytes) {
 		return Refused("A new account can send pages of up to " + strconv.Itoa(newBytes>>10) + " KB. Your text is still here: make it shorter, or ask an admin to lift the limits.")
 	}
-	if !fresh || isUploadChunk || r.URL.Path == "/s/preview" || r.URL.Path == "/s/exists" || r.URL.Path == "/s/welcome" || strings.HasPrefix(r.URL.Path, "/s/draft/") || r.URL.Path == "/s/live/push" || r.URL.Path == "/s/live/cursor" {
+	if !fresh || kind == Piece || kind == Quiet {
 		return nil
 	}
 	if sends.add(u.Name) > newSends {
 		return Refused("Not saved: a new account can save and comment " + strconv.Itoa(newSends) + " times an hour. Your text is still here, so try again later.")
 	}
-	if isUploadStart && sends.add(u.Name+" files") > newFiles {
+	if kind == File && sends.add(u.Name+" files") > newFiles {
 		return Refused("A new account can upload " + strconv.Itoa(newFiles) + " files an hour. Please try again later.")
 	}
 	return nil
@@ -196,9 +197,9 @@ func joinSaved(tx *sql.Tx, p *Page, was int64) error {
 	return nil
 }
 
-// joinLiveCheck enforces the same blocked/size/external-link limits on a live scratchpad push
+// joinTyping enforces the same blocked/size/external-link limits on a live scratchpad push
 // that joinGuard and joinSaved enforce on an ordinary page save.
-func joinLiveCheck(s *Server, u *User, _ string, baseText, nextText string) error {
+func joinTyping(s *Server, u *User, _ string, baseText, nextText string) error {
 	if u == nil || u.Moderator {
 		return nil
 	}

@@ -56,16 +56,19 @@ func init() {
 	distrust = func(s *Server, name string) error {
 		return s.setClass(name, messy, "A moderator took out its edits")
 	}
-	livePushChecks = append(livePushChecks, func(s *Server, u *User, _ string, _, _ string) error {
-		if u == nil || u.Moderator {
+	register(Module{Name: "hold",
+		Sends: map[string]Sent{"/s/review": Checked, "/s/waiting": Checked},
+		Pages: []SpecialPage{{"tasks", 2, "review", "Edits to review", "editors"}, {"home", 3, "waiting", "Your edits that wait for a review", "editors"}},
+		Typing: func(s *Server, u *User, _, _, _ string) error {
+			if u == nil || u.Moderator {
+				return nil
+			}
+			if class, _ := s.class(u.Name); class != "" {
+				return Refused("Your first edits are being looked at. Edit the page normally until one of your edits has been added.")
+			}
 			return nil
-		}
-		if class, _ := s.class(u.Name); class != "" {
-			return Refused("Your first edits are being looked at. Edit the page normally until one of your edits has been added.")
-		}
-		return nil
-	})
-	register(Module{Name: "hold", Schema: holdSchema, Take: takeHeld, Own: ownHeld, Guard: holdGuard, Data: holdData,
+		},
+		Schema: holdSchema, Take: takeHeld, Own: ownHeld, Guard: holdGuard, Data: holdData,
 		Start: func(s *Store) error {
 			var n int64
 			_, err := s.w.Exec(`delete from held where time<?`, time.Now().Add(-keepHeld).Unix())
@@ -348,11 +351,9 @@ func holdGuard(s *Server, r *http.Request, u *User) error {
 	if u == nil || u.Moderator {
 		return nil
 	}
-	for _, x := range []string{"/s/note", "/s/report/", "/s/upload", "/s/correct/", "/s/undo", "/s/rename", "/s/talk/"} {
-		if strings.HasPrefix(r.URL.Path, x) && r.URL.Path != "/s/talk/lang" {
-			if class, _ := s.class(u.Name); class != "" {
-				return Refused("Your first edits are being looked at. You can go on editing pages meanwhile. Comments, pictures and undoing open once one of your edits has been added.")
-			}
+	if k := sentTo(r.URL.Path); k == Shown || k == File || k == Piece {
+		if class, _ := s.class(u.Name); class != "" {
+			return Refused("Your first edits are being looked at. You can go on editing pages meanwhile. Comments, pictures and undoing open once one of your edits has been added.")
 		}
 	}
 	return nil

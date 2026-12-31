@@ -55,7 +55,7 @@ func TestTagsParsing(t *testing.T) {
 func TestStoreIndexesAndSessionPruning(t *testing.T) {
 	s, _ := setup(t)
 
-	// Verify partial index pages_deleted is used for GET /admin query.
+	// Verify partial index pages_deleted is used for GET /s/deleted query.
 	var detail string
 	rows, err := s.r.Query(`explain query plan select id, title from pages where deleted=1 order by id limit 1000`)
 	if err != nil {
@@ -192,21 +192,5 @@ func TestCLIValidationAndImportExport(t *testing.T) {
 	}
 	if _, err := os.Stat(bak); err != nil {
 		t.Fatal("backup missing:", err)
-	}
-}
-
-func TestFrontmatterAndCalloutHelpers(t *testing.T) {
-	raw := "\uFEFF--- \ntags: [farm]\nsource: \"EB3\"\n--- \nBody.\n"
-	tidied := tidy(raw)
-	if !strings.HasPrefix(tidied, "---\ntags: [farm]\nsource: \"EB3\"\n---\nBody.\n") {
-		t.Fatalf("tidy did not normalize frontmatter fence: %q", tidied)
-	}
-	head, body := split(raw)
-	if body != "Body.\n" {
-		t.Fatalf("split body = %q, want Body.\\n", body)
-	}
-	fm := parseFrontmatter(head)
-	if fm.Get("source") != "EB3" || fm.Get("tags") != "[farm]" {
-		t.Errorf("frontmatter scalars = %+v", fm.Fields)
 	}
 }

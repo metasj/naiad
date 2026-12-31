@@ -27,6 +27,8 @@ import (
 func init() {
 	register(Module{
 		Name:  "sheets",
+		Heavy: sheetWork,
+		Sends: map[string]Sent{"/s/sheets/eval": Quiet},
 		Index: indexDataTableLinks,
 		Markdown: func(s *Server, _ map[string]bool) []goldmark.Option {
 			return []goldmark.Option{
@@ -44,6 +46,25 @@ func init() {
 			m.HandleFunc("/s/sheets/eval", handleSheetEval)
 		},
 	})
+}
+
+// sheetWork finds formulas and described tables. Working them out is left to the second process.
+func sheetWork(text string) bool {
+	if strings.Contains(text, "![[d:") {
+		return true
+	}
+	if head, _ := split(text); strings.Contains(head, "columns:") {
+		return true
+	}
+	if !strings.Contains(text, "`=") {
+		return false
+	}
+	for line := range strings.Lines(text) {
+		if strings.Contains(line, "`=") && strings.Contains(line, "|") {
+			return true
+		}
+	}
+	return false
 }
 
 const (

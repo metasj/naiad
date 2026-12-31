@@ -476,7 +476,7 @@ func (s *Server) who(w http.ResponseWriter, r *http.Request, p *Page, rev int64)
 	s.html(w, r, "who", "Who wrote "+p.Title, map[string]any{"P": p, "Body": html, "Key": key, "Old": rev != p.Rev, "Heading": !strings.Contains("\n"+p.Text, "\n# ")})
 }
 
-// after moves the spans to where the text stands once tables() has put a \ before some bars.
+// after moves the spans to where the text stands once ready has put a \ before some bars.
 func (o *wrote) after(from, to string) {
 	if len(from) == len(to) {
 		return

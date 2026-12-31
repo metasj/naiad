@@ -1,3 +1,5 @@
+//go:build !no_guard
+
 package main
 
 import (

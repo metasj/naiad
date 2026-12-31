@@ -106,7 +106,7 @@ func (s *Server) toEmbed(title string) *Page {
 			title = t
 			continue
 		}
-		if heavy(p.Text) || hasModule("boxes") && navboxRe.MatchString(p.Text) {
+		if setAside(p.Text) || hasModule("boxes") && navboxRe.MatchString(p.Text) {
 			return nil
 		}
 		return p

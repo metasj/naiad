@@ -1,3 +1,5 @@
+//go:build !no_uploads
+
 package main
 
 import (

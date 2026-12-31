@@ -185,7 +185,7 @@ var dataTableOnlyMD = goldmark.New(
 )
 
 func firstMarkdownTable(body string) (*extast.Table, []byte) {
-	bodySrc := []byte(tables(body))
+	bodySrc := []byte(ready(body, false))
 	subDoc := dataTableOnlyMD.Parser().Parse(text.NewReader(bodySrc))
 	var tbl *extast.Table
 	_ = ast.Walk(subDoc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {

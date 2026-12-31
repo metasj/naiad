@@ -19,6 +19,7 @@ import (
 
 func init() {
 	register(Module{Name: "batch",
+		Sends: map[string]Sent{"/s/batch": File},
 		// One token that may only fetch and return drafts.
 		Schema: `create table if not exists drafter(token text not null)`,
 		Routes: func(s *Server, m *http.ServeMux) {

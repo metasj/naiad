@@ -90,8 +90,12 @@ var livePalette = []string{
 
 func init() {
 	register(Module{
-		Name:        "live",
-		Schema:      liveSchema,
+		Name:   "live",
+		Schema: liveSchema,
+		// Typing and cursors come many times a minute, so they don't count as sending; livePush asks the hook Typing.
+		Sends: map[string]Sent{"/s/live/start": Checked, "/s/live/push": Quiet, "/s/live/cursor": Quiet,
+			"/s/live/save": Checked, "/s/live/discard": Checked, "/s/live/restore": Checked},
+		Pages:       []SpecialPage{{"tasks", 6, "live", "Pages being written together", "editors"}},
 		Start:       startLive,
 		Stop:        stopLive,
 		Deleted:     liveDeleted,
@@ -978,9 +982,11 @@ func (s *Server) livePageVisible(page string, u *User) bool {
 }
 
 func (s *Server) checkLivePush(u *User, page, baseText, nextText string) error {
-	for _, fn := range livePushChecks {
-		if err := fn(s, u, page, baseText, nextText); err != nil {
-			return err
+	for _, m := range modules {
+		if m.Typing != nil {
+			if err := m.Typing(s, u, page, baseText, nextText); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

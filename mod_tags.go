@@ -11,7 +11,9 @@ import (
 )
 
 func init() {
-	register(Module{Name: "tags", Schema: tagSchema, Start: (*Store).startTags, Index: indexParents, Data: tagData,
+	register(Module{Name: "tags",
+		Pages:  []SpecialPage{{"tasks", 5, "orphans", "Articles without a topic", ""}},
+		Schema: tagSchema, Start: (*Store).startTags, Index: indexParents, Data: tagData,
 		Exist: func(s *Store, names []string, have map[string]bool) error { // a tag in use has something to show even before its page is written
 			for _, n := range names {
 				if t, ok := tagName(n); ok && !have[n] {

@@ -13,7 +13,7 @@ func TestReviewKeptLayouts(t *testing.T) {
 	table := "---\ncolumns:\n  A: text\n---\n| A |\n|---|\n| WORD |\n"
 	for page, text := range map[string]string{"Omn": "WORD here.\n", "Tools": "> [!navbox] Tools\n> WORD\n", "d:prices": table} {
 		long := strings.Repeat("Words about *ploughs*.\n\n", 9000) + "![[" + page + "]]\n"
-		if !heavy(long) {
+		if !setAside(long) {
 			t.Fatal("the page is not long enough")
 		}
 		p, _, err := s.save(page, strings.ReplaceAll(text, "WORD", "before"), "ann", "", 0)

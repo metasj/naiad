@@ -24,7 +24,9 @@ import (
 
 func init() {
 	funcs["json"] = func(v any) (string, error) { b, err := json.Marshal(v); return string(b), err }
-	register(Module{Name: "talk", Schema: talkSchema, Data: talkData,
+	register(Module{Name: "talk",
+		Sends:  map[string]Sent{"/s/talk/": Shown, "/s/talk/lang": Quiet},
+		Schema: talkSchema, Data: talkData,
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /s/talk", s.talkNow)
 			m.HandleFunc("POST /s/talk/lang", s.talkLang)

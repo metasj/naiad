@@ -2,6 +2,7 @@
 import {EditorView, Decoration, WidgetType} from "@codemirror/view"
 import {hooks} from "../../ed/hooks.js"
 import {open, close, field, button, oneLine, el} from "../../ed/popup.js"
+import "./cells.js"
 import "./editor.css"
 
 const src=(f,w)=>"/f/"+encodeURIComponent(f)+(w?"?w="+w:"")

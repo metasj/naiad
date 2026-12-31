@@ -9,7 +9,7 @@ const DELIM=/^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/, FENCE=/^ {0,3}(```|~~
 export const IMAGE=/^!\[\[([^\]|\n]+\.(?:jpe?g|png|gif|webp))(?:\|([^\]\n]*))?\]\]\s*$/i
 // The ordinary Markdown form of a picture of this wiki: ![words](name.jpg)
 const PLAIN=/^!\[[^\]\n]*\]\((?!\w+:|\/)(?:[^()\s]*\/)?([^()\s\/]+\.(?:jpe?g|png|gif|webp))\)\s*$/i
-const named=f=>{try{return decodeURIComponent(f)}catch{return f}}
+export const named=f=>{try{return decodeURIComponent(f)}catch{return f}}
 export function imgWidth(opts){
   if(!opts) return 0
   for(let o of opts.split("|")){
@@ -43,11 +43,11 @@ const oddSlash=s=>/(?:^|[^\\])(?:\\\\)*\\$/.test(s)
 const endsPipe=s=>/(?:^|[^\\])(?:\\\\)*\|\s*$/.test(s)
 
 const other=(doc,l)=>{for(const k of hooks.kinds){const b=k.match(doc,l);if(b)return {kind:k.name,last:l.number,by:k,...b}}}
-function scanRange(doc,fromLine,toLine,startFence=""){
-  const out=[], fences=[]; let fence=startFence, n=fromLine
-  for(;n<=toLine;n++){
+export function find(doc){
+  const out=[]; let fence=""
+  for(let n=1;n<=doc.lines;n++){
     const l=doc.line(n), t=l.text, f=t.match(FENCE)
-    if(f){fences.push({from:l.from,mark:f[1]});if(!fence)fence=f[1];else if(f[1]==fence)fence="";continue}
+    if(f){if(!fence)fence=f[1];else if(f[1]==fence)fence="";continue}
     if(fence) continue
     const h=other(doc,l); if(h){out.push(h);n=h.last;continue}
     const m=t.startsWith("![[")?t.match(IMAGE):null, p=!m&&t.startsWith("![")?t.match(PLAIN):null
@@ -60,51 +60,13 @@ function scanRange(doc,fromLine,toLine,startFence=""){
     out.push({kind:"table",from:l.from,to,rows,align:dl.map(c=>/^:.*:$/.test(c.raw)?"center":/:$/.test(c.raw)?"right":""),text:doc.sliceString(l.from,to)})
     n=k-1
   }
-  return {list:out,fences,endLine:n-1}
+  return out
 }
-export function find(doc){return scanRange(doc,1,doc.lines).list}
-
-function hasFence(doc,from,to){
-  for(let n=doc.lineAt(from).number, end=doc.lineAt(to).number;n<=end;n++) if(FENCE.test(doc.line(n).text)) return true
-  return false
-}
-const sameBlock=(a,b)=>a.kind==b.kind&&a.from==b.from&&a.to==b.to&&!a.by&&!b.by&&(a.kind=="table"?a.text==b.text:a.file==b.file&&a.px==b.px)
-export function updateScan(v,tr){
-  let oldA=Infinity, oldB=-1, newA=Infinity, newB=-1
-  tr.changes.iterChangedRanges((fa,ta,fb,tb)=>{if(fa<oldA)oldA=fa;if(ta>oldB)oldB=ta;if(fb<newA)newA=fb;if(tb>newB)newB=tb})
-  if(oldB<0) return {...v,dirty:false}
-  const doc=tr.state.doc
-  if(hasFence(tr.startState.doc,oldA,oldB)||hasFence(doc,newA,newB)||hooks.kinds.length) return {...scanRange(doc,1,doc.lines),dirty:true}
-  const fences=v.fences.map(f=>({from:tr.changes.mapPos(f.from),mark:f.mark}))
-  let l1=Math.max(1,doc.lineAt(newA).number-1), l2=Math.min(doc.lines,doc.lineAt(newB).number+1)
-  const mapped=v.list.map(b=>({b,from:tr.changes.mapPos(b.from,-1),to:tr.changes.mapPos(b.to,1)}))
-  for(let grew=true;grew;){
-    grew=false
-    const p1=doc.line(l1).from-1, p2=doc.line(l2).to+1
-    for(const m of mapped) if(m.to>=p1&&m.from<=p2){
-      const a=doc.lineAt(Math.max(0,m.from)).number, b=doc.lineAt(Math.min(doc.length,m.to)).number
-      if(a<l1){l1=a;grew=true} if(b>l2){l2=b;grew=true}
-    }
-  }
-  const startPos=doc.line(l1).from
-  let startFence=""
-  for(const f of fences){if(f.from>=startPos)break;if(!startFence)startFence=f.mark;else if(f.mark==startFence)startFence=""}
-  const res=scanRange(doc,l1,l2,startFence), endPos=doc.line(Math.max(l2,res.endLine)).to
-  const shift=m=>({...m.b,from:tr.changes.mapPos(m.b.from),to:tr.changes.mapPos(m.b.to)})
-  const before=[], replaced=[], after=[]
-  for(const m of mapped){
-    if(m.to<startPos) before.push(shift(m))
-    else if(m.from>endPos) after.push(shift(m))
-    else replaced.push(shift(m))
-  }
-  const dirty=replaced.length!=res.list.length||replaced.some((b,i)=>!sameBlock(b,res.list[i])||(newA<=b.to&&newB>=b.from))
-  return {list:[...before,...res.list,...after],fences,dirty}
-}
+const same=(a,b)=>a.kind==b.kind&&a.from==b.from&&a.to==b.to&&!a.by&&!b.by&&(a.kind=="table"?a.text==b.text:a.file==b.file&&a.px==b.px)
 
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
 export const src=f=>"/f/"+encodeURIComponent(f)
-const plainImgSrc=d=>/^(?:https?:|\/)/i.test(d)?d:/^\w+:/.test(d)?"":src(named(d.split("/").pop()))
-export const INLINE_RE=/\\([!-/:-@[-`{-~])|!\[\[([^\]|]+\.(?:jpe?g|png|gif|webp))(?:\\?\|([^\]]*))?\]\]|!\[([^\]\n]*)\]\(([^)\s]+)\)|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\[\^([^\]\s]+)\]|~~(.+?)~~|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|`([^`]+)`|(<br\s*\/?>)|\[([^\]]+)\]\(([^)\s]+)\)/gi
+export const INLINE_RE=/\\([!-/:-@[-`{-~])|(?<!!)\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|~~(.+?)~~|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|`([^`]+)`|(<br\s*\/?>)|(?<!!)\[([^\]]+)\]\(([^)\s]+)\)/gi
 export const INLINE_GROUPS=new RegExp(INLINE_RE.source+"|").exec("").length-1
 export function inline(raw,into,check=exists){
   const fm=raw.match(/^`(=[^`]+)`$/); if(fm){into.append(el("code","cm-formula",fm[1]));return}
@@ -113,17 +75,14 @@ export function inline(raw,into,check=exists){
   for(const m of raw.matchAll(re)){
     into.append(raw.slice(at,m.index)); at=m.index+m[0].length
     if(m[1]) into.append(m[1])
-    else if(m[2]){const g=el("img");g.src=src(m[2]);g.alt=m[2];const px=imgWidth(m[3]);if(px)g.width=px;into.append(g)}
-    else if(m[5]){const g=el("img");g.alt=m[4];g.src=plainImgSrc(m[5]);into.append(g)}
-    else if(m[6]){const s=el("span","cm-atomic-wiki-link",m[7]??m[6].replace(/\\$/,""));into.append(s);check(pageOf(m[6])).then(ok=>{if(!ok)s.classList.add("missing")})}
-    else if(m[8]) into.append(el("sup","cm-atomic-link",m[8]))
-    else if(m[9]) inline(m[9],into.appendChild(el("del")),check)
-    else if(m[10]) inline(m[10],into.appendChild(el("strong")),check)
-    else if(m[11]) inline(m[11],into.appendChild(el("em")),check)
-    else if(m[12]) into.append(el("code","",m[12]))
-    else if(m[13]) into.append(el("br"))
-    else if(m[14]==null){const i=m.findIndex((x,i)=>i>INLINE_GROUPS&&x!=null);if(i>INLINE_GROUPS)into.append(hooks.inline[i-INLINE_GROUPS-1].draw(m[i]))}
-    else inline(m[14],into.appendChild(el("span","cm-atomic-link")),check)
+    else if(m[2]){const s=el("span","cm-atomic-wiki-link",m[3]??m[2].replace(/\\$/,""));into.append(s);check(pageOf(m[2])).then(ok=>{if(!ok)s.classList.add("missing")})}
+    else if(m[4]) inline(m[4],into.appendChild(el("del")),check)
+    else if(m[5]) inline(m[5],into.appendChild(el("strong")),check)
+    else if(m[6]) inline(m[6],into.appendChild(el("em")),check)
+    else if(m[7]) into.append(el("code","",m[7]))
+    else if(m[8]) into.append(el("br"))
+    else if(m[9]==null){const i=m.findIndex((x,i)=>i>INLINE_GROUPS&&x!=null);if(i>INLINE_GROUPS)into.append(hooks.inline[i-INLINE_GROUPS-1].draw(m[i]))}
+    else inline(m[9],into.appendChild(el("span","cm-atomic-link")),check)
   }
   into.append(raw.slice(at))
 }
@@ -738,30 +697,6 @@ class Table extends WidgetType{
 export function redraw(test){for(const x of document.querySelectorAll("#cm .tbl td,#cm .tbl th"))if(test(x.dataset.raw||"")&&!(active&&active.td==x))show(x,x.dataset.raw)
   for(const x of document.querySelectorAll("#cm .box"))x.redraw?.()}
 
-function patchSingleRow(v,tr){
-  if(hooks.kinds.length||tr.state.doc.lines!=tr.startState.doc.lines) return null
-  let from=Infinity, to=-1, delta=0
-  tr.changes.iterChangedRanges((fa,ta,fb,tb)=>{from=Math.min(from,fa);to=Math.max(to,ta);delta+=(tb-fb)-(ta-fa)})
-  if(to<0) return null
-  const idx=v.list.findIndex(b=>b.kind=="table"&&from>=b.from&&to<=b.to)
-  if(idx<0) return null
-  const b=v.list[idx], l0=tr.state.doc.lineAt(b.from), le=tr.state.doc.lineAt(b.from+(from-b.from))
-  const r=le.number-l0.number
-  if(r<0||r>=b.rows.length||r==1) return null
-  const endLine=tr.state.doc.lineAt(Math.min(tr.state.doc.length,to+delta))
-  if(endLine.number!=le.number) return null
-  if(!le.text.trim()||BLOCK.test(le.text)||FENCE.test(le.text)) return null
-  const newCells=cells(le.text)
-  if(r==0&&newCells.length!=b.rows[1].c.length) return null
-  const rows=b.rows.slice()
-  rows[r]={at:b.rows[r].at,c:newCells,line:le.text}
-  for(let k=r+1;k<rows.length;k++) rows[k]={at:rows[k].at+delta,c:rows[k].c,line:rows[k].line}
-  const nb={...b,to:b.to+delta,rows,text:tr.state.doc.sliceString(b.from,b.to+delta)}
-  const list=v.list.map((x,i)=>i<idx?x:i==idx?nb:{...x,from:x.from+delta,to:x.to+delta})
-  const fences=v.fences.map(f=>({from:tr.changes.mapPos(f.from),mark:f.mark}))
-  return {list,fences,dirty:true}
-}
-
 const solid=b=>b.kind=="table"||b.by?.solid // stays a picture of itself when the cursor comes near
 const showImg=(b,s)=>s.to<b.from||s.from>b.to||s.from<=b.from&&s.to>=b.to&&!s.empty
 const build=(state,list)=>{const s=state.selection.main
@@ -769,18 +704,14 @@ const build=(state,list)=>{const s=state.selection.main
     widget:b.by?b.by.widget(b,state):b.kind=="table"?new Table(b,b.text??state.sliceDoc(b.from,b.to)):new Image(b)}).range(b.from,b.to))],true)}
 const atomicOf=list=>Decoration.set(list.filter(solid).map(b=>Decoration.mark({}).range(b.from,b.to)))
 export const blocksField=StateField.define({
-  create:s=>{const {list,fences}=scanRange(s.doc,1,s.doc.lines);return {list,fences,deco:build(s,list),atomic:atomicOf(list)}},
+  create:s=>{const list=find(s.doc);return {list,deco:build(s,list),atomic:atomicOf(list)}},
   update(v,tr){
-    if(!tr.docChanged){
-      if(!tr.selection) return v
-      const a=tr.startState.selection.main, b=tr.state.selection.main
-      return v.list.some(x=>!solid(x)&&showImg(x,a)!=showImg(x,b))?{...v,deco:build(tr.state,v.list)}:v
-    }
-    const {list,fences,dirty}=patchSingleRow(v,tr)||updateScan(v,tr)
-    if(!list.length&&!v.list.length) return {...v,list,fences}
-    if(!dirty&&!list.some(x=>x.by)&&!v.list.some(x=>!solid(x)&&!showImg(x,tr.startState.selection.main))&&!list.some(x=>!solid(x)&&!showImg(x,tr.state.selection.main)))
-      return {list,fences,deco:v.deco.map(tr.changes),atomic:v.atomic.map(tr.changes)}
-    return {list,fences,deco:build(tr.state,list),atomic:atomicOf(list)}},
+    if(!tr.docChanged&&!tr.selection) return v
+    const a=tr.startState.selection.main, b=tr.state.selection.main, seen=(l,s)=>l.map(x=>!solid(x)&&showImg(x,s)).join()
+    if(!tr.docChanged) return seen(v.list,a)==seen(v.list,b)?v:{...v,deco:build(tr.state,v.list)}
+    const list=find(tr.state.doc), was=v.list.map(x=>({...x,from:tr.changes.mapPos(x.from,1),to:tr.changes.mapPos(x.to,-1)}))
+    if(list.length==was.length&&list.every((x,i)=>same(x,was[i]))&&seen(v.list,a)==seen(list,b)) return {list,deco:v.deco.map(tr.changes),atomic:v.atomic.map(tr.changes)}
+    return {list,deco:build(tr.state,list),atomic:atomicOf(list)}},
   provide:f=>[EditorView.decorations.from(f,v=>v.deco),EditorView.atomicRanges.of(v=>v.state.field(f).atomic)]})
 const pasteTableOutside=EditorView.domEventHandlers({
   paste(e,view){

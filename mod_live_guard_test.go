@@ -67,7 +67,7 @@ func TestLive13_11HoldAndJoinProtections(t *testing.T) {
 		t.Fatalf("fresh account >3 links push: got %d %s, want 403 with link limit message", w.StatusCode, out)
 	}
 
-	// 3. Fresh account pushing >300 KB is refused with 403 (joinLiveCheck newBytes).
+	// 3. Fresh account pushing >300 KB is refused with 403 (joinTyping newBytes).
 	bigFresh := strings.Repeat("b", newBytes+1024)
 	if w, out := do("POST", "/s/live/push", fresh, `{"key":`+jsonStr(st.Key)+`,"version":1,"clientID":"f1","seq":2,"changes":[`+strconv.Itoa(len(st.Text)+9)+`,[0,`+jsonStr(bigFresh)+`]]}`); w.StatusCode != 403 || !strings.Contains(out, "KB") {
 		t.Fatalf("fresh account >300KB push: got %d %s, want 403 with KB limit message", w.StatusCode, out)

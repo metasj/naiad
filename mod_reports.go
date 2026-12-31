@@ -57,7 +57,10 @@ type Report struct {
 }
 
 func init() {
-	register(Module{Name: "reports", Schema: reportSchema, Data: reportData,
+	register(Module{Name: "reports",
+		Sends:  map[string]Sent{"/s/report/": Shown, "/s/reports": Checked},
+		Pages:  []SpecialPage{{"tasks", 4, "reports", "Reported errors", ""}},
+		Schema: reportSchema, Data: reportData,
 		Wrote: func(s *Server, r *http.Request, u *User, p *Page) error {
 			id, _ := strconv.ParseInt(r.FormValue("report"), 10, 64)
 			if id == 0 {

@@ -45,7 +45,9 @@ create table if not exists listed_files(id integer primary key autoincrement, pa
 
 func init() {
 	listedIn, isListed, startListed = listedUnder, onList, startOnList
-	register(Module{Name: "listed", Schema: listedSchema, Exist: listedExist, Suggest: suggestListed, Missing: openListed, Data: listedData,
+	register(Module{Name: "listed",
+		Sends:  map[string]Sent{"/s/listed/take": Shown},
+		Schema: listedSchema, Exist: listedExist, Suggest: suggestListed, Missing: openListed, Data: listedData,
 		Routes: func(s *Server, m *http.ServeMux) { m.HandleFunc("POST /s/listed/take", s.takeUp) },
 		Usage: `  listed load PAGE KEY FILE   list what is under PAGE in the source d:source/KEY, from lines
                               "title TAB place TAB end of the address"; replaces the list before

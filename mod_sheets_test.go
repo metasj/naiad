@@ -241,12 +241,12 @@ func TestSheetWhereAndRepeatedEmbedBudget(t *testing.T) {
 	if _, _, err := s.save("d:big", "---\ncolumns:\n  A: number\n---\n| A |\n|---|\n"+strings.Repeat("| 1 |\n", 5000), "ann", "", 0); err != nil {
 		t.Fatal(err)
 	}
-	// heavy() must route both embedded data tables and formula tables to the second process.
-	if !heavy("![[d:big|where=SUM(all(A)) > 0|rows=1]]\n") {
-		t.Error("heavy() missed ![[d:big]] embed")
+	// setAside() must route both embedded data tables and formula tables to the second process.
+	if !setAside("![[d:big|where=SUM(all(A)) > 0|rows=1]]\n") {
+		t.Error("setAside() missed ![[d:big]] embed")
 	}
-	if !heavy("| A | B |\n|---|---|\n| 1 | `=A*2` |\n") {
-		t.Error("heavy() missed inline formula table")
+	if !setAside("| A | B |\n|---|---|\n| 1 | `=A*2` |\n") {
+		t.Error("setAside() missed inline formula table")
 	}
 
 	at := time.Now()

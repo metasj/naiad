@@ -7,47 +7,9 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 )
-
-// ---- Addresses
-//
-// One letter says what kind of thing an address leads to:
-//
-//	/w/Crops           a page
-//	/t/grain           a tag, and /t/ lists them
-//	/d/wikidata/Q42    an item of a collection
-//	/f/plough.jpg      a file: a picture or a source text
-//	/r/                reserved for discussion forums
-//	/s/recent          a special page, or what the pages of the wiki ask it for; /s/ lists those for people
-//	/v/KEY             a version of a page, whatever its title is now
-//
-// Everything else, such as /Crops, is a topic.
-//
-// In a link, a tag is [[t:grain]] and an item [[d:wikidata/Q42]], and these are also their titles. Every other
-// title is a page, whatever it begins with: [[t/grain]] is a page at /w/t/grain. The letter is a small one:
-// D:Ream is a page.
-
-const shortKinds = "td"
-
-// newPrefix gives the title that an address names, and takes the spaces after the letter of a tag or an item out.
-func newPrefix(t string) string {
-	if len(t) > 3 && t[0] == '/' && t[2] == '/' { // an address
-		if strings.Contains(shortKinds, t[1:2]) {
-			return t[1:2] + ":" + t[3:]
-		} else if t[1] == 'w' {
-			return t[3:]
-		}
-	}
-	if hasShort(t) {
-		return t[:2] + strings.TrimSpace(t[2:])
-	}
-	return t
-}
-
-func hasShort(t string) bool {
-	return len(t) > 2 && t[1] == ':' && strings.Contains(shortKinds, t[:1])
-}
 
 // topicURL gives the address of a topic. Where that would be the address of something else, such as /s/recent,
 // the page itself has to do.
@@ -56,55 +18,6 @@ func topicURL(t string) string {
 		return pageURL(t)
 	}
 	return "/" + strings.ReplaceAll(inPath(t), "%20", "_")
-}
-
-// fileOf gives the name of a page's file in an export, without .md. Tags and items stand in the folders t and d,
-// because many systems don't allow a colon in a name. A page that would get in their way goes into the folder w.
-func fileOf(title string) string {
-	if hasShort(title) {
-		return title[:1] + "/" + title[2:]
-	}
-	if len(title) > 2 && title[1] == '/' && strings.Contains(shortKinds+"w", strings.ToLower(title[:1])) {
-		return "w/" + title
-	}
-	return title
-}
-
-func titleOfFile(file string) string {
-	if t, ok := strings.CutPrefix(file, "w/"); ok {
-		return t
-	}
-	if t := newPrefix("/" + file); hasShort(t) {
-		return t
-	}
-	return file
-}
-
-// titleIn gives the title that an address of this wiki names.
-func titleIn(path string) (string, bool) {
-	if t, ok := strings.CutPrefix(path, "/w/"); ok {
-		return t, true
-	}
-	if t := newPrefix(path); hasShort(t) {
-		return t, true
-	}
-	return "", false
-}
-
-// shortRoutes answers /t/NAME and /d/COLLECTION/ITEM as /w/ answers other titles.
-func shortRoutes(m *http.ServeMux, view, write http.HandlerFunc) {
-	for _, k := range shortKinds {
-		p, kind := "/"+string(k)+"/", string(k)+":"
-		as := func(h http.HandlerFunc) http.HandlerFunc {
-			return func(w http.ResponseWriter, r *http.Request) {
-				r.SetPathValue("title", kind+r.PathValue("title"))
-				h(w, r)
-			}
-		}
-		m.HandleFunc("GET "+p+"{title...}", as(view))
-		m.HandleFunc("POST "+p+"{title...}", as(write))
-		m.HandleFunc("PUT "+p+"{title...}", as(write))
-	}
 }
 
 // with gives an address with one value of its query added, or taken out if it is there.
@@ -133,53 +46,58 @@ func with(path string, q url.Values, key, value string) string {
 //
 // They are a flat set, each at /s/NAME. Two show others as sections: /s/tasks and /s/home.
 
-type specialPage struct{ Module, Name, What, For string }
-
-func (p specialPage) here(u *User) bool {
-	return (p.Module == "" || hasModule(p.Module)) && (p.For == "" || u != nil && (p.For == "editors" || u.Moderator))
+// SpecialPage is one of them. A module names its own in Module.Pages.
+type SpecialPage struct {
+	Group string // "" for everyone, tasks, home or moderators
+	Order int    // its place in the group, from 1
+	Name  string // its address is /s/NAME
+	What  string // its heading
+	For   string // "" for everyone, editors or moderators
 }
 
-// special lists the special pages that people open, in groups. Keep them few: what one more list could show
-// belongs to a page that is here already, or editors can shape it with a block such as [!contents].
-var special = []struct {
-	Name, What string // the page that shows the others as sections, if there is one
-	Pages      []specialPage
-}{
-	{"", "", []specialPage{{"", "recent", "Recent changes", ""}, {"", "search", "Search", ""}}},
-	{"tasks", "Open tasks", []specialPage{{"welcome", "welcome", "First tasks", "editors"}, {"hold", "review", "Edits to review", "editors"},
-		{"notes", "suggestions", "Corrections and bug reports", ""}, {"reports", "reports", "Reported errors", ""}, {"tags", "orphans", "Articles without a topic", ""}}},
-	{"home", "Home", []specialPage{{"drafts", "drafts", "Your drafts", "editors"}, {"notes", "replies", "Replies to you", "editors"}, {"hold", "waiting", "Your edits that wait for a review", "editors"}}},
-	{"", "Moderators", []specialPage{{"join", "accounts", "Accounts", "moderators"}, {"patrol", "patrol", "Patrol", "moderators"}, {"", "deleted", "Deleted pages", "moderators"}}},
+func (p SpecialPage) here(u *User) bool {
+	return p.For == "" || u != nil && (p.For == "editors" || u.Moderator)
 }
+
+// ownPages are the special pages of the core.
+var ownPages = []SpecialPage{{"", 1, "recent", "Recent changes", ""}, {"", 2, "search", "Search", ""}, {"moderators", 9, "deleted", "Deleted pages", "moderators"}}
+
+// groups are what /s/ shows, in this order. Together are those whose pages one page shows as its sections.
+// Keep special pages few: what one more list could show belongs to a page that is here already, or editors can
+// shape it with a block such as [!contents].
+var groups = []struct {
+	Name, What string
+	Together   bool
+}{{"", "", false}, {"tasks", "Open tasks", true}, {"home", "Home", true}, {"moderators", "Moderators", false}}
 
 // pagesIn gives the pages of a group that u can open here.
-func pagesIn(name string, u *User) (l []specialPage) {
-	for _, x := range special {
-		if x.Name == name {
-			for _, p := range x.Pages {
-				if p.here(u) {
-					l = append(l, p)
-				}
+func pagesIn(name string, u *User) (l []SpecialPage) {
+	add := func(from []SpecialPage) {
+		for _, p := range from {
+			if p.Group == name && p.here(u) {
+				l = append(l, p)
 			}
 		}
 	}
+	add(ownPages)
+	for _, m := range modules {
+		add(m.Pages)
+	}
+	slices.SortStableFunc(l, func(a, b SpecialPage) int { return a.Order - b.Order })
 	return l
 }
 
 func (s *Server) specialPages(w http.ResponseWriter, r *http.Request) {
 	type row struct {
 		Name, What string
-		Pages      []specialPage
+		Pages      []SpecialPage
 	}
 	var l []row
-	for _, x := range special {
-		y := row{x.Name, x.What, nil}
-		for _, p := range x.Pages {
-			if p.here(s.user(r)) {
-				y.Pages = append(y.Pages, p)
+	for _, x := range groups {
+		if y := (row{"", x.What, pagesIn(x.Name, s.user(r))}); y.Pages != nil {
+			if x.Together {
+				y.Name = x.Name
 			}
-		}
-		if y.Pages != nil {
 			l = append(l, y)
 		}
 	}
@@ -243,8 +161,8 @@ func (s *Server) together(m *http.ServeMux, name, title string) http.HandlerFunc
 
 func (s *Server) specialRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /s/{$}", s.specialPages)
-	for _, x := range special {
-		if x.Name != "" {
+	for _, x := range groups {
+		if x.Together {
 			m.HandleFunc("GET /s/"+x.Name, s.together(m, x.Name, x.What))
 		}
 	}

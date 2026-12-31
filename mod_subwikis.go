@@ -90,8 +90,10 @@ func init() {
 		return titlesOf(rows)
 	}
 	notArticles = `select page from charters`
-	register(Module{Name: "subwikis", Schema: subwikiSchema,
-		Index: indexTopic, Exist: topicsExist, Suggest: suggestTopics, Missing: showTopic, Data: subwikiData, View: subwikiView, Markdown: liveMarkdown,
+	register(Module{Name: "subwikis",
+		Sends:  map[string]Sent{"/s/elsewhere": Quiet},
+		Schema: subwikiSchema,
+		Index:  indexTopic, Exist: topicsExist, Suggest: suggestTopics, Missing: showTopic, Data: subwikiData, View: subwikiView, Markdown: liveMarkdown,
 		Saved: func(tx *sql.Tx, p *Page, was int64) error {
 			all, err := subwikis(tx)
 			if err != nil {
