@@ -233,7 +233,7 @@ func validateVideoUpload(f *os.File, filename string, size int64) (uploadCheck, 
 	if len(b) >= 4 && string(b[:4]) == "OggS" {
 		low := strings.ToLower(filename)
 		ext, mime, tag, kind := ".ogv", "video/ogg", "video", "Ogg video"
-		if bytes.Contains(b, []byte("OpusHead")) || strings.HasSuffix(low, ".opus") {
+		if !bytes.Contains(b, []byte("theora")) && (bytes.Contains(b, []byte("OpusHead")) || strings.HasSuffix(low, ".opus")) {
 			ext, mime, tag, kind = ".opus", "audio/ogg", "audio", "Opus audio"
 		} else if strings.HasSuffix(low, ".ogg") && !bytes.Contains(b, []byte("theora")) {
 			ext, mime, tag, kind = ".ogg", "audio/ogg", "audio", "Ogg audio"

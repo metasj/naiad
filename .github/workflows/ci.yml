@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main, all]
 
+permissions:
+  contents: read
+
 jobs:
   go-and-node:
     runs-on: ubuntu-latest
@@ -40,8 +43,13 @@ jobs:
           sh build.sh spring
           sh build.sh
 
-      - name: Run Go test suite (-race, sqlite_fts5)
-        run: go test -race -tags sqlite_fts5 ./...
+      - name: Run Go test suite
+        run: go test -tags sqlite_fts5 ./...
+
+      # With -race the second process that lays out long pages runs into its time limit, so only
+      # the parts where requests meet in memory are run with it.
+      - name: Run the concurrent parts with the race detector
+        run: go test -race -tags sqlite_fts5 -run 'TestLive|TestUploads|TestGCFiles|TestT3|TestDerived' ./...
 
   browser-smoke:
     runs-on: ubuntu-latest

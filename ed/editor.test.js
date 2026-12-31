@@ -380,3 +380,9 @@ test("Obsidian table polish: serializeSelection (TSV + HTML) and atomic clearRec
   assert.equal(s.doc.toString(), "| Crop | Price | Note |\n| --- | ---: | --- |\n| Oats |  |  |\n| Barley |  |  |")
 })
 
+
+test("rows and columns stay where they are in a table with joined cells", () => {
+  const [t] = find(Text.of(["| A | B | C |", "| --- | --- | --- |", "| 1 | < | 2 |", "| 3 | 4 | 5 |"]))
+  assert.equal(reorderColumnLines(t, 2, 1), null)
+  assert.equal(reorderRowLines(t, 2, 3), null)
+})

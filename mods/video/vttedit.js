@@ -267,6 +267,13 @@ export function mountVttEditor({ ed, CM, info }) {
     const dur = Number.isFinite(media.duration) && media.duration > t ? Math.min(media.duration, t + 3) : t + 3
     const block = formatCueBlock(t, dur, "")
     const doc = view.state.doc
+    const next = parseVttBlocks(doc.toString()).find(c => c.start > t)
+    if (next) { // cues stay in the order of time
+      const at = doc.line(next.startLine).from
+      view.dispatch({ changes: { from: at, insert: block + "\n\n" }, selection: { anchor: at + block.length } })
+      view.focus()
+      return
+    }
     const prefix = doc.length > 0 && !doc.sliceString(Math.max(0, doc.length - 2)).endsWith("\n\n")
       ? (doc.sliceString(doc.length - 1) === "\n" ? "\n" : "\n\n")
       : ""

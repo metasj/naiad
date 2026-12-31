@@ -599,7 +599,7 @@
     let base = (document.querySelector("h1")?.textContent || document.title || "table").trim();
     const cap = table.querySelector("caption")?.textContent?.trim();
     if (cap) base = cap;
-    return base.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) + ".csv";
+    return (base.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 60) || "table") + ".csv";
   }
 
   function attachExportButtons(bar, table) {
@@ -639,7 +639,8 @@
     csvBtn.title = "Download visible rows as a CSV file";
     csvBtn.addEventListener("click", () => {
       const csv = serializeTable(table, "csv");
-      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+      const url = URL.createObjectURL(new Blob(["\ufeff" + csv], // the mark tells Excel that this is UTF-8
+        { type: "text/csv;charset=utf-8" }));
       const a = document.createElement("a");
       a.href = url;
       a.download = csvFilename(table);

@@ -154,7 +154,7 @@ export const editToRaw=text=>barePipe(String(text??"").trim().replace(/\r?\n/g,"
 
 export function reorderRowLines(t,fromR,toR){
   const end=footerStart(t)
-  if(fromR<2||toR<2||fromR>=end||toR>=end||fromR==toR) return null
+  if(fromR<2||toR<2||fromR>=end||toR>=end||fromR==toR||hasSpans(t)) return null
   const body=t.rows.slice(2,end).map(r=>r.line)
   const [moved]=body.splice(fromR-2,1)
   body.splice(toR-2,0,moved)
@@ -163,7 +163,7 @@ export function reorderRowLines(t,fromR,toR){
 
 export function reorderColumnLines(t,fromC,toC){
   const w=wide(t)
-  if(fromC<0||toC<0||fromC>=w||toC>=w||fromC==toC) return null
+  if(fromC<0||toC<0||fromC>=w||toC>=w||fromC==toC||hasSpans(t)) return null // ^ and < join a cell to its neighbor
   const out=t.rows.map((row,r)=>{
     const arr=[]
     for(let k=0;k<w;k++) arr.push(row.c[k]?.raw??(r==1?"---":""))
@@ -227,7 +227,7 @@ function getToolsBar(){
 function setPosBadge(dom,r,c,sel){
   const bar=getToolsBar(), p=bar.querySelector(".tbl-pos")
   const sp=hasSpans(dom.t)
-  for(const b of bar.querySelectorAll('[data-act="sortasc"],[data-act="sortdesc"]')) b.hidden=sp
+  for(const b of bar.querySelectorAll('[data-act^="sort"],[data-act^="move"]')) b.hidden=sp
   if(!p) return
   const dataRows=Math.max(0,footerStart(dom.t)-2), rowLabel=r==0?"H":"R"+(r-1)
   if(sel){
@@ -442,6 +442,7 @@ function change(view,dom,what,r,c){
     const cur=t.align[c]||"", next=cur==""?"center":cur=="center"?"right":""
     const x=t.rows[1].c[c]; if(x) ch.push({from:base+t.rows[1].at+x.from,to:base+t.rows[1].at+x.to,insert:next=="center"?":---:":next=="right"?"---:":"---"})
   }
+  if(hasSpans(t)&&(what=="moveup"||what=="movedown")) return
   if((what=="moveup"&&r>2)||(what=="movedown"&&r>=2&&r<footerStart(t)-1)){
     const a=what=="moveup"?r-1:r, b=a+1, la=line(a), lb=line(b)
     ch.push({from:la.from,to:lb.to,insert:lb.text+"\n"+la.text})
