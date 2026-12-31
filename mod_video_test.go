@@ -442,5 +442,12 @@ func TestVideoLoopSpeedChaptersAndCrop(t *testing.T) {
 	if w, _ := do("HEAD", "/s/static/videdit.js", "", ""); w.StatusCode != 200 {
 		t.Errorf("videdit.js HEAD failed: status=%d", w.StatusCode)
 	}
+	// 6. Lazy WebVTT caption/chapter editor script /s/static/vttedit.js is served on demand (GET + HEAD).
+	if w, body := do("GET", "/s/static/vttedit.js", "", ""); w.StatusCode != 200 || !strings.Contains(w.Header.Get("Content-Type"), "javascript") || !strings.Contains(body, "mountVttEditor") {
+		t.Fatalf("vttedit.js GET failed: status=%d ct=%s", w.StatusCode, w.Header.Get("Content-Type"))
+	}
+	if w, _ := do("HEAD", "/s/static/vttedit.js", "", ""); w.StatusCode != 200 {
+		t.Errorf("vttedit.js HEAD failed: status=%d", w.StatusCode)
+	}
 }
 
