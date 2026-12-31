@@ -16,7 +16,7 @@ func benchServer(b *testing.B) *Server {
 		b.Fatal(err)
 	}
 	b.Cleanup(func() { st.r.Close(); st.w.Close() })
-	return &Server{st, "Bench", ""}
+	return &Server{Store: st, name: "Bench", files: ""}
 }
 
 func TestRawIfNoneMatch304(t *testing.T) {

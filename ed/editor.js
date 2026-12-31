@@ -7,6 +7,7 @@ import "@atomic-editor/editor/styles.css"
 import "./editor.css"
 import {links as makeLinks} from "./links.js"
 import {blocks, setInner, setOnCell, activeEditor, leave} from "./blocks.js"
+import {live} from "./live.js"
 import {cut, tagSummary, wrapChange, lineChanges} from "./format.js"
 
 const $=id=>document.getElementById(id)
@@ -45,6 +46,10 @@ const view=new EditorView({doc:body,selection:{anchor:blank<0?body.length:blank}
 const name=()=>form.elements.at&&view.state.doc.line(1).text.replace(/^#+ +/,"").trim().replace(/ /g,"_"), was=name() // the heading of a section, to come back to
 area.hidden=true; view.focus(); meta.oninput=()=>{showTags();changed()}
 globalThis.naiadEditor={view,text}
+let last=""
+const room=form.elements.live&&live({view,form,cut,setHead,headTouched:()=>meta.value!=shown,untouched:()=>!dirty,who(names,saved){
+  const me=form.dataset.me, others=Array.isArray(names)?names.filter(n=>n!=me):0
+  $("who").textContent=others?(others.length?"Writing with "+others.join(", "):"")+(last=saved&&saved!=me?` ${saved} saved the page.`:last):names}})
 
 // ---- Toolbar
 
@@ -81,12 +86,14 @@ $("style").onchange=e=>{line(e.target.value);e.target.value="?"}
 
 try{const d=JSON.parse(localStorage.getItem(key)); if(d&&d.text!=area.value){
   const b=document.createElement("button");b.type="button";b.textContent="Bring back your unsaved text"
-  b.onclick=()=>{leave();const [h,t]=cut(d.text);form.elements.base.value=d.base;setHead(h);view.dispatch({changes:{from:0,to:view.state.doc.length,insert:t}});changed();b.remove()};status.append(b)}}catch{}
+  b.onclick=()=>{leave();room?.alone("");const [h,t]=cut(d.text);form.elements.base.value=d.base;setHead(h);view.dispatch({changes:{from:0,to:view.state.doc.length,insert:t}});changed();b.remove()};status.append(b)}}catch{}
 form.addEventListener("submit",async e=>{
   e.preventDefault(); if(sending) return; sending=true; status.textContent="Saving"
+  await room?.saving()
   area.value=text()
   try{const r=await fetch(form.action,{method:"POST",headers:{"X-Editor":"1"},body:new URLSearchParams(new FormData(form))})
-    if(r.ok){dirty=false;clearTimeout(changed.t);localStorage.removeItem(key);location=r.headers.get("X-Page")+(name()==was?location.hash:"#"+encodeURIComponent(name()));return}
+    if(r.ok){const o=r.headers.get("X-Merged");if(o)await room?.merged(o,()=>fetch(r.headers.get("X-Page")+"?raw").then(r=>r.text())).catch(()=>{})
+      dirty=false;clearTimeout(changed.t);localStorage.removeItem(key);location=r.headers.get("X-Page")+(name()==was?location.hash:"#"+encodeURIComponent(name()));return}
     status.textContent=await r.text()
   }catch{status.textContent="Not saved: no connection. Your text is kept in this browser."}
   sending=false})

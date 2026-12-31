@@ -21,3 +21,6 @@
 #cm .tbl .cm-content{padding:0}#cm .tbl td,#cm .tbl th,#cm .tbl .cm-line{overflow-wrap:break-word;word-break:normal}#cm .tbl table{overflow:visible;width:max-content;max-width:none}#cm .tbl td,#cm .tbl th{max-width:24em}
 .cm-tooltip.cm-tooltip-autocomplete>ul{font:14px/1.5 system-ui,sans-serif}
 #cm .cm-line,#cm .tbl td,#cm .tbl th{unicode-bidi:plaintext}
+#who{float:right;margin:6px 0;color:var(--dim);font:13px/1.3 system-ui,sans-serif}
+#cm .cm-content{padding-top:18px}
+.peer{position:relative;border-left:2px solid var(--peer);margin-inline:-1px}.peer::after{content:attr(data-name);position:absolute;bottom:100%;left:-2px;background:var(--peer);color:#fff;font:11px/1.4 system-ui,sans-serif;padding:0 4px;border-radius:3px 3px 3px 0;white-space:nowrap;pointer-events:none}

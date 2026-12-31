@@ -80,7 +80,7 @@ func run(args []string, db, addr, files, name string, cache int) error {
 		return err
 	}
 	defer st.Close()
-	s := &Server{st, name, files}
+	s := &Server{Store: st, name: name, files: files}
 	switch args[0] {
 	case "serve":
 		if _, err := static.ReadFile("static/editor.js"); err != nil {
@@ -88,6 +88,7 @@ func run(args []string, db, addr, files, name string, cache int) error {
 		}
 		log.Printf("serving %s on http://%s", db, addr)
 		h := &http.Server{Addr: addr, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 5 * time.Minute, IdleTimeout: 2 * time.Minute}
+		h.RegisterOnShutdown(s.rooms.shutAll)
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		errCh := make(chan error, 1)

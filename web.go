@@ -43,6 +43,7 @@ var static embed.FS
 type Server struct {
 	*Store
 	name, files string
+	rooms       rooms
 }
 
 func pageURL(title string) string {
@@ -640,6 +641,9 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 			p.Text = "# " + p.Title + "\n\n"
 		}
 		at, _ := strconv.Atoi(q.Get("edit"))
+		if s.rooms.has(p.Title) { // join the others, who have the whole page open
+			at = 0
+		}
 		from, to := section(p.Text, at)
 		p.Text = p.Text[from:to]
 		s.html(w, r, "edit", p.Title, map[string]any{"P": p, "At": at})
@@ -862,7 +866,11 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 		}
 		text = whole[:from] + text + whole[to:]
 	}
-	p, _, err := s.save(r.PathValue("title"), text, u.Name, comment, b)
+	live := r.PostFormValue("live")
+	if with := s.rooms.writers(live, u.Name); with != "" {
+		comment = strings.TrimSpace(comment + " (" + with + ")")
+	}
+	p, merged, err := s.save(r.PathValue("title"), text, u.Name, comment, b)
 	switch {
 	case err == ErrConflict:
 		http.Error(w, err.Error(), http.StatusConflict)
@@ -873,8 +881,12 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		fail(w, err)
 	default:
+		s.rooms.saved(live, u.Name, p, merged)
 		w.Header().Set("ETag", fmt.Sprintf(`"%d"`, p.Rev))
 		w.Header().Set("X-Page", pageURL(p.Title))
+		if merged && live != "" {
+			w.Header().Set("X-Merged", strconv.FormatInt(p.Rev, 10))
+		}
 		if r.Method == "PUT" || r.Header.Get("X-Editor") != "" {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -949,6 +961,8 @@ func (s *Server) handler() http.Handler {
 	shortRoutes(m, s.view, s.write)
 	m.HandleFunc("GET /s/list/{kind}/{key...}", s.list)
 	m.HandleFunc("GET /s/search", s.find_)
+	m.HandleFunc("GET /s/live", s.sit)
+	m.HandleFunc("POST /s/live", s.typed)
 	m.HandleFunc("GET /s/recent", s.recent)
 	m.HandleFunc("/s/deleted", s.admin)
 	m.HandleFunc("/s/login", s.login)
