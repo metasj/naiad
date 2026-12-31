@@ -100,23 +100,19 @@ export function updateScan(v,tr){
 
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
 const src=f=>"/f/"+encodeURIComponent(f)
-const plainImgSrc=d=>/^(?:https?:|\/)/i.test(d)?d:/^\w+:/.test(d)?"":src(named(d.split("/").pop()))
-export const INLINE_RE=/\\([!-/:-@[-`{-~])|!\[\[([^\]|]+\.(?:jpe?g|png|gif|webp))(?:\\?\|([^\]]*))?\]\]|!\[([^\]\n]*)\]\(([^)\s]+)\)|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\[\^([^\]\s]+)\]|~~(.+?)~~|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/gi
+export const INLINE_RE=/\\([!-/:-@[-`{-~])|(?<!!)\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|~~(.+?)~~|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?!\w)|`([^`]+)`|(?<!!)\[([^\]]+)\]\(([^)\s]+)\)/gi
 export const INLINE_GROUPS=new RegExp(INLINE_RE.source+"|").exec("").length-1
 export function inline(raw,into,check=exists){
   let at=0
   for(const m of raw.matchAll(INLINE_RE)){
     into.append(raw.slice(at,m.index)); at=m.index+m[0].length
     if(m[1]) into.append(m[1])
-    else if(m[2]){const g=el("img");g.src=src(m[2]);g.alt=m[2];const px=imgWidth(m[3]);if(px)g.width=px;into.append(g)}
-    else if(m[5]){const g=el("img");g.alt=m[4];g.src=plainImgSrc(m[5]);into.append(g)}
-    else if(m[6]){const s=el("span","cm-atomic-wiki-link",m[7]??m[6].replace(/\\$/,""));into.append(s);check(pageOf(m[6])).then(ok=>{if(!ok)s.classList.add("missing")})}
-    else if(m[8]) into.append(el("sup","cm-atomic-link",m[8]))
-    else if(m[9]) inline(m[9],into.appendChild(el("del")),check)
-    else if(m[10]) inline(m[10],into.appendChild(el("strong")),check)
-    else if(m[11]) inline(m[11],into.appendChild(el("em")),check)
-    else if(m[12]) into.append(el("code","",m[12]))
-    else inline(m[13],into.appendChild(el("span","cm-atomic-link")),check)
+    else if(m[2]){const s=el("span","cm-atomic-wiki-link",m[3]??m[2].replace(/\\$/,""));into.append(s);check(pageOf(m[2])).then(ok=>{if(!ok)s.classList.add("missing")})}
+    else if(m[4]) inline(m[4],into.appendChild(el("del")),check)
+    else if(m[5]) inline(m[5],into.appendChild(el("strong")),check)
+    else if(m[6]) inline(m[6],into.appendChild(el("em")),check)
+    else if(m[7]) into.append(el("code","",m[7]))
+    else inline(m[8],into.appendChild(el("span","cm-atomic-link")),check)
   }
   into.append(raw.slice(at))
 }
