@@ -23,3 +23,5 @@ h2:hover .sec-edit,h3:hover .sec-edit,.sec-edit:focus-visible{opacity:1;color:va
 .sec-bar{margin:0 0 8px;padding:4px 8px;border:1px solid var(--line);border-radius:6px;font:13.5px/1.4 system-ui,sans-serif}
 @media(hover:none){.sec-edit{opacity:.85;min-height:32px;padding:4px 9px}}
 @media print{.sec-edit{display:none}}
+/* Save stays on the screen in a long text. */
+#edit>.bar:last-child{position:sticky;bottom:0;margin:0;padding:6px 0;background:var(--bg)}
