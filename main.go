@@ -82,7 +82,7 @@ func main() {
 		return
 	}
 	if flag.Arg(0) == "version" {
-		fmt.Println(about())
+		fmt.Println("Naiad", flavor, version)
 		return
 	}
 	err := runCLI(flag.Args(), *db, *addr, *files, *name, *cache)
