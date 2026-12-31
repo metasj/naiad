@@ -35,13 +35,21 @@ for (const fig of document.querySelectorAll(".naiad-video")) {
   let activeEnd = +(media.dataset.end || 0)
   let pendingStart = clipStart
 
-  // Apply playback speed (persisted across videos).
+  // Apply playback speed (persisted across videos). Setting both defaultPlaybackRate
+  // and playbackRate prevents Chrome from resetting speed to 1x on preload="none" load or loop.
   const applySpeed = (rate, persist) => {
     const r = Math.min(4, Math.max(0.25, +rate || 1))
+    media.defaultPlaybackRate = r
     media.playbackRate = r
     if (persist) {
       try { localStorage.setItem(SPD_KEY, String(r)) } catch {}
     }
+  }
+  const syncSpeed = () => {
+    if (!spdSel) return
+    const r = Math.min(4, Math.max(0.25, +spdSel.value || 1))
+    media.defaultPlaybackRate = r
+    if (Math.abs(media.playbackRate - r) > 0.001) media.playbackRate = r
   }
   if (spdSel) {
     let savedSpd = null
@@ -51,6 +59,9 @@ for (const fig of document.querySelectorAll(".naiad-video")) {
       applySpeed(savedSpd, false)
     }
     spdSel.addEventListener("change", () => applySpeed(spdSel.value, true))
+    media.addEventListener("play", syncSpeed)
+    media.addEventListener("playing", syncSpeed)
+    media.addEventListener("seeked", syncSpeed)
   }
 
   // Apply consistent single-frame crop (data-crop="x,y,w,h") + custom transport bar so controls aren't clipped.
@@ -214,7 +225,7 @@ for (const fig of document.querySelectorAll(".naiad-video")) {
   // Apply deferred start time, saved speed, and exact frame crop once metadata arrives.
   media.addEventListener("loadedmetadata", () => {
     if (media.videoWidth && media.videoHeight) applyCropBox(media.videoWidth, media.videoHeight)
-    if (spdSel) applySpeed(spdSel.value, false)
+    syncSpeed()
     if (pendingStart > 0 && pendingStart < (media.duration || Infinity)) {
       media.currentTime = pendingStart
       pendingStart = 0
@@ -229,6 +240,7 @@ for (const fig of document.querySelectorAll(".naiad-video")) {
     if (activeEnd > 0 && t >= activeEnd) {
       if (media.loop) {
         media.currentTime = clipStart
+        syncSpeed()
         if (media.paused) media.play().catch(() => {})
         return
       }
