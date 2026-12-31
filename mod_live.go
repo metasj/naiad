@@ -376,6 +376,9 @@ func startLive(st *Store) error {
 		if rows.Scan(&key, &page, &section, &txt, &baseTxt, &ver, &baseRev, &authCSV, &upd) != nil {
 			continue
 		}
+		if baseTxt == "" && ver == 0 {
+			baseTxt = txt
+		}
 		// Never auto-discard unsaved edits: only prune stale untouched rooms.
 		if txt == baseTxt && time.Since(time.Unix(upd, 0)) > liveIdleRoomTTL {
 			_, _ = st.w.Exec(`delete from live_rooms where key=?`, key)
@@ -405,36 +408,50 @@ func startLive(st *Store) error {
 	return nil
 }
 
-// liveSimpleDiff builds a compact line diff (removed/added preview, bounded for display)
+// liveSimpleDiff reuses compare.go's edits() to build a bounded multi-hunk line diff
 // so any editor can inspect a preserved live scratchpad draft before approving & saving.
 func liveSimpleDiff(before, after string) (removed, added string) {
 	a := strings.Split(strings.TrimRight(before, "\n"), "\n")
 	b := strings.Split(strings.TrimRight(after, "\n"), "\n")
-	p := 0
-	for p < len(a) && p < len(b) && a[p] == b[p] {
-		p++
-	}
-	sa, sb := len(a), len(b)
-	for sa > p && sb > p && a[sa-1] == b[sb-1] {
-		sa--
-		sb--
-	}
 	const maxLines = 18
-	if sa > p {
-		chunk := a[p:sa]
-		if len(chunk) > maxLines {
-			chunk = append(slices.Clone(chunk[:maxLines]), fmt.Sprintf("… (%d more lines)", len(chunk)-maxLines))
+	var rem, add []string
+	remMore, addMore := 0, 0
+	edits(a, b, func(op byte, s []string) {
+		switch op {
+		case '-':
+			for _, ln := range s {
+				if len(rem) < maxLines {
+					rem = append(rem, "- "+ln)
+				} else {
+					remMore++
+				}
+			}
+		case '+':
+			for _, ln := range s {
+				if len(add) < maxLines {
+					add = append(add, "+ "+ln)
+				} else {
+					addMore++
+				}
+			}
 		}
-		removed = "- " + strings.Join(chunk, "\n- ")
+	})
+	if remMore > 0 {
+		rem = append(rem, fmt.Sprintf("… (%d more lines)", remMore))
 	}
-	if sb > p {
-		chunk := b[p:sb]
-		if len(chunk) > maxLines {
-			chunk = append(slices.Clone(chunk[:maxLines]), fmt.Sprintf("… (%d more lines)", len(chunk)-maxLines))
-		}
-		added = "+ " + strings.Join(chunk, "\n+ ")
+	if addMore > 0 {
+		add = append(add, fmt.Sprintf("… (%d more lines)", addMore))
 	}
-	return removed, added
+	return strings.Join(rem, "\n"), strings.Join(add, "\n")
+}
+
+// livePageVisible returns false if page is deleted and u is not a moderator.
+func (s *Server) livePageVisible(page string, u *User) bool {
+	p, err := s.load(page)
+	if err != nil {
+		return true
+	}
+	return !p.Deleted || (u != nil && u.Moderator)
 }
 
 type livePageNotice struct {
@@ -513,6 +530,7 @@ type liveRoomSummary struct {
 }
 
 func (s *Server) liveList(w http.ResponseWriter, r *http.Request) {
+	u := s.user(r)
 	h := hubFor(s.Store)
 	wantPage := fold(cleanTitle(r.FormValue("page")))
 	now := time.Now()
@@ -553,6 +571,8 @@ func (s *Server) liveList(w http.ResponseWriter, r *http.Request) {
 		rm.mu.Unlock()
 	}
 	h.mu.Unlock()
+
+	list = slices.DeleteFunc(list, func(rm liveRoomSummary) bool { return !s.livePageVisible(rm.Page, u) })
 
 	slices.SortFunc(list, func(a, b liveRoomSummary) int { return int(b.Updated - a.Updated) })
 	if list == nil {
@@ -619,6 +639,10 @@ func (s *Server) liveStart(w http.ResponseWriter, r *http.Request) {
 	page := cleanTitle(req.Page)
 	if page == "" {
 		http.Error(w, "Page title is required.", http.StatusBadRequest)
+		return
+	}
+	if !s.livePageVisible(page, u) {
+		http.NotFound(w, r)
 		return
 	}
 	section := strings.TrimSpace(req.Section)
@@ -721,7 +745,7 @@ func (s *Server) getLiveRoom(key string) *liveRoom {
 func (s *Server) liveDiff(w http.ResponseWriter, r *http.Request) {
 	key := r.FormValue("key")
 	rm := s.getLiveRoom(key)
-	if rm == nil {
+	if rm == nil || !s.livePageVisible(rm.page, s.user(r)) {
 		http.NotFound(w, r)
 		return
 	}
@@ -750,7 +774,7 @@ func (s *Server) liveDiff(w http.ResponseWriter, r *http.Request) {
 func (s *Server) liveState(w http.ResponseWriter, r *http.Request) {
 	key := r.FormValue("key")
 	rm := s.getLiveRoom(key)
-	if rm == nil {
+	if rm == nil || !s.livePageVisible(rm.page, s.user(r)) {
 		http.NotFound(w, r)
 		return
 	}
@@ -790,7 +814,7 @@ func (s *Server) liveState(w http.ResponseWriter, r *http.Request) {
 func (s *Server) liveEvents(w http.ResponseWriter, r *http.Request) {
 	key := r.FormValue("key")
 	rm := s.getLiveRoom(key)
-	if rm == nil {
+	if rm == nil || !s.livePageVisible(rm.page, s.user(r)) {
 		http.NotFound(w, r)
 		return
 	}
@@ -990,7 +1014,7 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rm := s.getLiveRoom(req.Key)
-	if rm == nil {
+	if rm == nil || !s.livePageVisible(rm.page, u) {
 		http.NotFound(w, r)
 		return
 	}
@@ -1020,6 +1044,26 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if cur, err := s.load(page); err == nil && !cur.Deleted && saveBase == 0 {
 		saveBase = cur.Rev
+	}
+
+	// Honor module Take hooks (e.g. mod_hold newcomer moderation) so live saves never bypass review.
+	for _, m := range modules {
+		if m.Take == nil {
+			continue
+		}
+		if kept, e := m.Take(s, u, page, saveText, comment, saveBase); kept || e != nil {
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			if isForm {
+				http.Redirect(w, r, pageURL(page), http.StatusSeeOther)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_ = json.NewEncoder(w).Encode(map[string]any{"held": true, "page": page, "url": pageURL(page)})
+			return
+		}
 	}
 
 	p, _, err := s.save(page, saveText, u.Name, comment, saveBase)

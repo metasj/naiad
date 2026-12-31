@@ -222,4 +222,45 @@ func TestLiveUnsavedDraftPreservedAsSuggestedEdit(t *testing.T) {
 	}
 }
 
+func TestLiveDeletedPagePrivacyAndMultiHunkDiff(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", false)
+	mod := account(t, s, "mod", true)
+
+	p, _, err := s.save("SecretDraft", "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\n", "ann", "init", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, body := do("POST", "/s/live/start", ann, `{"page":"SecretDraft"}`, "Content-Type", "application/json")
+	if w.StatusCode != 200 {
+		t.Fatalf("start: %d %s", w.StatusCode, body)
+	}
+	var st struct{ Key string }
+	_ = json.Unmarshal([]byte(body), &st)
+
+	// Multi-hunk diff check (reusing compare.go edits): changing line 1 and line 5 must NOT include unchanged lines 2-4!
+	rem, add := liveSimpleDiff("L1\nL2\nL3\nL4\nL5", "L1-new\nL2\nL3\nL4\nL5-new")
+	if strings.Contains(rem, "L3") || strings.Contains(add, "L3") || !strings.Contains(add, "L1-new") || !strings.Contains(add, "L5-new") {
+		t.Fatalf("expected multi-hunk diff excluding unchanged middle, got rem=%q add=%q", rem, add)
+	}
+
+	// Delete the page: non-moderator must get 404 on state/diff/start and not see it in /s/live!
+	if err := s.setDeleted(p, true); err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := do("GET", "/s/live/state?key="+url.QueryEscape(st.Key), ann, ""); w.StatusCode != 404 {
+		t.Errorf("deleted page live state leaked to non-mod: %d", w.StatusCode)
+	}
+	if w, _ := do("GET", "/s/live/diff?key="+url.QueryEscape(st.Key), ann, ""); w.StatusCode != 404 {
+		t.Errorf("deleted page live diff leaked to non-mod: %d", w.StatusCode)
+	}
+	if w, lst := do("GET", "/s/live?format=json", ann, ""); w.StatusCode != 200 || strings.Contains(lst, "SecretDraft") {
+		t.Errorf("deleted page listed in /s/live for non-mod: %s", lst)
+	}
+	// Moderator CAN still access it.
+	if w, _ := do("GET", "/s/live/state?key="+url.QueryEscape(st.Key), mod, ""); w.StatusCode != 200 {
+		t.Errorf("moderator should still access deleted page live state: %d", w.StatusCode)
+	}
+}
+
 func jsonStr(s string) string { b, _ := json.Marshal(s); return string(b) }

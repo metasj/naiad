@@ -114,3 +114,24 @@ test("RecentStepLog lets Bob cleanly revert Ann's earlier paste while preserving
   // Re-taking the same revert entry is a no-op.
   assert.equal(log.takeRevert(entryAnn.id), null)
 })
+
+test("RecentStepLog handles concurrent double-revert cleanly without corrupting text", () => {
+  let doc = Text.of(["Header\nBody"])
+  const logA = new RecentStepLog(15)
+  const logB = new RecentStepLog(15)
+
+  // Ann inserts a noisy sentence; both record it.
+  const paste = ChangeSet.of([{ from: 7, to: 7, insert: "NOISE\n" }], doc.length)
+  const eA = logA.record("ann", paste, doc)
+  const eB = logB.record("ann", paste, doc)
+  doc = paste.apply(doc)
+
+  // Bob reverts Ann's insert first; Ann receives Bob's revert step before trying to revert too.
+  const invB = logB.takeRevert(eB.id)
+  logA.record("bob", invB, doc)
+  doc = invB.apply(doc)
+  assert.equal(doc.toString(), "Header\nBody")
+
+  // Ann's mapped inverse for her original insert is now empty -> takeRevert returns null!
+  assert.equal(logA.takeRevert(eA.id), null)
+})

@@ -319,7 +319,7 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
   histBtn.title = "Revert any recent edit or paste (including another editor's)"
 
   const renderRecent = () => {
-    const active = recentLog.entries.filter(e => !e.reverted)
+    const active = recentLog.entries.filter(e => !e.reverted && e.inv && !e.inv.empty)
     histBtn.textContent = `Recent (${active.length})`
     if (histPop.hidden) return
     if (!active.length) {
