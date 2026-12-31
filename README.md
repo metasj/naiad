@@ -18,13 +18,16 @@ Reading:
 * history
 * redlinks to missing pages
 * linked pages, tags
-* redirect pages (`tags: redirect`), 
+* redirects 
+* 'info' boxes
 
 Editing
-* visual editing: text, links, tables and pictures shown in place w/ a button for the Markdown, title completion after `[[` 
+* visual editing: tables, pictures
 * previews 
-* editing one section, from the link at its heading
-* merging edits 
+* section editing
+* auto-merging
+* tables
+* photo editing
 
 Exploration
 * search
@@ -35,6 +38,11 @@ Basic moderation and admin
 * Rate limiting of weird actors
 * soft deletion that admins can undo, hidden revisions 
 * backups, import and export of a folder of .md files
+
+Social media
+* annotation
+* inboxes
+* flair
 
 **Limitations:** 
 Page size is capped at 2MB, 20,000 links, and 500 tags. 
