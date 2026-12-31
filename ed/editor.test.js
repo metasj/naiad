@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import {EditorState, EditorSelection, Text} from "@codemirror/state"
-import {cells, barePipe, find, IMAGE, imgWidth, INLINE_RE, INLINE_GROUPS, blocksField, cellWriteChange, delcolChanges, inline} from "./blocks.js"
+import {cells, barePipe, find, IMAGE, imgWidth, INLINE_RE, INLINE_GROUPS, blocksField, cellWriteChange, delcolChanges, inline, rawToEdit, editToRaw, reorderRowLines, reorderColumnLines, serializeSelection, clearRectChanges} from "./blocks.js"
 import {cut, tagSummary, wrapChange, lineChanges} from "./format.js"
 import {exists, findLabelled, labelled, _resetLinkCache} from "./links.js"
 
@@ -323,5 +323,60 @@ test("imgWidth skips only left/right/thumb and ignores numbers in captions", () 
     "![[up.jpg|Figure|3|440]]",
   ]))
   assert.deepEqual(blocks.map(b => b.px), [440, 0, 0])
+})
+
+test("Obsidian table polish: multi-line <br> editing round-trips cleanly with pipe escaping", () => {
+  assert.equal(rawToEdit("Line 1<br>Line 2<br/>Line 3"), "Line 1\nLine 2\nLine 3")
+  assert.equal(editToRaw("Line 1\nLine 2 | pipe\n[[Page|Label]]"), "Line 1<br>Line 2 \\| pipe<br>[[Page|Label]]")
+  const doc = Text.of(["| A | B |", "| --- | --- |", "| one | two |"])
+  const [t] = find(doc)
+  const ch = cellWriteChange(doc, t, 0, 2, 0, "first\nsecond")
+  const next = EditorState.create({doc}).update({changes: ch}).state.doc.toString()
+  assert.equal(next, "| A | B |\n| --- | --- |\n| first<br>second | two |")
+})
+
+test("Obsidian table polish: reorderRowLines and reorderColumnLines preserve alignment and footer rows", () => {
+  const doc = Text.of([
+    "| Name | Score | Notes |",
+    "| --- | ---: | :---: |",
+    "| Ann | 10 | a |",
+    "| Bob | 20 | b |",
+    "| Carol | 30 | c |",
+    "| --- | --- | --- |",
+    "| Total | 60 | |",
+  ])
+  const [t] = find(doc)
+  // Move Carol (row 4) above Ann (row 2); footer (rows 5..6) stays pinned!
+  const rr = reorderRowLines(t, 4, 2)
+  assert.equal(rr.first, 2)
+  assert.equal(rr.last, 4)
+  assert.equal(rr.insert, "| Carol | 30 | c |\n| Ann | 10 | a |\n| Bob | 20 | b |")
+  // Refuses to move footer rows
+  assert.equal(reorderRowLines(t, 6, 2), null)
+
+  // Move Notes (col 2, center-aligned) to col 0 -> alignment delimiter moves too!
+  const rc = reorderColumnLines(t, 2, 0)
+  const lines = rc.split("\n")
+  assert.equal(lines[0], "| Notes | Name | Score |")
+  assert.equal(lines[1], "| :---: | --- | ---: |")
+  assert.equal(lines[2], "| a | Ann | 10 |")
+})
+
+test("Obsidian table polish: serializeSelection (TSV + HTML) and atomic clearRectChanges", () => {
+  const doc = Text.of([
+    "| Crop | Price | Note |",
+    "| --- | ---: | --- |",
+    "| Oats | 12 | dry<br>good |",
+    "| Barley | 18 | wet |",
+  ])
+  const [t] = find(doc)
+  const {tsv, html} = serializeSelection(t, 0, 0, 3, 2)
+  assert.equal(tsv, "Crop\tPrice\tNote\nOats\t12\tdry good\nBarley\t18\twet")
+  assert.ok(html.includes("<th>Crop</th>") && html.includes("<td>dry<br>good</td>"))
+
+  // Clear body rectangle (rows 2..3, cols 1..2) atomically without touching delimiter row or col 0.
+  const ch = clearRectChanges(doc, t, 0, 2, 1, 3, 2)
+  const s = EditorState.create({doc}).update({changes: ch}).state
+  assert.equal(s.doc.toString(), "| Crop | Price | Note |\n| --- | ---: | --- |\n| Oats |  |  |\n| Barley |  |  |")
 })
 

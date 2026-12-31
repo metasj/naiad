@@ -149,37 +149,117 @@ const isDividerRow=row=>DELIM.test(row.line)
 const footerStart=t=>{for(let i=2;i<t.rows.length;i++)if(isDividerRow(t.rows[i]))return i;return t.rows.length}
 const hasSpans=t=>t.rows.some((row,i)=>i!=1&&row.c.some(cell=>cell.raw=="^"||cell.raw=="<"))
 function show(td,raw){td.dataset.raw=raw;td.replaceChildren();inline(raw,td)}
+export const rawToEdit=raw=>String(raw??"").replace(/<br\s*\/?>/gi,"\n")
+export const editToRaw=text=>barePipe(String(text??"").trim().replace(/\r?\n/g,"<br>"))
+
+export function reorderRowLines(t,fromR,toR){
+  const end=footerStart(t)
+  if(fromR<2||toR<2||fromR>=end||toR>=end||fromR==toR) return null
+  const body=t.rows.slice(2,end).map(r=>r.line)
+  const [moved]=body.splice(fromR-2,1)
+  body.splice(toR-2,0,moved)
+  return {first:2,last:end-1,insert:body.join("\n")}
+}
+
+export function reorderColumnLines(t,fromC,toC){
+  const w=wide(t)
+  if(fromC<0||toC<0||fromC>=w||toC>=w||fromC==toC) return null
+  const out=t.rows.map((row,r)=>{
+    const arr=[]
+    for(let k=0;k<w;k++) arr.push(row.c[k]?.raw??(r==1?"---":""))
+    const [moved]=arr.splice(fromC,1)
+    arr.splice(toC,0,moved)
+    return "| "+arr.map(v=>r==1?(v||"---"):barePipe(v.trim())).join(" | ")+" |"
+  })
+  return out.join("\n")
+}
+
+export function serializeSelection(t,r0,c0,r1,c1){
+  const loR=Math.min(r0,r1), hiR=Math.max(r0,r1), loC=Math.min(c0,c1), hiC=Math.max(c0,c1)
+  const escH=s=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+  const tsvRows=[], htmlRows=[]
+  for(let r=loR;r<=hiR;r++){
+    if(r==1||!t.rows[r]) continue
+    const tCells=[], hCells=[]
+    for(let c=loC;c<=hiC;c++){
+      const raw=t.rows[r].c[c]?.raw??""
+      tCells.push(raw.replace(/<br\s*\/?>/gi," ").replace(/\t/g," "))
+      const tag=r==0?"th":"td"
+      hCells.push(`<${tag}>${escH(raw).replace(/&lt;br\s*\/?&gt;/gi,"<br>")}</${tag}>`)
+    }
+    tsvRows.push(tCells.join("\t"))
+    htmlRows.push("<tr>"+hCells.join("")+"</tr>")
+  }
+  return {tsv:tsvRows.join("\n"),html:"<table>"+htmlRows.join("")+"</table>"}
+}
+
+export function clearRectChanges(doc,t,base,r0,c0,r1,c1){
+  const loR=Math.min(r0,r1), hiR=Math.max(r0,r1), loC=Math.min(c0,c1), hiC=Math.max(c0,c1)
+  const ch=[]
+  for(let r=loR;r<=hiR;r++){
+    if(r==1||!t.rows[r]) continue
+    const row=t.rows[r], at=base+row.at
+    for(let c=loC;c<=hiC;c++){
+      const x=row.c[c]
+      if(x&&x.raw!=="") ch.push({from:at+x.from,to:at+x.to,insert:""})
+    }
+  }
+  return ch
+}
+
 let sharedBar=null
 function getToolsBar(){
   if(sharedBar&&sharedBar.isConnected) return sharedBar
   const bar=el("div","tbl-tools"); bar.hidden=true
   bar.appendChild(el("span","tbl-pos dim"))
-  for(const [w,label] of [["row","Add row"],["col","Add col"],["moveup","Row ↑"],["movedown","Row ↓"],["align","Align"],["sortasc","Sort ↑"],["sortdesc","Sort ↓"],["delrow","Del row"],["delcol","Del col"],["deltable","Del table"]]){
+  for(const [w,label] of [["row","Add row"],["col","Add col"],["moveup","Row ↑"],["movedown","Row ↓"],["moveleft","Col ←"],["moveright","Col →"],["align","Align"],["sortasc","Sort ↑"],["sortdesc","Sort ↓"],["delrow","Del row"],["delcol","Del col"],["deltable","Del table"]]){
     const b=bar.appendChild(el("button","",label));b.type="button";b.dataset.act=w;b.onmousedown=e=>e.preventDefault()
     b.onclick=()=>{if(!active)return;const {view,dom,r,c}=active;leave();change(view,dom,w,r,c)
       if(!dom.isConnected){view.focus();return}
       const nr=w=="row"?Math.max(r,1)+1:w=="delrow"?Math.min(dom.t.rows.length-1,Math.max(0,r==2?0:r-1)):w=="moveup"?Math.max(2,r-1):w=="movedown"?Math.min(dom.t.rows.length-1,r+1):r
-      const nc=w=="col"?c+1:w=="delcol"?Math.max(0,c-1):c
+      const nc=w=="col"?c+1:w=="delcol"?Math.max(0,c-1):w=="moveleft"?Math.max(0,c-1):w=="moveright"?Math.min(wide(dom.t)-1,c+1):c
       enter(view,dom,nr,nc,true)}}
   const tb=document.getElementById("tb")
   if(tb) tb.after(bar); else document.body.prepend(bar)
   sharedBar=bar
   return bar
 }
-function setPosBadge(dom,r,c){
+function setPosBadge(dom,r,c,sel){
   const bar=getToolsBar(), p=bar.querySelector(".tbl-pos")
   const sp=hasSpans(dom.t)
   for(const b of bar.querySelectorAll('[data-act="sortasc"],[data-act="sortdesc"]')) b.hidden=sp
   if(!p) return
   const dataRows=Math.max(0,footerStart(dom.t)-2), rowLabel=r==0?"H":"R"+(r-1)
-  p.textContent=`${rowLabel} C${c+1} · ${dataRows}×${wide(dom.t)}`
+  if(sel){
+    const rc=Math.abs(sel.r1-sel.r0)+(sel.r0<=1&&sel.r1>=2||sel.r1<=1&&sel.r0>=2?0:1)
+    const cc=Math.abs(sel.c1-sel.c0)+1
+    p.textContent=`Selected ${rc}×${cc} · Ctrl+C copy · Del clear`
+  }else{
+    p.textContent=`${rowLabel} C${c+1} · ${dataRows}×${wide(dom.t)}`
+  }
+}
+function clearSel(dom){
+  if(!dom) return
+  dom.selRange=null
+  for(const td of dom.querySelectorAll(".tbl-sel")) td.classList.remove("tbl-sel")
+}
+function applySel(dom,r0,c0,r1,c1){
+  clearSel(dom)
+  const loR=Math.min(r0,r1), hiR=Math.max(r0,r1), loC=Math.min(c0,c1), hiC=Math.max(c0,c1)
+  dom.selRange={r0,c0,r1,c1}
+  for(let r=loR;r<=hiR;r++){
+    if(r==1||!dom.grid?.[r]) continue
+    for(let c=loC;c<=hiC;c++) dom.grid[r][c]?.classList.add("tbl-sel")
+  }
+  getToolsBar().hidden=false
+  setPosBadge(dom,loR,loC,dom.selRange)
 }
 function closeActive(dom){
   if(!active||(dom&&active.dom!=dom)) return null
   const prev=active; active=null; prev.ed.destroy(); if(sharedBar)sharedBar.hidden=true; onCell(false)
   return prev
 }
-export function leave(){const a=closeActive(); if(a) show(a.td,a.dom.t.rows[a.r]?.c[a.c]?.raw??"")}
+export function leave(){const a=closeActive(); if(a){show(a.td,a.dom.t.rows[a.r]?.c[a.c]?.raw??"");reattachGrips(a.dom,a.td,a.r,a.c)}}
 let inner=()=>[]
 export const setInner=f=>{inner=f}
 
@@ -255,40 +335,61 @@ function pasteIntoTable(view,dom,r,c,grid){
   if(logical.length==1) outLines.push(extendRow(t.rows[1].line,extra," --- "))
   const md=outLines.join("\n")
   leave()
+  clearSel(dom)
   view.dispatch({changes:{from:base,to:base+t.to-t.from,insert:md},userEvent:"input.paste"})
   if(dom.isConnected) enter(view,dom,r,c,true)
 }
 
 function enter(view,dom,r,c,end){
   leave()
+  clearSel(dom)
   const td=dom.grid?.[r]?.[c]||dom.querySelector(`[data-r="${r}"][data-c="${c}"]`); if(!td) return
-  const raw=td.dataset.raw; td.replaceChildren()
+  const raw=td.dataset.raw, editDoc=rawToEdit(raw); td.replaceChildren()
   const move=(dr,dc)=>()=>{
     let R=r+dr, C=c+dc, w=wide(dom.t); if(C>=w){C=0;R++} if(C<0){C=w-1;R--} if(R==1)R=dr<0||dc<0?0:2
     if(R<0) return true
     if(R>=dom.t.rows.length){if(dr>0||dc>0){change(view,dom,"row",dom.t.rows.length-1,0);if(dc)C=0}else return true}
     enter(view,dom,R,C,true);return true}
+  const swap=what=>()=>{
+    const nr=what=="moveup"?Math.max(2,r-1):what=="movedown"?Math.min(footerStart(dom.t)-1,r+1):r
+    const nc=what=="moveleft"?Math.max(0,c-1):what=="moveright"?Math.min(wide(dom.t)-1,c+1):c
+    if(nr==r&&nc==c) return true
+    leave(); change(view,dom,what,r,c)
+    if(dom.isConnected) enter(view,dom,nr,nc,true)
+    return true
+  }
   const arrow=dr=>v=>{
     const sel=v.state.selection.main; if(!sel.empty) return false
-    if(dr<0&&sel.head>0) return false
-    if(dr>0&&sel.head<v.state.doc.length) return false
+    const ln=v.state.doc.lineAt(sel.head)
+    if(dr<0&&ln.number>1) return false
+    if(dr>0&&ln.number<v.state.doc.lines) return false
     return move(dr,0)()}
-  const insBr=v=>{const s=v.state.selection.main;v.dispatch({changes:{from:s.from,to:s.to,insert:"<br>"},selection:{anchor:s.from+4}});return true}
+  const insNl=v=>{const s=v.state.selection.main;v.dispatch({changes:{from:s.from,to:s.to,insert:"\n"},selection:{anchor:s.from+1}});return true}
   const out=()=>{const p=view.posAtDOM(dom)+dom.t.to-dom.t.from;leave();view.dispatch({selection:{anchor:Math.min(p+1,view.state.doc.length)}});view.focus();return true}
-  const ed=new EditorView({parent:td,state:EditorState.create({doc:raw,selection:{anchor:end?raw.length:0},extensions:[
-    EditorState.transactionFilter.of(tr=>tr.docChanged&&tr.newDoc.lines>1?[]:tr),
+  const ed=new EditorView({parent:td,state:EditorState.create({doc:editDoc,selection:{anchor:end?editDoc.length:0},extensions:[
     EditorView.domEventHandlers({paste(e){const g=parsePasteGrid(e.clipboardData);if(!g)return false;e.preventDefault();pasteIntoTable(view,dom,r,c,g);return true}}),
-    EditorView.clipboardInputFilter.of(t=>t.replace(/\s+/g," ")),
+    EditorView.clipboardInputFilter.of(t=>t.replace(/\r\n/g,"\n").replace(/\n+$/,"")),
     keymap.of([{key:"Mod-z",run:()=>undo(view)},{key:"Mod-y",run:()=>redo(view)},{key:"Mod-Shift-z",run:()=>redo(view)}]),
     inner(),
-    keymap.of([{key:"Tab",run:move(0,1),shift:move(0,-1)},{key:"Enter",run:move(1,0)},{key:"Shift-Enter",run:insBr},{key:"ArrowUp",run:arrow(-1)},{key:"ArrowDown",run:arrow(1)},{key:"Escape",run:out}]),
+    Prec.high(keymap.of([
+      {key:"Tab",run:move(0,1),shift:move(0,-1)},
+      {key:"Enter",run:move(1,0)},
+      {key:"Shift-Enter",run:insNl},
+      {key:"ArrowUp",run:arrow(-1)},
+      {key:"ArrowDown",run:arrow(1)},
+      {key:"Alt-ArrowUp",run:swap("moveup")},
+      {key:"Alt-ArrowDown",run:swap("movedown")},
+      {key:"Alt-ArrowLeft",run:swap("moveleft")},
+      {key:"Alt-ArrowRight",run:swap("moveright")},
+      {key:"Escape",run:out},
+    ])),
     EditorView.updateListener.of(u=>{
       if(u.docChanged&&!u.transactions.some(t=>t.annotation(sync))) write(view,dom,r,c,u.state.doc.toString())
       if(u.focusChanged&&!u.view.hasFocus) setTimeout(()=>{if(active&&active.ed==ed&&!dom.contains(document.activeElement)&&!document.activeElement?.closest(".tb,.tbl-tools"))leave()},0)})]})})
   active={view,dom,r,c,ed,td}; getToolsBar().hidden=false; setPosBadge(dom,r,c); onCell(true); ed.focus()
 }
 export function cellWriteChange(doc,t,base,r,c,text){
-  const row=t.rows[r], at=base+row.at, x=row.c[c], val=barePipe(text.trim()), l=doc.lineAt(at).text
+  const row=t.rows[r], at=base+row.at, x=row.c[c], val=editToRaw(text), l=doc.lineAt(at).text
   if(x){
     const pad=oddSlash(val)&&l[x.to]=="|"?" ":""
     return x.raw!=val||pad?{from:at+x.from,to:at+x.to,insert:val+pad}:null
@@ -341,9 +442,14 @@ function change(view,dom,what,r,c){
     const cur=t.align[c]||"", next=cur==""?"center":cur=="center"?"right":""
     const x=t.rows[1].c[c]; if(x) ch.push({from:base+t.rows[1].at+x.from,to:base+t.rows[1].at+x.to,insert:next=="center"?":---:":next=="right"?"---:":"---"})
   }
-  if((what=="moveup"&&r>2)||(what=="movedown"&&r>=2&&r<t.rows.length-1)){
+  if((what=="moveup"&&r>2)||(what=="movedown"&&r>=2&&r<footerStart(t)-1)){
     const a=what=="moveup"?r-1:r, b=a+1, la=line(a), lb=line(b)
     ch.push({from:la.from,to:lb.to,insert:lb.text+"\n"+la.text})
+  }
+  if((what=="moveleft"&&c>0)||(what=="moveright"&&c<wide(t)-1)){
+    const toC=what=="moveleft"?c-1:c+1
+    const md=reorderColumnLines(t,c,toC)
+    if(md) ch.push({from:base,to:base+t.to-t.from,insert:md})
   }
   if((what=="sortasc"||what=="sortdesc")&&!hasSpans(t)){
     const end=footerStart(t)
@@ -396,7 +502,93 @@ function attachResizer(th,colEl,c,dom){
   })
   th.appendChild(h)
 }
+function attachColGrip(th,c,dom,view){
+  const g=el("span","tbl-col-grip","⋮⋮")
+  g.title="Drag to reorder column (or Alt+←/→)"
+  g.addEventListener("mousedown",e=>{e.preventDefault();e.stopPropagation()})
+  g.addEventListener("pointerdown",e=>{
+    e.preventDefault(); e.stopPropagation()
+    const ths=dom.grid?.[0]||[]; if(ths.length<2) return
+    const rects=ths.map(x=>x.getBoundingClientRect())
+    let target=c
+    const clear=()=>{for(const x of ths)x.classList.remove("tbl-drop-left","tbl-drop-right")}
+    g.classList.add("dragging")
+    const onMove=ev=>{
+      clear()
+      target=c
+      for(let k=0;k<rects.length;k++){
+        const mid=(rects[k].left+rects[k].right)/2
+        if(ev.clientX<mid){target=k;break}
+        target=k
+      }
+      if(target!=c) ths[target]?.classList.add(target<c?"tbl-drop-left":"tbl-drop-right")
+    }
+    const onUp=()=>{
+      clear(); g.classList.remove("dragging")
+      window.removeEventListener("pointermove",onMove); window.removeEventListener("pointerup",onUp)
+      if(target==c) return
+      leave()
+      const base=view.posAtDOM(dom), md=reorderColumnLines(dom.t,c,target)
+      if(md) view.dispatch({changes:{from:base,to:base+dom.t.to-dom.t.from,insert:md},userEvent:"input"})
+    }
+    window.addEventListener("pointermove",onMove)
+    window.addEventListener("pointerup",onUp)
+  })
+  th.appendChild(g)
+}
+function attachRowGrip(td,r,dom,view){
+  const g=el("span","tbl-row-grip","⋮⋮")
+  g.title="Drag to reorder row (or Alt+↑/↓)"
+  g.addEventListener("mousedown",e=>{e.preventDefault();e.stopPropagation()})
+  g.addEventListener("pointerdown",e=>{
+    e.preventDefault(); e.stopPropagation()
+    const end=footerStart(dom.t); if(r<2||r>=end||end<=3) return
+    const trs=[]
+    for(let k=2;k<end;k++){const tr=dom.grid?.[k]?.[0]?.parentElement;if(tr)trs.push({r:k,tr,rect:tr.getBoundingClientRect()})}
+    let target=r
+    const clear=()=>{for(const x of trs)x.tr.classList.remove("tbl-drop-before","tbl-drop-after")}
+    g.classList.add("dragging")
+    const onMove=ev=>{
+      clear()
+      target=r
+      for(const x of trs){
+        const mid=(x.rect.top+x.rect.bottom)/2
+        if(ev.clientY<mid){target=x.r;break}
+        target=x.r
+      }
+      if(target!=r){
+        const hit=trs.find(x=>x.r==target)
+        hit?.tr.classList.add(target<r?"tbl-drop-before":"tbl-drop-after")
+      }
+    }
+    const onUp=()=>{
+      clear(); g.classList.remove("dragging")
+      window.removeEventListener("pointermove",onMove); window.removeEventListener("pointerup",onUp)
+      if(target==r) return
+      leave()
+      const res=reorderRowLines(dom.t,r,target)
+      if(!res) return
+      const base=view.posAtDOM(dom), doc=view.state.doc
+      const first=doc.lineAt(base+dom.t.rows[res.first].at), last=doc.lineAt(base+dom.t.rows[res.last].at)
+      view.dispatch({changes:{from:first.from,to:last.to,insert:res.insert},userEvent:"input"})
+    }
+    window.addEventListener("pointermove",onMove)
+    window.addEventListener("pointerup",onUp)
+  })
+  td.appendChild(g)
+}
+function reattachGrips(dom,td,r,c){
+  if(!dom||!td||!dom.view) return
+  if(r==0){
+    const colEl=dom.querySelectorAll("colgroup col")[c]
+    if(colEl) attachResizer(td,colEl,c,dom)
+    attachColGrip(td,c,dom,dom.view)
+  }else if(r>=2&&c==0&&r<footerStart(dom.t)){
+    attachRowGrip(td,r,dom,dom.view)
+  }
+}
 function draw(dom,view){
+  dom.view=view
   const t=dom.t, table=el("table"), w=wide(t), grid=[]
   const cg=table.appendChild(el("colgroup")), cols=[]
   for(let c=0;c<w;c++){
@@ -404,6 +596,7 @@ function draw(dom,view){
     if(dom.colWidths?.[c]) colEl.style.width=dom.colWidths[c]+"px"
     cols.push(colEl)
   }
+  const fStart=footerStart(t)
   t.rows.forEach((row,r)=>{if(r==1)return
     const tr=table.appendChild(el("tr")), cellsRow=[]
     for(let c=0;c<w;c++){
@@ -414,12 +607,25 @@ function draw(dom,view){
       if(r==0){
         if(dom.colWidths?.[c]){td.style.width=dom.colWidths[c]+"px";td.style.minWidth=dom.colWidths[c]+"px"}
         attachResizer(td,cols[c],c,dom)
+        attachColGrip(td,c,dom,view)
+      }else if(r>=2&&c==0&&r<fStart){
+        attachRowGrip(td,r,dom,view)
       }
       cellsRow.push(td)
     }
     grid[r]=cellsRow})
+  const frame=el("div","tbl-frame")
+  const addCol=el("button","tbl-add-col","+")
+  addCol.type="button"; addCol.title="Add column"
+  addCol.onmousedown=e=>{e.preventDefault();e.stopPropagation()}
+  addCol.onclick=e=>{e.stopPropagation();leave();const nc=wide(dom.t);change(view,dom,"col",0,nc-1);if(dom.isConnected)enter(view,dom,0,nc,true)}
+  const addRow=el("button","tbl-add-row","+")
+  addRow.type="button"; addRow.title="Add row"
+  addRow.onmousedown=e=>{e.preventDefault();e.stopPropagation()}
+  addRow.onclick=e=>{e.stopPropagation();leave();const nr=dom.t.rows.length;change(view,dom,"row",nr-1,0);if(dom.isConnected)enter(view,dom,nr,0,true)}
+  frame.append(table,addCol,addRow)
   const sc=dom.querySelector(".tbl-scroll")
-  sc.replaceChildren(table)
+  sc.replaceChildren(frame)
   dom.grid=grid
   dom.rowLines=t.rows.map(row=>row.line)
   dom.alignKey=t.align.join(",")
@@ -429,17 +635,76 @@ class Table extends WidgetType{
   constructor(b,text){super();this.b=b;this.text=text}
   eq(o){return o.text==this.text}
   toDOM(view){
-    const dom=el("div","tbl")
+    const dom=el("div","tbl"); dom.tabIndex=-1
     dom.appendChild(el("div","tbl-scroll"))
     dom.t=this.b; draw(dom,view)
-    dom.addEventListener("mousedown",e=>{if(e.target.closest(".tbl-col-resizer"))return;const td=e.target.closest("td,th");if(!td||(active&&active.td==td))return
-      e.preventDefault();enter(view,dom,+td.dataset.r,+td.dataset.c,true)})
+    // Shift+Click or drag across cells -> Obsidian-style rectangular multi-cell selection.
+    dom.addEventListener("mousedown",e=>{
+      if(e.target.closest(".tbl-col-resizer,.tbl-col-grip,.tbl-row-grip,.tbl-add-col,.tbl-add-row")) return
+      const td=e.target.closest("td,th"); if(!td) return
+      const r=+td.dataset.r, c=+td.dataset.c
+      if(e.shiftKey&&(active?.dom==dom||dom.selRange)){
+        e.preventDefault()
+        const anchor=dom.selRange?{r:dom.selRange.r0,c:dom.selRange.c0}:{r:active.r,c:active.c}
+        leave(); applySel(dom,anchor.r,anchor.c,r,c); dom.focus({preventScroll:true}); return
+      }
+      if(active&&active.td==td) return
+      e.preventDefault()
+      let dragged=false
+      const onMove=ev=>{
+        const over=document.elementFromPoint(ev.clientX,ev.clientY)?.closest("td,th")
+        if(!over||!dom.contains(over)) return
+        const or=+over.dataset.r, oc=+over.dataset.c
+        if(or!=r||oc!=c){
+          if(!dragged){dragged=true;leave()}
+          applySel(dom,r,c,or,oc)
+        }
+      }
+      const onUp=()=>{
+        window.removeEventListener("mousemove",onMove); window.removeEventListener("mouseup",onUp)
+        if(dragged){dom.focus({preventScroll:true})}
+        else{enter(view,dom,r,c,true)}
+      }
+      window.addEventListener("mousemove",onMove)
+      window.addEventListener("mouseup",onUp)
+    })
+    dom.addEventListener("keydown",e=>{
+      if(!dom.selRange||active) return
+      const {r0,c0,r1,c1}=dom.selRange
+      if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()=="z"){
+        e.preventDefault(); if(e.shiftKey)redo(view); else undo(view); return
+      }
+      if(e.key=="Escape"){
+        e.preventDefault(); clearSel(dom); if(sharedBar)sharedBar.hidden=true; view.focus(); return
+      }
+      if(e.key=="Backspace"||e.key=="Delete"){
+        e.preventDefault()
+        const ch=clearRectChanges(view.state.doc,dom.t,view.posAtDOM(dom),r0,c0,r1,c1)
+        if(ch.length) view.dispatch({changes:ch,userEvent:"delete"})
+        return
+      }
+    })
+    dom.addEventListener("copy",e=>{
+      if(!dom.selRange||active) return
+      const {r0,c0,r1,c1}=dom.selRange
+      const {tsv,html}=serializeSelection(dom.t,r0,c0,r1,c1)
+      e.clipboardData?.setData("text/plain",tsv)
+      e.clipboardData?.setData("text/html",html)
+      e.preventDefault()
+    })
+    dom.addEventListener("paste",e=>{
+      if(!dom.selRange||active) return
+      const g=parsePasteGrid(e.clipboardData); if(!g) return
+      e.preventDefault()
+      const {r0,c0,r1,c1}=dom.selRange
+      pasteIntoTable(view,dom,Math.min(r0,r1),Math.min(c0,c1),g)
+    })
     return dom}
   updateDOM(dom,view){
     if(!dom.t) return false
-    dom.t=this.b
+    dom.t=this.b; dom.view=view
     const w=wide(this.b), shape=this.b.rows.length+"x"+w
-    if(dom.shape!=shape){closeActive(dom);draw(dom,view);return true}
+    if(dom.shape!=shape){closeActive(dom);clearSel(dom);draw(dom,view);return true}
     const alignKey=this.b.align.join(",")
     if(dom.alignKey!=alignKey){
       for(let r=0;r<this.b.rows.length;r++){if(r==1||!dom.grid?.[r])continue;for(let c=0;c<w;c++)dom.grid[r][c].style.textAlign=this.b.align[c]||""}
@@ -454,17 +719,17 @@ class Table extends WidgetType{
       for(let c=0;c<w;c++){
         const td=cellsRow[c], raw=row.c[c]?.raw??""
         if(active&&active.td==td){const now=active.ed.state.doc.toString()
-          if(barePipe(now.trim())!=raw) active.ed.dispatch({changes:{from:0,to:now.length,insert:raw},annotations:sync.of(true)})
+          if(editToRaw(now)!=raw) active.ed.dispatch({changes:{from:0,to:now.length,insert:rawToEdit(raw)},annotations:sync.of(true)})
           td.dataset.raw=raw}
         else if(td.dataset.raw!=raw){
           show(td,raw)
-          if(r==0){const colEl=dom.querySelectorAll("colgroup col")[c];if(colEl)attachResizer(td,colEl,c,dom)}
+          reattachGrips(dom,td,r,c)
         }
       }
     }
     dom.rowLines=this.b.rows.map(row=>row.line)
     return true}
-  destroy(dom){closeActive(dom)}
+  destroy(dom){closeActive(dom);clearSel(dom)}
   ignoreEvent(){return true}
 }
 
