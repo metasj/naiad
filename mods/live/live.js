@@ -301,6 +301,8 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
   let pushing = false
   let pushBlocked = false
   let lastPushErr = ""
+  let ending = false // the room has been saved and closed; nothing more is sent
+  let gone = null    // waits for the word that follows a room that is not there any more
 
   // ---- Remote cursor decorations (color + visible name flag)
   class CaretWidget extends WidgetType {
@@ -434,6 +436,7 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
     if (closed) return
     closed = true
     clearTimeout(cursorTimer)
+    clearTimeout(gone)
     ed.form?.removeEventListener("submit", onFormSubmit, true)
     if (es) { es.close(); es = null }
     if (!skipLeave) {
@@ -454,6 +457,38 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
     ed.live = false
     if (statusText && ed.status) ed.status.textContent = statusText
     if (onClose) onClose()
+  }
+
+  // The room was saved as version d.rev and closed. What was typed here meanwhile is in no version:
+  // it goes on top of the saved page, in the ordinary editor. Returns whether there was any.
+  let finished = null
+  const finish = d => finished ??= finishRoom(d)
+  const finishRoom = async d => {
+    if (closed) return false
+    ending = true
+    clearTimeout(gone)
+    let full = null
+    try {
+      const r = await fetch(`/w/${encodeURIComponent(init.page).replaceAll("%20", "_")}?raw&rev=${d.rev}`)
+      if (r.ok) full = await r.text()
+    } catch {}
+    const late = ot.hasUnsent() // asked only now: people type on while the page is on its way
+    if (full == null) {
+      await teardown(`Live session ended by ${d.by} (rev #${d.rev}).`, { skipLeave: true, restorePage: true })
+      return false
+    }
+    const mine = view.state.doc.toString(), at = view.state.selection.main.head
+    teardown("", { skipLeave: true })
+    const whole = full.slice(0, d.start) + mine + full.slice(d.end)
+    ed.put(d.rev, whole)
+    const doc = view.state.doc.length // without the fields at the top, which have their own box
+    view.dispatch({ selection: { anchor: Math.max(0, Math.min(doc, d.start + at - (whole.length - doc))) }, scrollIntoView: true })
+    if (late) ed.touch()
+    else ed.clean()
+    if (ed.status) ed.status.textContent = late
+      ? `Live session ended by ${d.by}. Your last changes came too late for it. They are still here: save the page to add them.`
+      : `Live session ended by ${d.by} (rev #${d.rev}).`
+    return late
   }
 
   const saveVersion = async (endRoom) => {
@@ -482,7 +517,7 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
     }
     const d = await r.json()
     try { localStorage.removeItem("draft-live:" + init.key) } catch {}
-    ed.clean()
+    if (!ot.hasUnsent()) ed.clean()
     if (d.held) {
       msgEl.textContent = "Edit sent for review."
       if (endRoom) {
@@ -493,6 +528,11 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
     }
     if (d.section) titleEl.textContent = `Live · § ${d.section}`
     if (endRoom) {
+      if (finished || ot.hasUnsent()) {
+        // The event stream may still bring what others changed: wait a moment for its own word.
+        for (let i = 0; i < 20 && !finished; i++) await new Promise(r => setTimeout(r, 50))
+        if (await finish(d)) return
+      }
       await teardown(`Live session saved as revision #${d.rev}.`, { skipLeave: true })
       if (d.url) location = d.url
     } else {
@@ -600,7 +640,7 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
   }
 
   const flushPush = async () => {
-    if (closed || pushing || pushBlocked) return
+    if (closed || ending || pushing || pushBlocked) return
     const payload = ot.nextToSend()
     if (!payload) return
     pushing = true
@@ -625,8 +665,12 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
       } else if (r.status === 410) {
         await resyncFull()
       } else if (r.status === 404) {
-        await teardown("Live session ended.", { skipLeave: true, restorePage: true })
-        return
+        // The room was saved, discarded or renamed a moment ago. The word about it comes as an event.
+        ot.rejectInflight(payload.seq)
+        pushBlocked = true
+        lastPushErr = "The live session has ended."
+        clearTimeout(gone)
+        gone = setTimeout(() => { if (!ending) teardown("Live session ended.", { skipLeave: true, restorePage: true }) }, 3000)
       } else {
         // 13.7: Surface refusal clearly, keep unsent edits & local backup, and stop
         // spinning until the user modifies the text (so Save cannot silently drop edits).
@@ -713,8 +757,17 @@ export async function startLiveSession({ ed, CM, page, section = "", sectionInde
   es.addEventListener("closed", e => {
     const d = JSON.parse(e.data)
     if (!ot.hasUnsent()) ed.clean()
-    const msg = d.deleted ? "Page deleted by a moderator; live session closed." : `Live session ended by ${d.by} (rev #${d.rev}).`
-    teardown(msg, { skipLeave: true, restorePage: !d.deleted })
+    if (d.deleted) teardown("Page deleted by a moderator; live session closed.", { skipLeave: true })
+    else finish(d)
+  })
+  es.addEventListener("renamed", e => {
+    const d = JSON.parse(e.data)
+    init.key = d.key
+    init.page = d.page
+    clearTimeout(gone)
+    pushBlocked = false
+    lastPushErr = ""
+    flushPush()
   })
   es.addEventListener("discarded", e => {
     const d = JSON.parse(e.data)

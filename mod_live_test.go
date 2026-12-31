@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf16"
 )
 
 func TestLiveApplyChangeSetUTF16(t *testing.T) {
@@ -1256,3 +1257,93 @@ func TestLive13_19PercentTitleDeleteDoesNotMatchOtherPages(t *testing.T) {
 }
 
 func jsonStr(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+// Whoever types while another ends the session gets told where the room's text is in the saved
+// page, and what others saved meanwhile, so that late letters can go on top of it.
+func TestLiveClosedSaysWhereTheTextIs(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", false)
+	p0, _, err := s.save("Where", "Intro 😀\n\n## Ideas\n\none\n\n## Notes\n\nkeep\n", "ann", "init", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body := do("POST", "/s/live/start", ann, `{"page":"Where","section":"Ideas","sectionIndex":1}`, "Content-Type", "application/json")
+	var st struct{ Key, Text string }
+	_ = json.Unmarshal([]byte(body), &st)
+	rm := s.getLiveRoom(st.Key)
+	ch := make(chan liveSSEMsg, 8)
+	rm.mu.Lock()
+	rm.subs[ch] = "bob"
+	rm.mu.Unlock()
+	if _, _, err := s.save("Where", "Intro 😀 longer\n\n## Ideas\n\none\n\nfrom outside\n\n## Notes\n\nkeep\n", "bob", "", p0.Rev); err != nil {
+		t.Fatal(err)
+	}
+	cs, _ := json.Marshal(diffChangeSet(st.Text, "## Ideas now\n\none\n\n"))
+	if w, out := do("POST", "/s/live/push", ann, `{"key":`+jsonStr(st.Key)+`,"version":0,"clientID":"a","seq":1,"changes":`+string(cs)+`}`); w.StatusCode != 200 {
+		t.Fatal(w.StatusCode, out)
+	}
+	if w, out := do("POST", "/s/live/save", ann, `{"key":`+jsonStr(st.Key)+`,"close":true}`); w.StatusCode != 200 {
+		t.Fatal(w.StatusCode, out)
+	}
+	room, closed := "## Ideas now\n\none\n\n", false
+	first := true
+	for m := range ch {
+		var d struct {
+			Changes    []json.RawMessage `json:"changes"`
+			Start, End int
+		}
+		_ = json.Unmarshal([]byte(m.data), &d)
+		switch m.event {
+		case "step":
+			if first { // ann's own change
+				first = false
+				continue
+			}
+			next, err := applyChangeSet(room, d.Changes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			room = next
+		case "closed":
+			closed = true
+			got, _ := s.load("Where")
+			u := utf16.Encode([]rune(got.Text))
+			if part := string(utf16.Decode(u[d.Start:d.End])); part != room || !strings.Contains(part, "from outside") {
+				t.Fatalf("the page has %q there, the room %q", part, room)
+			}
+		}
+	}
+	if !closed {
+		t.Fatal("no word that the session was closed")
+	}
+}
+
+// A room whose heading is gone or of another level must not turn into the next section.
+func TestLiveSectionKeepsItsHeading(t *testing.T) {
+	s, do := setup(t)
+	ann := account(t, s, "ann", false)
+	page := "Intro\n\n## Ideas\n\none\n\n## Notes\n\nkeep\n"
+	if _, _, err := s.save("Head", page, "ann", "init", 0); err != nil {
+		t.Fatal(err)
+	}
+	_, body := do("POST", "/s/live/start", ann, `{"page":"Head","section":"Ideas","sectionIndex":1}`, "Content-Type", "application/json")
+	var st struct{ Key, Text string }
+	_ = json.Unmarshal([]byte(body), &st)
+	rm := s.getLiveRoom(st.Key)
+	for _, txt := range []string{"# Ideas\n\none\n", "one\n", "#### Ideas\n\none\n\n### Below\n"} {
+		rm.mu.Lock()
+		rm.text = txt
+		rm.mu.Unlock()
+		if w, _ := do("POST", "/s/live/save", ann, `{"key":`+jsonStr(st.Key)+`,"close":true}`); w.StatusCode != 400 {
+			t.Errorf("%q: %d", txt, w.StatusCode)
+		}
+		rm.mu.Lock()
+		if rm.text != txt || rm.closing {
+			t.Errorf("%q: the room has %q, closing %v", txt, rm.text, rm.closing)
+		}
+		rm.mu.Unlock()
+	}
+	if got, _ := s.load("Head"); got.Text != page {
+		t.Errorf("the page changed: %q", got.Text)
+	}
+}

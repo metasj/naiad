@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -268,6 +269,15 @@ func firstLiveHeading(fragment string) string {
 		return secs[0].Title
 	}
 	return ""
+}
+
+var anyHeading = regexp.MustCompile(`(?m)^ {0,3}#{1,6}([ \t]|$)`)
+
+// keepsLiveHeading says whether a section's text still starts with a heading that sections.go finds.
+// Without one the room could not be told from the section that follows it in the page.
+func keepsLiveHeading(fragment string) bool {
+	secs := listSections(fragment)
+	return len(secs) > 0 && !anyHeading.MatchString(fragment[:secs[0].Start])
 }
 
 // spliceLiveSection replaces section (idx, want) in fullDoc using sections.go's spliceSection.
@@ -714,9 +724,16 @@ func liveAfterRename(st *Store, p *Page, old string) {
 		r.page = newTitle
 		r.key = newFold + strings.TrimPrefix(r.key, oldFold)
 		h.rooms[r.key] = r
+		r.dirty = true
+		r.broadcastLocked("renamed", map[string]any{"key": r.key, "page": r.page})
 		r.mu.Unlock()
 	}
 	h.mu.Unlock()
+	for _, r := range move {
+		// A flush that waited for the rename may have written a row under the old title.
+		deleteLiveRoomRows(st, []string{oldFold + strings.TrimPrefix(r.key, newFold)})
+		persistLiveRoom(st, r)
+	}
 }
 
 // liveDeleted closes and removes any open live rooms and retained discarded drafts when their page is deleted.
@@ -1765,6 +1782,11 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	if (section != "" || secIdx > 0) && !keepsLiveHeading(txt) {
+		http.Error(w, "Not saved: a live session on a section needs its heading, with ## or ###, at the top. Put it back, or start a session on the whole page.", http.StatusBadRequest)
+		return
+	}
+
 	comment := strings.TrimSpace(req.Comment)
 	if comment == "" {
 		if section != "" {
@@ -1856,6 +1878,7 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 	mergedRoomText := mergedFull
 	newSection := section
 	newSecIdx := secIdx
+	start := 0
 	if section != "" || secIdx > 0 {
 		renamed := firstLiveHeading(txt)
 		wantHeading := section
@@ -1863,6 +1886,7 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 			wantHeading = renamed
 		}
 		if sec, ok := resolveLiveSection(mergedFull, secIdx, wantHeading); ok {
+			start = sec.Start
 			mergedRoomText = mergedFull[sec.Start:sec.End]
 			newSection = sec.Title
 			newSecIdx = sec.Index
@@ -1873,6 +1897,10 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+
+	// Where the room's text is in the saved page, in the editor's units, for those who typed on.
+	from := len(utf16.Encode([]rune(mergedFull[:start])))
+	to := from + len(utf16.Encode([]rune(mergedRoomText)))
 
 	if req.Close {
 		closedOK = true
@@ -1885,6 +1913,11 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 			rm.flusher.Stop()
 			rm.flusher = nil
 		}
+		if mergedRoomText != rm.text { // what others saved meanwhile, so that everyone ends with the same text
+			rm.version++
+			rm.broadcastLocked("step", liveStep{Version: rm.version, Author: u.Name, Changes: diffChangeSet(rm.text, mergedRoomText)})
+			rm.text = mergedRoomText
+		}
 		stepB := int64(rm.stepBytes)
 		rm.stepBytes = 0
 		rm.steps = nil
@@ -1893,7 +1926,7 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 		rm.section = newSection
 		rm.sectionIdx = newSecIdx
 		rm.dirty = false
-		rm.broadcastLocked("closed", map[string]any{"rev": p.Rev, "by": u.Name, "url": pageURL(page)})
+		rm.broadcastLocked("closed", map[string]any{"rev": p.Rev, "by": u.Name, "url": pageURL(page), "start": from, "end": to})
 		rm.closeSubsLocked()
 		rm.mu.Unlock()
 		h.mu.Lock()
@@ -1959,6 +1992,9 @@ func (s *Server) liveSave(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"rev":          p.Rev,
+		"by":           u.Name,
+		"start":        from,
+		"end":          to,
 		"page":         page,
 		"url":          pageURL(page),
 		"section":      newSection,
@@ -2068,7 +2104,6 @@ func (s *Server) liveDiscard(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Unlock()
 
-	_, _ = s.w.Exec(`delete from live_rooms where key=?`, req.Key)
 	var discardID int64
 	if hasChanges {
 		_, _ = s.w.Exec(`delete from live_discarded where discarded_at < ?`, now.Add(-liveDiscardRetainTTL).Unix())
@@ -2078,8 +2113,12 @@ func (s *Server) liveDiscard(w http.ResponseWriter, r *http.Request) {
 			req.Key, page, section, secIdx, creator, txt, baseTxt, ver, baseRev, authorsCSV, u.Name, now.Unix(),
 		); err == nil {
 			discardID, _ = res.LastInsertId()
+		} else { // the row of the room stays, and the room is back after a restart
+			fail(w, err)
+			return
 		}
 	}
+	_, _ = s.w.Exec(`delete from live_rooms where key=?`, req.Key)
 	if isForm {
 		http.Redirect(w, r, pageURL(page), http.StatusSeeOther)
 		return
@@ -2164,6 +2203,11 @@ func (s *Server) liveRestore(w http.ResponseWriter, r *http.Request) {
 	if _, exists := h.rooms[key]; exists {
 		h.mu.Unlock()
 		http.Error(w, "A live session for this page or section is already open.", http.StatusConflict)
+		return
+	}
+	if len(h.rooms) >= liveMaxRooms {
+		h.mu.Unlock()
+		http.Error(w, "Too many live sessions open right now.", http.StatusTooManyRequests)
 		return
 	}
 	rm := &liveRoom{

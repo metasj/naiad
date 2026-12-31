@@ -521,8 +521,9 @@ function makeSessionHarness({ pathname, initialPage, initialRev = "1", fetchImpl
   }
 
   const CM = { ChangeSet, StateEffect, StateField, Transaction, EditorView, Decoration, WidgetType, undo: null, redo: null, liveCompartment }
+  const events = {}
   class FakeEventSource {
-    addEventListener() {}
+    addEventListener(name, fn) { events[name] = fn }
     close() {}
   }
 
@@ -547,7 +548,7 @@ function makeSessionHarness({ pathname, initialPage, initialRev = "1", fetchImpl
   globalThis.confirm = confirmImpl
 
   const restore = () => { Object.assign(globalThis, prev) }
-  return { ed, CM, form, localStorage, storageMap, detailsEl, restore }
+  return { ed, CM, form, events, localStorage, storageMap, detailsEl, restore }
 }
 
 test("13.5 section room intercepts form submit (Save/Ctrl+S) and Leave restores full page text with base rev", async () => {
@@ -778,4 +779,37 @@ test("13.19 offerDraftBackup offers 'Bring back your pre-live text' and restores
   backupDraftBeforeJoin(storage, "/w/Farm", "7", "Whole page text")
   const secBtn = offerDraftBackup({ ...fakeEd, form: { elements: { section: { value: "1" } } } }, storage, "/w/Farm")
   assert.equal(secBtn, null)
+})
+
+test("letters typed while another editor ends the session stay in the editor, in their place in the saved page", async () => {
+  const saved = "---\ntags: [x]\n---\nIntro.\n\n## Ideas\n\none\n\n## Notes\n"
+  const room = "## Ideas\n\none\n\n"
+  const start = saved.indexOf("## Ideas"), end = start + room.length
+  const h = makeSessionHarness({
+    pathname: "/w/Plan",
+    initialPage: saved,
+    initialRev: "2",
+    fetchImpl: async url => {
+      if (url === "/s/live/start") return { ok: true, json: async () => ({ key: "plan#ideas", page: "Plan", section: "Ideas", version: 0, text: room, baseRev: 2, authors: ["bob"], cursors: [], me: "bob" }) }
+      if (url === "/s/live/push") return { ok: false, status: 503, text: async () => "This live session is saving and closing." }
+      if (url === "/w/Plan?raw&rev=7") return { ok: true, text: async () => saved }
+      return { ok: true, status: 204, json: async () => ({}) }
+    },
+  })
+  try {
+    await startLiveSession({ ed: h.ed, CM: h.CM, page: "Plan", section: "Ideas" })
+    const at = room.indexOf("one") + 3
+    h.ed.view.dispatch({ changes: { from: at, insert: " and two" }, selection: { anchor: at + 8 } })
+    await new Promise(r => setTimeout(r, 5))
+    h.events.closed({ data: JSON.stringify({ rev: 7, by: "ann", start, end }) })
+    await new Promise(r => setTimeout(r, 5))
+    assert.equal(h.ed.text(), saved.replace("one", "one and two"))
+    assert.equal(h.form.elements.base.value, "7")
+    assert.equal(h.ed.dirty, true)
+    const doc = h.ed.view.state.doc.toString()
+    assert.equal(h.ed.view.state.selection.main.head, doc.indexOf("one and two") + 11)
+    assert.match(h.ed.status.textContent, /still here/)
+  } finally {
+    h.restore()
+  }
 })
