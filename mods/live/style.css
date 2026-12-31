@@ -1,0 +1,12 @@
+.live-notice{margin:0 0 10px;padding:7px 11px;border:1px solid var(--link,#1a5fb4);border-radius:6px;background:rgba(26,95,180,.07);font:13px/1.4 system-ui,sans-serif}
+.live-notice.live-draft{border-color:#c64600;background:rgba(198,70,0,.07)}
+.live-notice-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.live-notice-acts{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.live-notice-acts form{display:inline;margin:0}
+.live-notice-acts button,.live-notice-acts .live-link{font:inherit;padding:2px 8px;border-radius:5px;border:1px solid var(--line,#cbd2d9);background:var(--bg,#fff);color:inherit;text-decoration:none;cursor:pointer}
+.live-notice-acts button.prim{background:var(--link,#1a5fb4);color:#fff;border-color:transparent;font-weight:600}
+.live-diff{margin-top:6px}
+.live-diff summary{cursor:pointer;font-size:12px;color:var(--dim,#5c6573)}
+.live-diff pre{margin:5px 0 0;padding:7px 9px;max-height:160px;overflow:auto;border:1px solid var(--line,#cbd2d9);border-radius:5px;background:var(--bg,#fff);font:12px/1.45 ui-monospace,monospace;white-space:pre-wrap}
+.live-diff del{color:#a51d2d;text-decoration:none;background:rgba(165,29,45,.08)}
+.live-diff ins{color:#1b7f4b;text-decoration:none;background:rgba(38,162,105,.1)}

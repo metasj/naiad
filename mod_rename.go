@@ -108,7 +108,15 @@ func (s *Store) rename(from, to, author string) (string, error) {
 			}
 		}
 	}
-	return to, tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return "", err
+	}
+	for _, m := range modules {
+		if m.AfterRename != nil {
+			m.AfterRename(s, p, from)
+		}
+	}
+	return to, nil
 }
 
 // renameList renames the pages that a file names. Each keeps its history and its comments. Running it again changes nothing.

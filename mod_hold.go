@@ -56,6 +56,15 @@ func init() {
 	distrust = func(s *Server, name string) error {
 		return s.setClass(name, messy, "A moderator took out its edits")
 	}
+	livePushChecks = append(livePushChecks, func(s *Server, u *User, _ string, _, _ string) error {
+		if u == nil || u.Moderator {
+			return nil
+		}
+		if class, _ := s.class(u.Name); class != "" {
+			return Refused("Your first edits are being looked at. Edit the page normally until one of your edits has been added.")
+		}
+		return nil
+	})
 	register(Module{Name: "hold", Schema: holdSchema, Take: takeHeld, Own: ownHeld, Guard: holdGuard, Data: holdData,
 		Start: func(s *Store) error {
 			var n int64
