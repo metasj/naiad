@@ -398,16 +398,22 @@ func (s *Server) correct(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
+// The usual way is far too slow for texts with many equal lines.
+var byMyers = diff3.MergeOptions{Algorithm: diff3.DiffAlgorithmMyers, ExcludeFalseConflicts: true}
+
 // again makes the change from old to new in another text, word by word. It fails where that text
 // differs from old in the same words, unless it has the same change already.
 func again(old, new, other string) (string, bool) {
 	if old == other {
 		return new, true
 	}
+	if tooManyLines(old, new, other) {
+		return "", false
+	}
 	join := func(l []string) string { return strings.Join(l, "") }
 	lines := func(s string) []string { return strings.SplitAfter(s, "\n") }
 	var o strings.Builder
-	for _, x := range diff3.Diff3Merge(lines(new), lines(old), lines(other), true) {
+	for _, x := range diff3.Diff3MergeWithOptions(lines(new), lines(old), lines(other), byMyers) {
 		if x.Conflict == nil {
 			o.WriteString(join(x.Ok))
 			continue
@@ -419,7 +425,7 @@ func again(old, new, other string) (string, bool) {
 		if len(w[1]) == 0 || len(w[1])*max(len(w[0]), len(w[2])) > 25_000_000 {
 			return "", false
 		}
-		for _, y := range diff3.Diff3Merge(w[0], w[1], w[2], true) {
+		for _, y := range diff3.Diff3MergeWithOptions(w[0], w[1], w[2], byMyers) {
 			if y.Conflict != nil {
 				return "", false
 			}
