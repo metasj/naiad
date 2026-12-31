@@ -124,6 +124,11 @@ func runCLI(args []string, db, addr, files, name string, cache int) error {
 		case err := <-errCh:
 			return err
 		case <-ctx.Done():
+			for _, m := range modules {
+				if m.Stop != nil {
+					m.Stop(st)
+				}
+			}
 			shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			if err := h.Shutdown(shutCtx); err != nil {

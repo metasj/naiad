@@ -14,20 +14,44 @@ hooks.always.push(() => liveCompartment.of([]))
 const CM = {ChangeSet, StateEffect, StateField, Transaction, EditorView, Decoration, WidgetType, undo, redo, liveCompartment}
 let activeLive = null
 
+// Skip fenced code blocks (``` / ~~~) and preserve 1-based heading indices so duplicate
+// headings resolve deterministically (13.4).
 function listHeadings(doc) {
   const out = []
+  let fenceChar = "", fenceLen = 0, idx = 0
   for (let i = 1; i <= doc.lines; i++) {
-    const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(doc.line(i).text)
-    if (m) out.push(m[2].trim())
+    const line = doc.line(i).text
+    const trimmed = line.replace(/^ {0,3}/, "")
+    if (fenceChar) {
+      let k = 0
+      while (k < trimmed.length && trimmed[k] === fenceChar) k++
+      if (k >= fenceLen && trimmed.slice(k).trim() === "") { fenceChar = ""; fenceLen = 0 }
+      continue
+    }
+    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+      const ch = trimmed[0]
+      let k = 0
+      while (k < trimmed.length && trimmed[k] === ch) k++
+      if (k >= 3 && (ch === "~" || !trimmed.slice(k).includes("`"))) { fenceChar = ch; fenceLen = k; continue }
+    }
+    const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(trimmed)
+    if (m) {
+      idx++
+      out.push({title: m[2].trim(), index: idx})
+    }
   }
   return out
 }
 
-async function enterLive(ed, page, section) {
+async function enterLive(ed, page, section, sectionIndex = 0, roomKey = "") {
   if (activeLive) return
   const liveURL = "/s/static/live.js"
   const mod = await import(liveURL)
-  activeLive = await mod.startLiveSession({ed, CM, page, section, onClose: () => { activeLive = null }})
+  const sess = await mod.startLiveSession({
+    ed, CM, page, section, sectionIndex, roomKey,
+    onClose: () => { activeLive = null },
+  })
+  if (sess) activeLive = sess
 }
 
 hooks.buttons.push({
@@ -46,9 +70,13 @@ hooks.buttons.push({
     const optAll = el("option", "", "Whole page")
     optAll.value = ""
     sel.append(optAll)
-    for (const h of listHeadings(ed.view.state.doc)) {
-      const o = el("option", "", "§ " + h)
-      o.value = h
+    const heads = listHeadings(ed.view.state.doc)
+    const seenCounts = new Map()
+    for (const h of heads) {
+      const n = (seenCounts.get(h.title.toLowerCase()) || 0) + 1
+      seenCounts.set(h.title.toLowerCase(), n)
+      const o = el("option", "", n > 1 ? `§ ${h.title} (#${n})` : `§ ${h.title}`)
+      o.value = JSON.stringify(h)
       sel.append(o)
     }
     const lbl = el("label", "", "Shared zone ")
@@ -58,7 +86,8 @@ hooks.buttons.push({
       startBtn.disabled = true
       try {
         close()
-        await enterLive(ed, page, sel.value)
+        const picked = sel.value ? JSON.parse(sel.value) : {title: "", index: 0}
+        await enterLive(ed, page, picked.title, picked.index)
       } catch (e) {
         alert(e.message || "Could not start live session.")
       }
@@ -116,10 +145,12 @@ hooks.start.push(ed => {
       }
       const joinBtn = button(isDraft ? "Reopen live" : "Join live session", async () => {
         joinBtn.disabled = true
-        banner.remove()
         try {
-          await enterLive(ed, rm.page, rm.section || "")
+          await enterLive(ed, rm.page, rm.section || "", rm.sectionIndex || 0, rm.key)
+          if (activeLive) banner.remove()
+          else joinBtn.disabled = false
         } catch (e) {
+          joinBtn.disabled = false
           alert(e.message || "Could not join live session.")
         }
       })

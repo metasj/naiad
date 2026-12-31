@@ -57,6 +57,7 @@ func init() {
 		_, fresh := accountState(r, name)
 		return fresh
 	}
+	livePushChecks = append(livePushChecks, joinLiveCheck)
 	register(Module{Name: "join", Schema: joinSchema, Guard: joinGuard, Saved: joinSaved,
 		Routes: func(s *Server, m *http.ServeMux) {
 			m.HandleFunc("GET /s/join", s.join)
@@ -191,6 +192,39 @@ func joinSaved(tx *sql.Tx, p *Page, was int64) error {
 	}
 	if added > newLinks {
 		return Refused("Not saved: a new account can add " + strconv.Itoa(newLinks) + " links to other sites in one edit. Take some out and save again.")
+	}
+	return nil
+}
+
+// joinLiveCheck enforces the same blocked/size/external-link limits on a live scratchpad push
+// that joinGuard and joinSaved enforce on an ordinary page save.
+func joinLiveCheck(s *Server, u *User, _ string, baseText, nextText string) error {
+	if u == nil || u.Moderator {
+		return nil
+	}
+	blocked, fresh := accountState(s.r, u.Name)
+	if blocked {
+		return Refused("An admin has blocked this account, so it can only read.")
+	}
+	if !fresh {
+		return nil
+	}
+	if len(nextText) > newBytes {
+		return Refused("A new account can send pages of up to " + strconv.Itoa(newBytes>>10) + " KB. Your text is still here: make it shorter, or ask an admin to lift the limits.")
+	}
+	had := map[string]bool{}
+	for _, l := range elsewhere.FindAllString(baseText, -1) {
+		had[l] = true
+	}
+	added := 0
+	for _, l := range elsewhere.FindAllString(nextText, -1) {
+		if !had[l] {
+			had[l] = true
+			added++
+		}
+	}
+	if added > newLinks {
+		return Refused("Not saved: a new account can add " + strconv.Itoa(newLinks) + " links to other sites in one edit. Take some out and try again.")
 	}
 	return nil
 }

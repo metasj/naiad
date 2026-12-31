@@ -3,59 +3,121 @@
 // over plain HTTP (SSE + POST) with zero third-party dependencies.
 
 // Pure, Node-testable OT state machine built on @codemirror/state ChangeSet.
+// Tracks monotonic per-client push sequence numbers (seq) so late HTTP ACKs never
+// lower version, lost HTTP responses retry idempotently without duplicating edits,
+// and SSE step gaps trigger a catch-up fetch instead of applying over a gap.
 export class LiveOTClient {
   constructor(ChangeSet, version = 0, clientID = "") {
     this.ChangeSet = ChangeSet
     this.version = version
     this.clientID = clientID || ("c" + Math.random().toString(36).slice(2, 10))
-    this.inflight = null // { changes: ChangeSet, baseVersion: number }
+    this.nextSeq = 1
+    this.inflight = null // { changes: ChangeSet, baseVersion: number, seq: number, retryable: boolean }
     this.pending = null  // ChangeSet queued while inflight is awaiting ACK
+    this.ackedSeqs = new Set()
+    this.needsSync = false
+  }
+
+  hasUnsent() {
+    return Boolean(this.inflight || (this.pending && !this.pending.empty))
   }
 
   localEdit(changes) {
     if (!changes || changes.empty) return
-    if (this.inflight) {
-      this.pending = this.pending ? this.pending.compose(changes) : changes
-    } else {
-      this.pending = this.pending ? this.pending.compose(changes) : changes
-    }
+    this.pending = this.pending ? this.pending.compose(changes) : changes
   }
 
   nextToSend() {
-    if (this.inflight || !this.pending || this.pending.empty) return null
-    this.inflight = { changes: this.pending, baseVersion: this.version }
+    // If an inflight push lost its HTTP response (retryable=true), resend the exact
+    // same (clientID, seq, baseVersion, changes) so the server recognizes a repeat.
+    if (this.inflight) {
+      if (!this.inflight.retryable) return null
+      this.inflight.retryable = false
+      return {
+        version: this.inflight.baseVersion,
+        clientID: this.clientID,
+        seq: this.inflight.seq,
+        changes: this.inflight.changes.toJSON(),
+      }
+    }
+    if (!this.pending || this.pending.empty) return null
+    const seq = this.nextSeq++
+    this.inflight = { changes: this.pending, baseVersion: this.version, seq, retryable: false }
     this.pending = null
     return {
       version: this.version,
       clientID: this.clientID,
+      seq,
       changes: this.inflight.changes.toJSON(),
     }
   }
 
-  ack(newVersion) {
-    this.version = newVersion
-    this.inflight = null
+  ack(newVersion, seq = null) {
+    if (typeof newVersion === "number" && newVersion > this.version) {
+      this.version = newVersion
+    }
+    if (seq != null) this.ackedSeqs.add(seq)
+    if (this.inflight && (seq == null || this.inflight.seq === seq)) {
+      this.ackedSeqs.add(this.inflight.seq)
+      this.inflight = null
+    }
+  }
+
+  // Called when an HTTP push fails due to a network error / timeout where the server
+  // might already have applied it: keep the same seq so the retry is idempotent.
+  onNetworkError(seq = null) {
+    if (this.inflight && (seq == null || this.inflight.seq === seq)) {
+      if (this.ackedSeqs.has(this.inflight.seq)) {
+        this.inflight = null
+      } else {
+        this.inflight.retryable = true
+      }
+    }
+  }
+
+  // Called when the server explicitly refused the push (400/403/413/429/5xx) and did
+  // NOT apply it: move inflight back ahead of pending so hasUnsent() stays true and
+  // a future edit/retry assigns a fresh seq.
+  rejectInflight(seq = null) {
+    if (this.inflight && (seq == null || this.inflight.seq === seq)) {
+      this.pending = this.pending ? this.inflight.changes.compose(this.pending) : this.inflight.changes
+      this.inflight = null
+    }
   }
 
   // Receive ordered server steps starting after this.version.
   // Returns a single composed ChangeSet to apply to the local EditorView (or null if none).
+  // If a step arrives with st.v > this.version + 1 (gap), stops before the gap and sets
+  // this.needsSync = true so the caller fetches missing steps instead of corrupting state.
   receiveSteps(steps = []) {
     const { ChangeSet } = this
     let toApply = null
     for (const st of steps) {
       if (st.v <= this.version) continue
-      const remote = ChangeSet.fromJSON(st.changes)
-      if (this.inflight && st.clientID === this.clientID) {
-        // Our own inflight step arrived over SSE/poll before HTTP ACK.
-        this.version = st.v
-        this.inflight = null
-        continue
+      if (st.v > this.version + 1) {
+        this.needsSync = true
+        break
       }
+      this.needsSync = false
+      if (st.clientID === this.clientID) {
+        if (this.inflight && (st.seq == null || st.seq === this.inflight.seq)) {
+          this.version = st.v
+          this.ackedSeqs.add(this.inflight.seq)
+          this.inflight = null
+          continue
+        }
+        if (st.seq != null && this.ackedSeqs.has(st.seq)) {
+          this.version = st.v
+          continue
+        }
+      }
+      const remote = ChangeSet.fromJSON(st.changes)
       let mapped = remote
       if (this.inflight) {
         const nextInflight = this.inflight.changes.map(mapped, true)
         mapped = mapped.map(this.inflight.changes, false)
-        this.inflight = { changes: nextInflight, baseVersion: st.v }
+        // Rebased inflight becomes a fresh push at the new version once requeued.
+        this.inflight = { changes: nextInflight, baseVersion: st.v, seq: this.inflight.seq, retryable: this.inflight.retryable }
       }
       if (this.pending) {
         const nextPending = this.pending.map(mapped, true)
@@ -73,7 +135,8 @@ export class LiveOTClient {
   handleConflict(missingSteps = []) {
     const toApply = this.receiveSteps(missingSteps)
     if (this.inflight) {
-      // Requeue inflight ahead of pending so nextToSend retries at the new version.
+      // Server rejected at old baseVersion (did not apply inflight): requeue ahead of
+      // pending so nextToSend retries with a fresh seq at the updated version.
       this.pending = this.pending ? this.inflight.changes.compose(this.pending) : this.inflight.changes
       this.inflight = null
     }
@@ -84,13 +147,11 @@ export class LiveOTClient {
     this.version = newVersion
     this.inflight = null
     this.pending = null
+    this.needsSync = false
   }
 }
 
 // Pure, Node-testable ring buffer of recent local & remote edits with mapped inverses.
-// While each editor has its own isolated CM6 undo/redo stack (remote edits use
-// Transaction.addToHistory.of(false)), RecentStepLog lets ANY participant cleanly
-// revert a recent paste or edit by someone else even after it leaves their buffer.
 export class RecentStepLog {
   constructor(maxEntries = 15) {
     this.maxEntries = maxEntries
@@ -133,15 +194,44 @@ export class RecentStepLog {
   }
 }
 
-export async function startLiveSession({ ed, CM, page, section = "", onClose }) {
+// Helper for 13.8: back up a joining editor's unsaved text under a separate storage key
+// before asking whether to replace the editor view with an existing room's text.
+export function backupDraftBeforeJoin(storage, pathname, base, text) {
+  if (!storage || !text) return null
+  const backupKey = "draft-backup:" + pathname
+  try {
+    storage.setItem(backupKey, JSON.stringify({ base: String(base || "0"), text, savedAt: Date.now() }))
+    return backupKey
+  } catch {
+    return null
+  }
+}
+
+export async function startLiveSession({ ed, CM, page, section = "", sectionIndex = 0, roomKey = "", onClose }) {
   const { ChangeSet, StateEffect, StateField, Transaction, EditorView, Decoration, WidgetType, undo, redo, liveCompartment } = CM
   const view = ed.view
 
-  // Switch cleanly into plain Markdown mode so nested table/box widgets never collide with remote edits.
-  const tb = document.getElementById("tb")
-  const modeBtn = document.getElementById("mode")
-  if (tb && modeBtn && !tb.classList.contains("plain")) {
-    modeBtn.click()
+  // Snapshot original full-page state BEFORE entering live mode (13.5, 13.6, 13.8).
+  const origFullText = ed.text()
+  const origBase = ed.form?.elements?.base?.value || "0"
+  const origDirty = ed.dirty
+  let storedDraft = null
+  try { storedDraft = JSON.parse(globalThis.localStorage?.getItem(ed.key) || "null") } catch {}
+  const hasStoredDraft = Boolean(storedDraft && storedDraft.text && storedDraft.text !== origFullText)
+
+  // 13.8: If joining an existing room while the editor has unsaved local edits (or a stored draft),
+  // ask before replacing the editor view and keep a backup copy under a separate storage key.
+  if ((origDirty || hasStoredDraft) && roomKey) {
+    const ok = globalThis.confirm(
+      "You have unsaved edits in this editor. Joining the live session will show the room's text instead (a backup copy of your edits will be saved in this browser). Join anyway?",
+    )
+    if (!ok) return null
+    backupDraftBeforeJoin(
+      globalThis.localStorage,
+      location.pathname,
+      origDirty ? origBase : storedDraft.base,
+      origDirty ? origFullText : storedDraft.text,
+    )
   }
 
   const startRes = await fetch("/s/live/start", {
@@ -150,18 +240,47 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
     body: JSON.stringify({
       page,
       section,
-      text: ed.text(),
-      base: +(ed.form?.elements?.base?.value || 0),
+      sectionIndex,
+      key: roomKey,
+      text: origFullText,
+      base: +origBase,
     }),
   })
   if (!startRes.ok) throw new Error(await startRes.text() || "Failed to start live session.")
   const init = await startRes.json()
+
+  // 13.8: Even if started via toolbar button ("Live"), if an existing room was joined
+  // (created === false) and the user had unsaved edits that differ from the room text,
+  // back them up and confirm before replacing the editor view.
+  if (!init.created && (origDirty || hasStoredDraft) && !roomKey) {
+    const draftText = origDirty ? origFullText : storedDraft.text
+    const draftBase = origDirty ? origBase : storedDraft.base
+    const sameText = init.text === draftText || (init.section && draftText.includes(init.text))
+    if (!sameText) {
+      const ok = globalThis.confirm(
+        "A live session is already open on this page. Joining it will replace your unsaved edits in this view (a backup copy will be kept in this browser). Join anyway?",
+      )
+      if (!ok) return null
+      backupDraftBeforeJoin(globalThis.localStorage, location.pathname, draftBase, draftText)
+    }
+  } else if (hasStoredDraft && !roomKey) {
+    backupDraftBeforeJoin(globalThis.localStorage, location.pathname, storedDraft.base, storedDraft.text)
+  }
+
+  // Switch cleanly into plain Markdown mode so nested table/box widgets never collide with remote edits.
+  const tb = document.getElementById("tb")
+  const modeBtn = document.getElementById("mode")
+  if (tb && modeBtn && !tb.classList.contains("plain")) {
+    modeBtn.click()
+  }
 
   const clientID = "c" + Math.random().toString(36).slice(2, 10)
   const ot = new LiveOTClient(ChangeSet, init.version, clientID)
   const remoteAnn = Transaction.userEvent.of("live.remote")
   let closed = false
   let pushing = false
+  let pushBlocked = false
+  let lastPushErr = ""
 
   // ---- Remote cursor decorations (color + visible name flag)
   class CaretWidget extends WidgetType {
@@ -265,10 +384,37 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
   const detailsEl = document.getElementById("details")
   const prevDetailsHidden = detailsEl ? detailsEl.hidden : false
   if (detailsEl) detailsEl.hidden = true
-  const teardown = (statusText, skipLeave = false) => {
+
+  // 13.5: During a live session, intercept normal form Save / Publish / Ctrl+S so both
+  // save the live version instead of submitting a section fragment to /w/<page>.
+  const onFormSubmit = e => {
+    if (closed) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    saveVersion(false)
+  }
+  ed.form?.addEventListener("submit", onFormSubmit, true)
+
+  const restoreFullPage = async () => {
+    try {
+      const r = await fetch(`/w/${encodeURIComponent(init.page).replaceAll("%20", "_")}?raw`, { cache: "no-store" })
+      if (r.ok) {
+        const rev = (r.headers.get("ETag") || "").replaceAll('"', "") || origBase
+        const fullText = await r.text()
+        ed.put(rev, fullText)
+        ed.clean()
+        return
+      }
+    } catch {}
+    ed.put(origBase, origFullText)
+    if (!origDirty) ed.clean()
+  }
+
+  const teardown = async (statusText, { skipLeave = false, restorePage = false } = {}) => {
     if (closed) return
     closed = true
     clearTimeout(cursorTimer)
+    ed.form?.removeEventListener("submit", onFormSubmit, true)
     if (es) { es.close(); es = null }
     if (!skipLeave) {
       fetch("/s/live/cursor", {
@@ -281,22 +427,52 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
     view.dispatch({ effects: liveCompartment.reconfigure([]) })
     if (detailsEl) detailsEl.hidden = prevDetailsHidden
     bar.remove()
+    if (restorePage) {
+      await restoreFullPage()
+      view.focus()
+    }
     if (statusText && ed.status) ed.status.textContent = statusText
     if (onClose) onClose()
   }
 
   const saveVersion = async (endRoom) => {
+    // 13.7: Never save while edits are unsent or refused!
+    if (ot.hasUnsent() && !pushBlocked) {
+      await flushPush()
+    }
+    if (ot.hasUnsent()) {
+      const why = lastPushErr || "changes have not finished syncing"
+      const m = `Not saved: ${why}`
+      msgEl.textContent = m
+      if (ed.status) ed.status.textContent = m
+      return
+    }
     msgEl.textContent = endRoom ? "Saving & ending…" : "Saving version…"
     const r = await fetch("/s/live/save", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ key: init.key, close: endRoom }),
     })
-    if (!r.ok) { msgEl.textContent = await r.text() || "Save failed."; return }
+    if (!r.ok) {
+      const errTxt = (await r.text()).trim() || "Save failed."
+      msgEl.textContent = errTxt
+      if (ed.status) ed.status.textContent = errTxt
+      return
+    }
     const d = await r.json()
+    try { localStorage.removeItem("draft-live:" + init.key) } catch {}
     ed.clean()
+    if (d.held) {
+      msgEl.textContent = "Edit sent for review."
+      if (endRoom) {
+        await teardown("Edit sent for review.", { skipLeave: true })
+        if (d.url) location = d.url
+      }
+      return
+    }
+    if (d.section) titleEl.textContent = `Live · § ${d.section}`
     if (endRoom) {
-      teardown(`Live session saved as revision #${d.rev}.`, true)
+      await teardown(`Live session saved as revision #${d.rev}.`, { skipLeave: true })
       if (d.url) location = d.url
     } else {
       msgEl.textContent = `Saved rev #${d.rev}`
@@ -345,13 +521,12 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
 
   const saveBtn = mkBtn("Save this version", () => saveVersion(false), "prim")
   const endBtn = mkBtn("End & save", () => saveVersion(true))
-  const leaveBtn = mkBtn("Leave", () => teardown("Left live session (unsaved edits preserved as a suggested draft)."))
-  leaveBtn.title = "Leave live session — unsaved edits stay preserved as a suggested draft"
+  const leaveBtn = mkBtn("Leave", () => teardown("Left live session (unsaved edits preserved as a suggested draft).", { restorePage: true }))
+  leaveBtn.title = "Leave live session — restores the full page here; unsaved edits stay preserved as a suggested draft"
   acts.append(saveBtn, undoBtn, redoBtn, histBtn, endBtn, leaveBtn, histPop)
   bar.append(meta, acts)
   document.getElementById("cm")?.before(bar)
 
-  // Replace editor text with authoritative room text & install OT + cursor extensions.
   const applyRemote = (changes, author = "teammate") => {
     if (!changes || changes.empty) return
     recentLog.record(author, changes, view.state.doc)
@@ -377,6 +552,22 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
     renderRecent()
   }
 
+  const catchUpSteps = async () => {
+    const r = await fetch(`/s/live/state?key=${encodeURIComponent(init.key)}&since=${ot.version}`)
+    if (!r.ok) return
+    const s = await r.json()
+    if (Array.isArray(s.steps)) {
+      const who = s.steps.map(x => x.author).filter(Boolean).slice(-1)[0] || "teammate"
+      applyRemote(ot.receiveSteps(s.steps), who)
+      if (ot.needsSync) await resyncFull()
+    } else if (typeof s.text === "string") {
+      ot.reset(s.version)
+      recentLog.clear()
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: s.text }, annotations: [remoteAnn, Transaction.addToHistory.of(false)] })
+      renderRecent()
+    }
+  }
+
   const sendCursor = () => {
     if (closed) return
     const sel = view.state.selection.main
@@ -388,10 +579,11 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
   }
 
   const flushPush = async () => {
-    if (closed || pushing) return
+    if (closed || pushing || pushBlocked) return
     const payload = ot.nextToSend()
     if (!payload) return
     pushing = true
+    let networkErr = false
     try {
       const r = await fetch("/s/live/push", {
         method: "POST",
@@ -400,33 +592,48 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
       })
       if (r.ok) {
         const d = await r.json()
-        ot.ack(d.version)
+        ot.ack(d.version, payload.seq)
+        lastPushErr = ""
         msgEl.textContent = ""
       } else if (r.status === 409) {
         const d = await r.json()
         const who = (d.steps || []).map(s => s.author).filter(Boolean).slice(-1)[0] || "teammate"
         const delta = ot.handleConflict(d.steps || [])
         applyRemote(delta, who)
+        if (ot.needsSync) await catchUpSteps()
       } else if (r.status === 410) {
         await resyncFull()
       } else if (r.status === 404) {
-        teardown("Live session ended.")
+        await teardown("Live session ended.", { skipLeave: true, restorePage: true })
         return
+      } else {
+        // 13.7: Surface refusal clearly, keep unsent edits & local backup, and stop
+        // spinning until the user modifies the text (so Save cannot silently drop edits).
+        const errTxt = (await r.text()).trim() || `Edit refused (${r.status}).`
+        ot.rejectInflight(payload.seq)
+        pushBlocked = true
+        lastPushErr = errTxt
+        msgEl.textContent = errTxt
+        if (ed.status) ed.status.textContent = errTxt
+        try { localStorage.setItem("draft-live:" + init.key, view.state.doc.toString()) } catch {}
       }
     } catch {
-      // Transient network blip: requeue inflight cleanly and retry in 1s.
-      ot.handleConflict([])
+      // Transient network blip: keep the SAME seq so retry is idempotent (13.10).
+      networkErr = true
+      ot.onNetworkError(payload.seq)
+      lastPushErr = "Reconnecting…"
       msgEl.textContent = "Reconnecting…"
       setTimeout(() => flushPush(), 1000)
     } finally {
       pushing = false
-      if (!closed && ot.pending && !ot.pending.empty) flushPush()
+      if (!closed && !pushBlocked && !networkErr && ot.hasUnsent()) flushPush()
     }
   }
 
   const listener = EditorView.updateListener.of(u => {
     if (closed) return
     if (u.docChanged && !u.transactions.every(tr => tr.annotation(Transaction.userEvent) === "live.remote")) {
+      pushBlocked = false
       for (const tr of u.transactions) {
         if (tr.docChanged && tr.annotation(Transaction.userEvent) !== "live.remote") {
           const ev = tr.annotation(Transaction.userEvent) || ""
@@ -444,6 +651,9 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
     }
   })
 
+  // 13.6: Clear ed's separate YAML head box via ed.put(base, "") BEFORE loading init.text
+  // into CodeMirror, so a whole-page room never doubles its `---` frontmatter!
+  ed.put(init.baseRev, "")
   view.dispatch({
     changes: { from: 0, to: view.state.doc.length, insert: init.text },
     annotations: [remoteAnn, Transaction.addToHistory.of(false)],
@@ -452,16 +662,18 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
       setCursorsEffect.of(init.cursors || []),
     ],
   })
+  ed.clean()
   updateChips(init.cursors, init.authors)
   sendCursor()
 
   // Subscribe to SSE updates
   es = new EventSource(`/s/live/events?key=${encodeURIComponent(init.key)}`)
-  es.addEventListener("step", e => {
+  es.addEventListener("step", async e => {
     if (closed) return
     const st = JSON.parse(e.data)
     const delta = ot.receiveSteps([st])
     applyRemote(delta, st.author || "teammate")
+    if (ot.needsSync) await catchUpSteps()
   })
   es.addEventListener("cursor", e => {
     if (closed) return
@@ -471,43 +683,32 @@ export async function startLiveSession({ ed, CM, page, section = "", onClose }) 
   })
   es.addEventListener("saved", e => {
     const d = JSON.parse(e.data)
-    ed.clean()
+    if (d.section) titleEl.textContent = `Live · § ${d.section}`
+    if (!ot.hasUnsent()) ed.clean()
     msgEl.textContent = `Saved rev #${d.rev} by ${d.by}`
   })
   es.addEventListener("closed", e => {
     const d = JSON.parse(e.data)
-    ed.clean()
-    teardown(`Live session ended by ${d.by} (rev #${d.rev}).`, true)
+    if (!ot.hasUnsent()) ed.clean()
+    const msg = d.deleted ? "Page deleted by a moderator; live session closed." : `Live session ended by ${d.by} (rev #${d.rev}).`
+    teardown(msg, { skipLeave: true, restorePage: !d.deleted })
   })
   es.addEventListener("discarded", e => {
     const d = JSON.parse(e.data)
-    teardown(`Live draft discarded by ${d.by}.`, true)
+    teardown(`Live draft discarded by ${d.by}.`, { skipLeave: true, restorePage: true })
   })
   es.addEventListener("ready", async e => {
     const d = JSON.parse(e.data)
     updateChips(d.cursors, d.authors)
-    if (d.version > ot.version) {
-      const r = await fetch(`/s/live/state?key=${encodeURIComponent(init.key)}&since=${ot.version}`)
-      if (r.ok) {
-        const s = await r.json()
-        if (s.steps) {
-          const who = s.steps.map(x => x.author).filter(Boolean).slice(-1)[0] || "teammate"
-          applyRemote(ot.receiveSteps(s.steps), who)
-        } else if (typeof s.text === "string") {
-          ot.reset(s.version)
-          recentLog.clear()
-          view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: s.text }, annotations: [remoteAnn, Transaction.addToHistory.of(false)] })
-          renderRecent()
-        }
-      }
-    }
+    if (d.version > ot.version) await catchUpSteps()
   })
 
-  window.addEventListener("pagehide", () => teardown(), { once: true })
+  window.addEventListener("pagehide", () => teardown("", { restorePage: false }), { once: true })
 
   return {
     key: init.key,
     focusBar: () => bar.scrollIntoView({ behavior: "smooth", block: "nearest" }),
-    leave: () => teardown("Left live session (unsaved edits preserved as a suggested draft)."),
+    leave: () => teardown("Left live session (unsaved edits preserved as a suggested draft).", { restorePage: true }),
+    save: () => saveVersion(false),
   }
 }
