@@ -135,6 +135,16 @@ func TestPatrolPage(t *testing.T) {
 	if b, _ := accountState(st.r, "bad"); b {
 		t.Error("a moderator blocked")
 	}
+	// The history doesn't call an account blocked that isn't.
+	st.w.Exec(`insert into users values('odd','x',0)`)
+	m, _, _ := st.save("Mixed", "good\n", "ann", "", 0)
+	st.save("Mixed", "good\nbad\n", "odd", "", m.Rev)
+	ask("mod", "POST", "do=clean&name=odd&page=1")
+	var who, comment string
+	st.r.QueryRow(`select r.author,r.comment from revisions r join pages p on p.id=r.page where p.title='Mixed' order by r.id desc limit 1`).Scan(&who, &comment)
+	if who != "mod" || comment != "Took out edits during a clean-up" {
+		t.Errorf("%q: %q", who, comment)
+	}
 	account := func(who, do string) int {
 		r := httptest.NewRequest("POST", "/s/accounts", strings.NewReader("name="+do))
 		r.Header.Set("Authorization", "Bearer "+keys[who])

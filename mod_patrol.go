@@ -606,7 +606,7 @@ func cleanPage(tx *sql.Tx, name string, u *User, page int64, ready *rejoined, c 
 		return err
 	}
 	if text != now || l[len(l)-1].bad {
-		if err = putBack(tx, p, text, u.Name, "Took out edits by a blocked account"); err != nil {
+		if err = putBack(tx, p, text, u.Name, "Took out edits during a clean-up"); err != nil {
 			return err
 		}
 		c.Restored++
