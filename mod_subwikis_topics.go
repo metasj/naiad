@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"math"
@@ -12,6 +13,37 @@ import (
 	"strings"
 	"sync"
 )
+
+type concordanceRecord struct {
+	Topic     string              `json:"topic"`
+	Canonical string              `json:"canonical"`
+	Mode      string              `json:"mode"`
+	Sources   []concordanceSource `json:"sources"`
+}
+
+type concordanceSource struct {
+	Subwiki  string  `json:"subwiki"`
+	Title    string  `json:"title"`
+	Bare     string  `json:"bare"`
+	Lang     string  `json:"lang"`
+	License  string  `json:"license"`
+	Bytes    int     `json:"bytes"`
+	Salience float64 `json:"salience"`
+	Date     string  `json:"date"`
+	Brief    string  `json:"brief"`
+}
+
+func coldConcordance(s *Store, topic string) (concordanceRecord, bool) {
+	_, raw, ok := coldGetRaw(s, "d:concordance/"+fold(topic))
+	if !ok || raw == "" {
+		return concordanceRecord{}, false
+	}
+	var rec concordanceRecord
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil || len(rec.Sources) == 0 {
+		return concordanceRecord{}, false
+	}
+	return rec, true
+}
 
 // ---- Topic overviews
 //
@@ -196,7 +228,9 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 			return kept, "", nil
 		}
 	}
+	hotSeen := map[string]bool{}
 	for _, p := range pages {
+		hotSeen[fold(p.Title)] = true
 		if p.Text, _, err = s.text(p.Rev); err != nil {
 			return nil, "", err
 		}
@@ -219,6 +253,44 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 			o.Topic = x.Name
 		}
 		o.L = append(o.L, x)
+	}
+	if conc, ok := coldConcordance(s.Store, title); ok {
+		if conc.Canonical != "" && fold(conc.Canonical) == fold(title) {
+			o.Topic = conc.Canonical
+		}
+		for _, src := range conc.Sources {
+			if hotSeen[fold(src.Title)] || isNCLicense(src.License) {
+				continue
+			}
+			if p, err := s.find(src.Title); err == nil && p.Deleted {
+				continue
+			}
+			ct, cx, haveText := coldGetRaw(s.Store, src.Title)
+			if !haveText {
+				ct, cx = src.Title, src.Brief
+			}
+			p := &Page{Title: ct, Text: cx}
+			x, err := s.instance(all, p)
+			if err != nil {
+				return nil, "", err
+			}
+			if in, _ := within(all, ct); in == nil {
+				x.Place, x.At, x.Source = src.Subwiki, pageURL(src.Subwiki), true
+				if src.Bare != "" {
+					x.Name = src.Bare
+				}
+			}
+			if !haveText && src.Salience > 0 {
+				x.Salience = src.Salience
+			}
+			if x.Line == "" && src.Brief != "" {
+				x.Line = src.Brief
+			}
+			if len(src.Date) >= 4 {
+				x.Years = []string{src.Date[:4]}
+			}
+			o.L = append(o.L, x)
+		}
 	}
 	if len(o.L) == 0 {
 		if leadsTo == "" {
@@ -315,6 +387,9 @@ func (s *Server) instance(all []Subwiki, p *Page) (*instance, error) {
 	body = withoutNotes(body)
 	x.Words, x.Line = len(strings.Fields(plain(body))), firstSentence(lead(body))
 	x.Salience = salience(len(body))
+	if p.ID == 0 {
+		return x, nil
+	}
 	var err error
 	x.Years, err = s.years(p.ID)
 	return x, err

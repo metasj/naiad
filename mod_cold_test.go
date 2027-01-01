@@ -386,3 +386,123 @@ func TestColdNPK2CompressionLevelsAndValidation(t *testing.T) {
 	}
 }
 
+func TestColdConcordanceViewsEmbedAndProvenance(t *testing.T) {
+	dir := t.TempDir()
+
+	// Pack A: cold subwiki articles across Tier-1 (CC0, CC-BY-SA-3.0, CC-BY-SA-4.0), French, and Tier-2 (CC-BY-NC-SA-4.0).
+	pagesIn := filepath.Join(dir, "pages.jsonl")
+	pageEntries := []coldEntry{
+		{Title: "alpinelinux/QEMU", Text: "---\nsource_rev: rev42\nlicense: CC-BY-SA-4.0\n---\n# QEMU\n\nAlpine Linux documents QEMU virtualization and KVM acceleration on lightweight hosts.\n"},
+		{Title: "nixos/QEMU", Text: "---\nsource_rev: rev99\nlicense: MIT\n---\n# QEMU\n\nNixOS provides declarative QEMU virtual machine modules and reproducible disk images.\n"},
+		{Title: "frwiki/QEMU", Text: "---\nsource_rev: rev7\nlicense: CC-BY-SA-3.0\n---\n# QEMU\n\nQEMU est un logiciel libre de virtualisation et d'emulation materielle.\n"},
+		{Title: "ncwiki/QEMU", Text: "---\nsource_rev: rev5\nlicense: CC-BY-NC-SA-4.0\n---\n# QEMU\n\nNon-commercial Tier-2 guide to QEMU that must stay isolated from Tier-1 open views.\n"},
+	}
+	var sp strings.Builder
+	for _, e := range pageEntries {
+		b, _ := json.Marshal(e)
+		sp.Write(b)
+		sp.WriteByte('\n')
+	}
+	os.WriteFile(pagesIn, []byte(sp.String()), 0o644)
+
+	// Pack B: separate Concordance index pack storing d:concordance/qemu (matching build_concordance_pack.py JSON).
+	concIn := filepath.Join(dir, "conc.jsonl")
+	concPayload := `{"topic":"qemu","canonical":"QEMU","mode":"composite","sources":[` +
+		`{"subwiki":"alpinelinux","title":"alpinelinux/QEMU","bare":"QEMU","lang":"en","license":"CC-BY-SA-4.0","bytes":1800,"salience":1.25,"date":"2026-12-01","brief":"Alpine Linux documents QEMU virtualization."},` +
+		`{"subwiki":"nixos","title":"nixos/QEMU","bare":"QEMU","lang":"en","license":"MIT","bytes":1600,"salience":1.20,"date":"2026-11-15","brief":"NixOS provides declarative QEMU virtual machine modules."},` +
+		`{"subwiki":"frwiki","title":"frwiki/QEMU","bare":"QEMU","lang":"fr","license":"CC-BY-SA-3.0","bytes":1400,"salience":1.14,"date":"2026-10-10","brief":"QEMU est un logiciel libre de virtualisation."},` +
+		`{"subwiki":"ncwiki","title":"ncwiki/QEMU","bare":"QEMU","lang":"en","license":"CC-BY-NC-SA-4.0","bytes":1500,"salience":1.17,"date":"2026-12-20","brief":"Non-commercial Tier-2 guide to QEMU."}` +
+		`]}`
+	cb, _ := json.Marshal(coldEntry{Title: "d:concordance/qemu", Text: concPayload})
+	os.WriteFile(concIn, append(cb, '\n'), 0o644)
+
+	packA := filepath.Join(dir, "packA")
+	packB := filepath.Join(dir, "packB")
+	if _, err := buildColdPacks(coldBuildOpts{Input: pagesIn, OutDir: packA, Name: "step-a-pages", NumShards: 2, BlockSize: 64}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := buildColdPacks(coldBuildOpts{Input: concIn, OutDir: packB, Name: "step-a-conc", NumShards: 2, BlockSize: 64}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mount BOTH packs via comma-separated -cold multi-mount!
+	pool, err := openColdPool(packA+","+packB, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, do := setup(t)
+	attachCold(s.Store, pool)
+	t.Cleanup(func() { stopCold(s.Store) })
+
+	// Seed only tiny charters in Hot SQLite (0 articles imported into hot.db).
+	mod := account(t, s, "steward", true)
+	for title, text := range map[string]string{
+		"alpinelinux": "---\nkind: published\ntitle: Alpine Linux Wiki\nlanguage: en\n---\nAlpine charter.\n",
+		"nixos":       "---\nkind: published\ntitle: NixOS Wiki\nlanguage: en\n---\nNixOS charter.\n",
+		"Newpedia":    "---\nkind: view\ntitle: Newpedia v.0 (Open Tier 1)\ndraws: \"*\"\nlicenses: [CC0-1.0, MIT, CC-BY-SA-3.0, CC-BY-SA-4.0, GFDL-1.3]\nlanguages: [en]\n---\nOpen English Tier-1 view.\n",
+		"NCResearch":  "---\nkind: view\ntitle: Tier 2 Research View\ndraws: \"*\"\nlicenses: [CC-BY-NC-SA-4.0]\nlanguages: [en]\n---\nOpt-in NC view.\n",
+	} {
+		w, body := do("PUT", "/w/"+title, mod, text, "If-Match", `"0"`)
+		if w.StatusCode != http.StatusNoContent {
+			t.Fatalf("charter PUT %s failed: %d %s", title, w.StatusCode, body)
+		}
+	}
+	var pagesBefore int
+	s.r.QueryRow(`select count(*) from pages`).Scan(&pagesBefore)
+
+	// 1. /QEMU compiles on-the-fly composite overview from cold Concordance (excludes Tier-2 NC, 0 SQLite writes).
+	w, body := do("GET", "/QEMU", "", "")
+	if w.StatusCode != http.StatusOK {
+		t.Fatalf("GET /QEMU failed: %d", w.StatusCode)
+	}
+	if !strings.Contains(body, "Alpine Linux Wiki") || !strings.Contains(body, "NixOS Wiki") || strings.Contains(body, "Non-commercial Tier-2 guide") {
+		t.Fatalf("/QEMU overview mismatch: alpine=%v nixos=%v leaked_nc=%v",
+			strings.Contains(body, "Alpine Linux Wiki"), strings.Contains(body, "NixOS Wiki"), strings.Contains(body, "Non-commercial Tier-2 guide"))
+	}
+
+	// 2. /w/Newpedia/QEMU (kind: view with draws:"*", Tier-1 licenses, en language) filters out frwiki AND ncwiki!
+	w, viewBody := do("GET", "/w/Newpedia/QEMU", "", "")
+	if w.StatusCode != http.StatusOK {
+		t.Fatalf("GET /w/Newpedia/QEMU failed: %d", w.StatusCode)
+	}
+	if !strings.Contains(viewBody, "Alpine Linux documents QEMU") || !strings.Contains(viewBody, "NixOS provides declarative QEMU") ||
+		strings.Contains(viewBody, "logiciel libre") || strings.Contains(viewBody, "Non-commercial Tier-2") {
+		t.Fatalf("/w/Newpedia/QEMU filtering failed: body=%s", viewBody[:min(len(viewBody), 600)])
+	}
+
+	// 3. /w/NCResearch/QEMU explicitly opts into CC-BY-NC-SA-4.0 and includes ncwiki.
+	w, ncBody := do("GET", "/w/NCResearch/QEMU", "", "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(ncBody, "Non-commercial Tier-2 guide") {
+		t.Fatalf("/w/NCResearch/QEMU opt-in NC view failed: %d", w.StatusCode)
+	}
+
+	// Verify ZERO SQLite writes occurred across all cold views & overviews!
+	var pagesAfter int
+	s.r.QueryRow(`select count(*) from pages`).Scan(&pagesAfter)
+	if pagesAfter != pagesBefore {
+		t.Fatalf("expected 0 SQLite page writes during cold views, got +%d", pagesAfter-pagesBefore)
+	}
+
+	// 4. Copy-on-Write provenance pre-seeding on single cold ?edit AND bare topic synthesis ?edit.
+	w, singleEdit := do("GET", "/w/alpinelinux/QEMU?edit", mod, "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(singleEdit, "derived_from: [alpinelinux/QEMU@rev42]") {
+		t.Fatalf("single cold ?edit missing derived_from provenance: code=%d", w.StatusCode)
+	}
+	w, synthEdit := do("GET", "/w/QEMU?edit", mod, "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(synthEdit, "derived_from:") || !strings.Contains(synthEdit, "license: CC-BY-SA-4.0") ||
+		!strings.Contains(synthEdit, "![[alpinelinux/QEMU]]") || strings.Contains(synthEdit, "ncwiki/QEMU") {
+		t.Fatalf("topic synthesis ?edit missing expected provenance/transclusions: code=%d", w.StatusCode)
+	}
+
+	// 5. Cold-aware mod_embed: Hot page transcluding ![[alpinelinux/QEMU]] renders live content from Cold pack!
+	w, _ = do("PUT", "/w/QEMU", mod, "---\nderived_from: [alpinelinux/QEMU@rev42]\nlicense: CC-BY-SA-4.0\n---\n# QEMU\n\n![[alpinelinux/QEMU]]\n", "If-Match", `"0"`)
+	if w.StatusCode != http.StatusNoContent {
+		t.Fatalf("Hot synthesis PUT failed: %d", w.StatusCode)
+	}
+	w, hotView := do("GET", "/w/QEMU", "", "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(hotView, "Alpine Linux documents QEMU virtualization") {
+		t.Fatalf("cold-aware mod_embed transclusion failed: code=%d", w.StatusCode)
+	}
+}
+
+

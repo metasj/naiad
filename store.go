@@ -45,6 +45,9 @@ type Store struct {
 	r, w *sql.DB
 }
 
+// coldGetRaw resolves a page from mounted cold packs when the cold module is compiled in.
+var coldGetRaw = func(s *Store, title string) (canonical, text string, ok bool) { return "", "", false }
+
 type Page struct {
 	ID, Name, Rev int64
 	Title, Text   string

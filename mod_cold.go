@@ -71,10 +71,27 @@ var (
 )
 
 func init() {
+	coldGetRaw = func(s *Store, title string) (string, string, bool) {
+		if s == nil {
+			return "", "", false
+		}
+		if p, err := s.find(title); err == nil && p.Deleted {
+			return "", "", false
+		}
+		pool := getCold(s)
+		if pool == nil {
+			return "", "", false
+		}
+		e, _, ok, err := pool.Get(title)
+		if err != nil || !ok {
+			return "", "", false
+		}
+		return e.Title, e.Text, true
+	}
 	register(Module{
 		Name: "cold",
 		Flags: func(f *flag.FlagSet) {
-			f.StringVar(&coldPathFlag, "cold", "", "cold pack directory or HTTP Range bucket URL (with manifest.json)")
+			f.StringVar(&coldPathFlag, "cold", "", "cold pack directory or HTTP Range URL (comma-separated for multiple packs)")
 			f.IntVar(&coldCacheFlag, "cold-cache", 32, "cold pack LRU cache size in MB")
 		},
 		Start: startCold,
@@ -289,6 +306,7 @@ type coldPool struct {
 	manifest coldManifest
 	shards   []*coldShard  // single-collection fast path
 	subs     []coldSubPool // multi-collection prefix-routed path (sorted longest prefix first)
+	mounts   []*coldPool   // comma-separated multi-pack mount path
 	cache    *coldLRU
 
 	lookups   atomic.Int64
@@ -299,6 +317,54 @@ type coldPool struct {
 }
 
 func openColdPool(root string, cacheMB int) (*coldPool, error) {
+	shared := newColdLRU(int64(max(1, cacheMB)) << 20)
+	if strings.Contains(root, ",") {
+		parts := strings.Split(root, ",")
+		parent := &coldPool{
+			root:  root,
+			cache: shared,
+			manifest: coldManifest{
+				Version: npkVersion,
+				Name:    "multi-mount",
+			},
+		}
+		var names []string
+		for _, rawPart := range parts {
+			part := strings.TrimSpace(rawPart)
+			if part == "" {
+				continue
+			}
+			child, err := openSingleColdPool(part, shared)
+			if err != nil {
+				parent.Close()
+				return nil, err
+			}
+			parent.mounts = append(parent.mounts, child)
+			if child.isHTTP {
+				parent.isHTTP = true
+			}
+			names = append(names, child.manifest.Name)
+			parent.manifest.NumShards += child.manifest.NumShards
+			parent.manifest.TotalEntries += child.manifest.TotalEntries
+			parent.manifest.TotalRawBytes += child.manifest.TotalRawBytes
+			parent.manifest.TotalPackBytes += child.manifest.TotalPackBytes
+			if parent.manifest.BlockSize == 0 {
+				parent.manifest.BlockSize = child.manifest.BlockSize
+			}
+		}
+		if len(parent.mounts) == 0 {
+			return nil, errors.New("cold manifest: empty mount list")
+		}
+		if len(parent.mounts) == 1 {
+			return parent.mounts[0], nil
+		}
+		parent.manifest.Name = strings.Join(names, "+")
+		return parent, nil
+	}
+	return openSingleColdPool(strings.TrimSpace(root), shared)
+}
+
+func openSingleColdPool(root string, cache *coldLRU) (*coldPool, error) {
 	isHTTP := strings.HasPrefix(root, "http://") || strings.HasPrefix(root, "https://")
 	var raw []byte
 	var err error
@@ -330,7 +396,7 @@ func openColdPool(root string, cacheMB int) (*coldPool, error) {
 		root:     strings.TrimRight(root, "/"),
 		isHTTP:   isHTTP,
 		manifest: m,
-		cache:    newColdLRU(int64(max(1, cacheMB)) << 20),
+		cache:    cache,
 	}
 	if len(m.Collections) > 0 {
 		for _, col := range m.Collections {
@@ -373,6 +439,9 @@ func openColdPool(root string, cacheMB int) (*coldPool, error) {
 }
 
 func (p *coldPool) Close() {
+	for _, m := range p.mounts {
+		m.Close()
+	}
 	for _, sh := range p.shards {
 		if sh != nil && sh.src != nil {
 			sh.src.Close()
@@ -476,7 +545,7 @@ func (sh *coldShard) indexRecSize() int {
 }
 
 func (sh *coldShard) readIndexLeaf(leaf int) ([]byte, error) {
-	key := fmt.Sprintf("I:%s:%d", sh.info.File, leaf)
+	key := fmt.Sprintf("I:%s/%s:%d", sh.pool.root, sh.info.File, leaf)
 	if v, ok := sh.pool.cache.get(key); ok {
 		return v.([]byte), nil
 	}
@@ -546,14 +615,14 @@ func (sh *coldShard) findHash(h uint64) ([]indexHit, error) {
 }
 
 func (sh *coldShard) readBlock(blockIdx uint32) ([]coldEntry, error) {
-	key := fmt.Sprintf("B:%s:%d", sh.info.File, blockIdx)
+	key := fmt.Sprintf("B:%s/%s:%d", sh.pool.root, sh.info.File, blockIdx)
 	if v, ok := sh.pool.cache.get(key); ok {
 		return v.([]coldEntry), nil
 	}
 	// Read 4 KB block-table page (cached) to get (offset, compLen).
 	recsPerPage := npkBlockPageBytes / npkBlockRecSize // 341
 	btPage := int(blockIdx) / recsPerPage
-	btKey := fmt.Sprintf("T:%s:%d", sh.info.File, btPage)
+	btKey := fmt.Sprintf("T:%s/%s:%d", sh.pool.root, sh.info.File, btPage)
 	var btBuf []byte
 	if v, ok := sh.pool.cache.get(btKey); ok {
 		btBuf = v.([]byte)
@@ -609,6 +678,20 @@ func (p *coldPool) shardFor(folded string, h uint64) (*coldShard, int) {
 
 func (p *coldPool) Get(title string) (coldEntry, int, bool, error) {
 	p.lookups.Add(1)
+	if len(p.mounts) > 0 {
+		for _, m := range p.mounts {
+			e, sid, ok, err := m.Get(title)
+			if err != nil {
+				return coldEntry{}, sid, false, err
+			}
+			if ok {
+				p.hits.Add(1)
+				return e, sid, true, nil
+			}
+		}
+		p.misses.Add(1)
+		return coldEntry{}, -1, false, nil
+	}
 	f := fold(title)
 	if f == "" {
 		p.misses.Add(1)
@@ -643,6 +726,15 @@ func (p *coldPool) Has(folded string) (bool, error) {
 	if folded == "" {
 		return false, nil
 	}
+	if len(p.mounts) > 0 {
+		for _, m := range p.mounts {
+			ok, err := m.Has(folded)
+			if err != nil || ok {
+				return ok, err
+			}
+		}
+		return false, nil
+	}
 	h := coldHash(folded)
 	sh, _ := p.shardFor(folded, h)
 	if sh == nil {
@@ -650,6 +742,22 @@ func (p *coldPool) Has(folded string) (bool, error) {
 	}
 	hits, err := sh.findHash(h)
 	return len(hits) > 0, err
+}
+
+func (p *coldPool) totalHTTPReqs() int64 {
+	n := p.httpReqs.Load()
+	for _, m := range p.mounts {
+		n += m.totalHTTPReqs()
+	}
+	return n
+}
+
+func (p *coldPool) totalHTTPBytes() int64 {
+	n := p.httpBytes.Load()
+	for _, m := range p.mounts {
+		n += m.totalHTTPBytes()
+	}
+	return n
 }
 
 // ---- Module hooks
@@ -733,20 +841,169 @@ func coldExist(s *Store, names []string, have map[string]bool) error {
 	return nil
 }
 
+// coldConcEntry mirrors the JSON payload stored at d:concordance/<folded_topic> by build_concordance_pack.py.
+type coldConcEntry struct {
+	Topic     string           `json:"topic"`
+	Canonical string           `json:"canonical"`
+	Mode      string           `json:"mode"`
+	Sources   []coldConcSource `json:"sources"`
+}
+
+type coldConcSource struct {
+	Subwiki  string  `json:"subwiki"`
+	Title    string  `json:"title"`
+	Bare     string  `json:"bare"`
+	Lang     string  `json:"lang"`
+	License  string  `json:"license"`
+	Bytes    int     `json:"bytes"`
+	Salience float64 `json:"salience"`
+	Date     string  `json:"date"`
+	Brief    string  `json:"brief"`
+}
+
+// compatibleLicense computes the most restrictive compatible license across combined open sources.
+func compatibleLicense(licenses []string) string {
+	var hasNC, hasSA4, hasSA3, hasGFDL, hasBY, hasPermissive bool
+	for _, raw := range licenses {
+		l := strings.ToUpper(strings.TrimSpace(raw))
+		switch {
+		case strings.Contains(l, "NC"):
+			hasNC = true
+		case strings.Contains(l, "CC-BY-SA-4"):
+			hasSA4 = true
+		case strings.Contains(l, "CC-BY-SA-3") || strings.Contains(l, "CC-BY-SA"):
+			hasSA3 = true
+		case strings.Contains(l, "GFDL"):
+			hasGFDL = true
+		case strings.Contains(l, "CC-BY"):
+			hasBY = true
+		case l == "CC0-1.0" || l == "CC0" || l == "MIT" || strings.Contains(l, "PUBLIC DOMAIN") || strings.HasPrefix(l, "PD"):
+			hasPermissive = true
+		}
+	}
+	switch {
+	case hasNC:
+		return "CC-BY-NC-SA-4.0"
+	case hasSA4 || (hasSA3 && hasGFDL):
+		return "CC-BY-SA-4.0"
+	case hasSA3:
+		return "CC-BY-SA-3.0"
+	case hasGFDL:
+		return "GFDL-1.3"
+	case hasBY:
+		return "CC-BY-4.0"
+	case hasPermissive:
+		return "CC0-1.0"
+	default:
+		return ""
+	}
+}
+
+func frontmatterField(head, key string) string {
+	want := strings.ToLower(key) + ":"
+	for _, ln := range strings.Split(head, "\n") {
+		trim := strings.TrimSpace(ln)
+		if strings.HasPrefix(strings.ToLower(trim), want) {
+			return strings.Trim(strings.TrimSpace(trim[len(want):]), `"'`)
+		}
+	}
+	return ""
+}
+
+// seedColdEditProvenance adds derived_from: [<title>@<rev|cold>] (and compatible license if absent)
+// when opening ?edit on an immutable cold page for Copy-on-Write promotion into Hot SQLite.
+func seedColdEditProvenance(title, text string) string {
+	head, body := split(text)
+	if frontmatterField(head, "derived_from") != "" {
+		return text
+	}
+	rev := frontmatterField(head, "source_rev")
+	if rev == "" {
+		rev = "cold"
+	}
+	derived := fmt.Sprintf("derived_from: [%s@%s]", title, rev)
+	if head == "" {
+		return "---\n" + derived + "\n---\n" + body
+	}
+	return "---\n" + strings.TrimRight(head, "\n") + "\n" + derived + "\n---\n" + body
+}
+
+// synthesizeConcordanceDraft builds an editable Hot synthesis starter from a cold d:concordance/<topic> entry.
+func synthesizeConcordanceDraft(title string, conc coldConcEntry) string {
+	var derived []string
+	var lics []string
+	var transclusions []string
+	for _, src := range conc.Sources {
+		if strings.Contains(strings.ToUpper(src.License), "NC") {
+			continue // keep Tier-2 NC out of default Tier-1 synthesis drafts
+		}
+		ref := src.Date
+		if ref == "" {
+			ref = "cold"
+		}
+		derived = append(derived, fmt.Sprintf("%s@%s", src.Title, ref))
+		if src.License != "" {
+			lics = append(lics, src.License)
+		}
+		transclusions = append(transclusions, fmt.Sprintf("![[%s]]", src.Title))
+		if len(derived) >= 8 {
+			break
+		}
+	}
+	if len(derived) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("---\n")
+	sb.WriteString("derived_from: [" + strings.Join(derived, ", ") + "]\n")
+	if lic := compatibleLicense(lics); lic != "" {
+		sb.WriteString("license: " + lic + "\n")
+	}
+	sb.WriteString("---\n")
+	canon := conc.Canonical
+	if canon == "" {
+		canon = title
+	}
+	sb.WriteString("# " + canon + "\n\n")
+	for _, tr := range transclusions {
+		sb.WriteString(tr + "\n\n")
+	}
+	return sb.String()
+}
+
 func coldMissing(s *Server, w http.ResponseWriter, r *http.Request, title string) bool {
 	pool := getCold(s.Store)
 	if pool == nil {
 		return false
 	}
+	q := r.URL.Query()
 	entry, sid, ok, err := pool.Get(title)
 	if err != nil {
 		log.Printf("cold lookup %q: %v", title, err)
 		return false
 	}
 	if !ok {
+		// On explicit ?edit of a bare topic, pre-populate a Copy-on-Write synthesis draft from d:concordance/<topic>.
+		if q.Has("edit") && !strings.Contains(title, "/") {
+			if ce, csid, cok, cerr := pool.Get("d:concordance/" + fold(title)); cerr == nil && cok {
+				u := s.user(r)
+				if u == nil {
+					next := r.URL.EscapedPath() + "?edit"
+					http.Redirect(w, r, "/s/login?next="+url.QueryEscape(next), http.StatusSeeOther)
+					return true
+				}
+				var conc coldConcEntry
+				if json.Unmarshal([]byte(ce.Text), &conc) == nil {
+					if draft := synthesizeConcordanceDraft(title, conc); draft != "" {
+						p := &Page{Title: title, Text: draft}
+						s.html(w, r, "edit", p.Title, map[string]any{"P": p, "Base": int64(0), "Cold": true, "ColdShard": csid})
+						return true
+					}
+				}
+			}
+		}
 		return false
 	}
-	q := r.URL.Query()
 	if clean := pageURL(entry.Title); clean != pageURL(title) && !q.Has("raw") {
 		if r.URL.RawQuery != "" {
 			clean += "?" + r.URL.RawQuery
@@ -783,7 +1040,8 @@ func coldMissing(s *Server, w http.ResponseWriter, r *http.Request, title string
 			http.Redirect(w, r, "/s/login?next="+url.QueryEscape(next), http.StatusSeeOther)
 			return true
 		}
-		s.html(w, r, "edit", p.Title, map[string]any{"P": p, "Base": int64(0), "Cold": true, "ColdShard": sid})
+		editPage := &Page{Title: p.Title, Text: seedColdEditProvenance(p.Title, p.Text)}
+		s.html(w, r, "edit", editPage.Title, map[string]any{"P": editPage, "Base": int64(0), "Cold": true, "ColdShard": sid})
 		return true
 	case q.Has("history"):
 		s.html(w, r, "history", "History: "+p.Title, map[string]any{"P": p, "Rows": nil, "Cold": true, "ColdShard": sid})
@@ -836,8 +1094,8 @@ func coldRoutes(s *Server, m *http.ServeMux) {
 			data["Lookups"] = p.lookups.Load()
 			data["Hits"] = p.hits.Load()
 			data["Misses"] = p.misses.Load()
-			data["HTTPReqs"] = p.httpReqs.Load()
-			data["HTTPBytes"] = p.httpBytes.Load()
+			data["HTTPReqs"] = p.totalHTTPReqs()
+			data["HTTPBytes"] = p.totalHTTPBytes()
 		}
 		s.html(w, r, "cold", "Cold packs", data)
 	})
@@ -856,8 +1114,8 @@ func coldRoutes(s *Server, m *http.ServeMux) {
 			"lookups":    p.lookups.Load(),
 			"hits":       p.hits.Load(),
 			"misses":     p.misses.Load(),
-			"http_reqs":  p.httpReqs.Load(),
-			"http_bytes": p.httpBytes.Load(),
+			"http_reqs":  p.totalHTTPReqs(),
+			"http_bytes": p.totalHTTPBytes(),
 		})
 	})
 	m.HandleFunc("GET /s/cold/lookup", func(w http.ResponseWriter, r *http.Request) {
