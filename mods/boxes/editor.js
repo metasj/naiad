@@ -5,36 +5,17 @@ import {hooks} from "../../ed/hooks.js"
 import {inline} from "../../ed/blocks.js"
 import {suggest} from "../../ed/links.js"
 import {open, close, button, oneLine, el} from "../../ed/popup.js"
+import {TOP, kindOf, after, parse, write, linkLabel, cleanLabel} from "./rows.js"
 import "./editor.css"
 
-const BOX=/^ {0,3}> ?\[!(infobox|navbox)\][+-]?[ \t]*(.*)$/i, OTHER=/^ {0,3}> ?(\||# |#{3,6} )/, QUOTED=/^ {0,3}> ?/, NAV=/^!\[\[([^\]|#\n]+)\]\]\s*$/, PIC=/\.(jpe?g|png|gif|webp|svg|tiff?)$/i
-const TOP=["title","image","caption"]
-
-const kindOf=t=>(t.match(BOX)||[])[1]?.toLowerCase()
-// The number of the line after the box that starts at line i. line(k) gives a line, or undefined after the last one.
-function after(line,i){let k=i+1;for(let t;(t=line(k))!==undefined&&QUOTED.test(t);k++);return k}
-
-// Rows as {role, label, value}, as on the server (mod_boxes.go).
-function parse(text){
-  const all=text.split("\n"), l=all.slice(0,after(k=>all[k],0)), top=l[0].match(BOX), rows=[]
-  if(top[2].trim()) rows.push({role:"title",label:"",value:top[2].trim()})
-  for(let t of l.slice(1)){t=t.replace(QUOTED,"")
-    if(!t.trim())continue
-    const s=t.match(/^\s*## (.*)$/); if(s){rows.push({role:"section",label:"",value:s[1].trim()});continue}
-    const m=t.match(/^([^:[]+):(?:\s+(.*))?$/), k=m&&m[1].trim()
-    if(!k) rows.push({role:"wide",label:"",value:t.trim()})
-    else if(TOP.includes(k)) rows.push({role:k,label:"",value:(m[2]||"").trim()})
-    else rows.push({role:"field",label:k,value:(m[2]||"").trim()})}
-  return {kind:kindOf(l[0]),rows}
-}
-const write=(kind,rows)=>[`> [!${kind}] ${rows.find(r=>r.role=="title")?.value||""}`.trimEnd(),...rows.filter(r=>r.role!="title").map(r=>r.role=="section"?"## "+r.value:r.role=="wide"?r.value:`${r.role=="field"?r.label:r.role}: ${r.value}`.trimEnd()).map(t=>"> "+t)].join("\n")
+const OTHER=/^ {0,3}> ?(\||# |#{3,6} )/, NAV=/^!\[\[([^\]|#\n]+)\]\]\s*$/, PIC=/\.(jpe?g|png|gif|webp|svg|tiff?)$/i
 
 function draw(d,text,show){
   const {kind,rows}=parse(text), t=el("table"); d.className="box opens "+kind
   const full=rows.filter(r=>r.value)
   for(const [i,r] of full.entries()){if(r.role=="section"&&(!full[i+1]||full[i+1].role=="section"))continue
     const tr=t.appendChild(el("tr")), c=el(r.role=="title"||r.role=="section"?"th":"td",r.role)
-    if(r.role=="field")tr.append(el("th","",r.label));else c.colSpan=2
+    if(r.role=="field"){const th=tr.appendChild(el("th"));if(linkLabel(r.label))show(r.label,th);else th.textContent=r.label}else c.colSpan=2
     tr.append(c)
     const img=r.role=="image"&&r.value.match(/^!?\[\[([^\]|]+)/)
     if(img){const i=el("img");i.src="/f/"+encodeURIComponent(img[1])+"?w=480";i.alt=img[1];c.append(i)}else show(r.value,c)}
@@ -115,7 +96,7 @@ function form(rect,kind,rows,{save,drop,back,note}){
   let busy=false
   const go=async()=>{if(busy)return;const out=[]
     for(const r of list.children){let v=oneLine(r.v.value);const role=r.role_;if(role=="image"&&v)v=`![[${v}]]`
-      const k=r.k&&oneLine(r.k.value).replace(/[:[\]]/g,"").trim()
+      const k=r.k&&cleanLabel(r.k.value)
       if(role=="field"){if(!k&&!v)continue;if(!k){out.push({role:"wide",value:v});continue}
         out.push({role,label:TOP.includes(k)?k[0].toUpperCase()+k.slice(1):k,value:v})}
       else if(v)out.push({role,label:"",value:v})}

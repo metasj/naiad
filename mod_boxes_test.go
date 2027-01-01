@@ -65,3 +65,26 @@ func TestQuotedBoxes(t *testing.T) {
 		t.Errorf("%q", b)
 	}
 }
+
+func TestBoxLinkLabels(t *testing.T) {
+	s, _ := setup(t)
+	if _, _, err := s.save("Members", "# Members\n", "ann", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	h, err := s.render("> [!infobox] Club\n> [[Members]]: Yes\n> [[Members#Founders|Members: founders]]: 3\n> [[Unknown|<new>]]: No\n> [[t:Club|Club]] : Local\n> Seats: 40\n> https://example.org\n> [[Members]]:not a field\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`<th scope="row"><a href="/w/Members">Members</a></th><td>Yes</td>`,
+		`<th scope="row"><a href="/w/Members#Founders">Members: founders</a></th><td>3</td>`,
+		`<th scope="row"><a href="/w/Unknown" class="new">&lt;new&gt;</a></th><td>No</td>`,
+		`<th scope="row"><a href="/t/Club" class="new">Club</a></th><td>Local</td>`,
+		`<th scope="row">Seats</th><td>40</td>`,
+		`<td colspan="2" class="wide"><a href="/w/Members">Members</a>:not a field</td>`,
+	} {
+		if !strings.Contains(string(h), want) {
+			t.Errorf("missing %s in\n%s", want, h)
+		}
+	}
+}
