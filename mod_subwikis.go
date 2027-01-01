@@ -106,7 +106,7 @@ func init() {
 				return Refused(w.Shown() + " is a view of other works and has no pages of its own.")
 			}
 			if w != nil && w.Source {
-				if was == 0 && !(u.Moderator && mayAdd(p)) && !isListed(tx, p.Title) {
+				if was == 0 && !(u.Moderator && mayAdd(p)) && !isListed(tx, p.Title) && !coldHasTitle(p.Title) {
 					return Refused("Pages of " + w.Name + " are only added in bulk, from a source.")
 				}
 				if err = w.refuses(u); err != nil {
@@ -1039,10 +1039,10 @@ func showInView(s *Server, w http.ResponseWriter, r *http.Request, title string)
 				x.Called = src.Bare
 			}
 			leadText := src.Brief
-			if _, rawText, ok := coldGetRaw(s.Store, src.Title); ok {
-				_, body := split(rawText)
-				if l := lead(body); l != "" {
-					leadText = l
+			if leadText == "" {
+				if _, rawText, ok := coldGetRaw(s.Store, src.Title); ok {
+					_, body := split(rawText)
+					leadText = lead(withoutNotes(body))
 				}
 			}
 			if leadText != "" {
@@ -1099,7 +1099,7 @@ func subwikiData(s *Server, r *http.Request, u *User, page string, d map[string]
 	}
 	if in != nil {
 		d["Subwiki"], d["Keeps"] = in, in.Source
-		d["Fixed"] = in.View || in.Source && (p.ID == 0 || u != nil && in.refuses(u) != nil)
+		d["Fixed"] = in.View || in.Source && ((p.ID == 0 && d["Cold"] != true) || u != nil && in.refuses(u) != nil)
 		d["Title"] = in.plainBare(bare) + " · " + in.Shown()
 	} else if w := named(all, p.Title); w != nil {
 		d["Charter"], d["CharterName"], d["IsView"] = p.Title, w.Shown(), w.View
@@ -1119,25 +1119,45 @@ func subwikiData(s *Server, r *http.Request, u *User, page string, d map[string]
 		}
 	}
 	if page == "view" && !isContents(p.Title) && fold(p.Title) != "index" { // the front page is not about a subject
-		titles, err := s.sameTitle(all, in.plainBare(bare))
+		topic := in.plainBare(bare)
+		titles, err := s.sameTitle(all, topic)
 		if err != nil {
 			return err
 		}
 		type also struct{ Name, Title string }
 		var l []also
+		seen := map[string]bool{fold(p.Title): true}
 		for _, t := range titles {
-			if w, _ := within(all, t); t == p.Title {
+			if seen[fold(t)] {
 				continue
-			} else if w != nil {
+			}
+			seen[fold(t)] = true
+			if w, _ := within(all, t); w != nil {
 				l = append(l, also{w.Shown(), t})
 			} else if named(all, t) == nil {
 				l = append(l, also{"a page of its own", t})
 			}
 		}
+		if conc, ok := coldConcordance(s.Store, topic); ok {
+			for _, src := range conc.Sources {
+				if seen[fold(src.Title)] || isNCLicense(src.License) {
+					continue
+				}
+				if hp, err := s.find(src.Title); err == nil && hp.Deleted {
+					continue
+				}
+				seen[fold(src.Title)] = true
+				place := src.Subwiki
+				if w := named(all, src.Subwiki); w != nil {
+					place = w.Shown()
+				}
+				l = append(l, also{place, src.Title})
+			}
+		}
 		if c, err := r.Cookie("elsewhere"); err == nil && c.Value == "1" {
 			d["Elsewhere"] = true
 		}
-		if d["Topic"] = in.plainBare(bare); d["Elsewhere"] == true || d["Charter"] != nil {
+		if d["Topic"] = topic; d["Elsewhere"] == true || d["Charter"] != nil {
 			d["AlsoIn"] = l
 		}
 		d["SameTitle"] = len(l)

@@ -88,6 +88,34 @@ func init() {
 		}
 		return e.Title, e.Text, true
 	}
+	coldGetAllRaw = func(s *Store, title string) []string {
+		if s == nil {
+			return nil
+		}
+		pool := getCold(s)
+		if pool == nil {
+			return nil
+		}
+		return pool.GetAll(title)
+	}
+	coldHasTitle = func(title string) bool {
+		f := fold(title)
+		if f == "" {
+			return false
+		}
+		coldMu.RLock()
+		pools := make([]*coldPool, 0, len(coldByDB))
+		for _, p := range coldByDB {
+			pools = append(pools, p)
+		}
+		coldMu.RUnlock()
+		for _, p := range pools {
+			if ok, err := p.Has(f); err == nil && ok {
+				return true
+			}
+		}
+		return false
+	}
 	register(Module{
 		Name: "cold",
 		Flags: func(f *flag.FlagSet) {
@@ -722,6 +750,22 @@ func (p *coldPool) Get(title string) (coldEntry, int, bool, error) {
 	return coldEntry{}, sid, false, nil
 }
 
+// GetAll returns matching raw texts from every mounted pack (for merging d:concordance/<topic> across packs).
+func (p *coldPool) GetAll(title string) []string {
+	if len(p.mounts) > 0 {
+		var out []string
+		for _, m := range p.mounts {
+			out = append(out, m.GetAll(title)...)
+		}
+		return out
+	}
+	e, _, ok, err := p.Get(title)
+	if err != nil || !ok {
+		return nil
+	}
+	return []string{e.Text}
+}
+
 func (p *coldPool) Has(folded string) (bool, error) {
 	if folded == "" {
 		return false, nil
@@ -983,22 +1027,41 @@ func coldMissing(s *Server, w http.ResponseWriter, r *http.Request, title string
 		return false
 	}
 	if !ok {
-		// On explicit ?edit of a bare topic, pre-populate a Copy-on-Write synthesis draft from d:concordance/<topic>.
+		// On explicit ?edit of a bare topic, pre-populate a Copy-on-Write synthesis draft merged across all mounted packs.
 		if q.Has("edit") && !strings.Contains(title, "/") {
-			if ce, csid, cok, cerr := pool.Get("d:concordance/" + fold(title)); cerr == nil && cok {
-				u := s.user(r)
-				if u == nil {
-					next := r.URL.EscapedPath() + "?edit"
-					http.Redirect(w, r, "/s/login?next="+url.QueryEscape(next), http.StatusSeeOther)
-					return true
+			if raws := pool.GetAll("d:concordance/" + fold(title)); len(raws) > 0 {
+				var merged coldConcEntry
+				seen := map[string]bool{}
+				for _, raw := range raws {
+					var c coldConcEntry
+					if json.Unmarshal([]byte(raw), &c) != nil {
+						continue
+					}
+					if merged.Topic == "" {
+						merged.Topic = c.Topic
+					}
+					if merged.Canonical == "" {
+						merged.Canonical = c.Canonical
+					}
+					for _, src := range c.Sources {
+						k := fold(src.Title)
+						if k == "" || seen[k] {
+							continue
+						}
+						seen[k] = true
+						merged.Sources = append(merged.Sources, src)
+					}
 				}
-				var conc coldConcEntry
-				if json.Unmarshal([]byte(ce.Text), &conc) == nil {
-					if draft := synthesizeConcordanceDraft(title, conc); draft != "" {
-						p := &Page{Title: title, Text: draft}
-						s.html(w, r, "edit", p.Title, map[string]any{"P": p, "Base": int64(0), "Cold": true, "ColdShard": csid})
+				if draft := synthesizeConcordanceDraft(title, merged); draft != "" {
+					u := s.user(r)
+					if u == nil {
+						next := r.URL.EscapedPath() + "?edit"
+						http.Redirect(w, r, "/s/login?next="+url.QueryEscape(next), http.StatusSeeOther)
 						return true
 					}
+					p := &Page{Title: title, Text: draft}
+					s.html(w, r, "edit", p.Title, map[string]any{"P": p, "Base": int64(0), "Cold": true, "ColdShard": 0})
+					return true
 				}
 			}
 		}

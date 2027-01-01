@@ -48,6 +48,12 @@ type Store struct {
 // coldGetRaw resolves a page from mounted cold packs when the cold module is compiled in.
 var coldGetRaw = func(s *Store, title string) (canonical, text string, ok bool) { return "", "", false }
 
+// coldGetAllRaw returns raw texts for a title across all mounted cold packs (for multi-pack concordance merging).
+var coldGetAllRaw = func(s *Store, title string) []string { return nil }
+
+// coldHasTitle reports whether any mounted cold pack holds title (lets Copy-on-Write edits save in published subwikis).
+var coldHasTitle = func(title string) bool { return false }
+
 type Page struct {
 	ID, Name, Rev int64
 	Title, Text   string

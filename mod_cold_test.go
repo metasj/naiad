@@ -505,4 +505,161 @@ func TestColdConcordanceViewsEmbedAndProvenance(t *testing.T) {
 	}
 }
 
+func TestColdMultiPackConcordanceMerge(t *testing.T) {
+	dir := t.TempDir()
+	writePack := func(name string, entries []coldEntry) string {
+		in := filepath.Join(dir, name+".jsonl")
+		var sb strings.Builder
+		for _, e := range entries {
+			b, _ := json.Marshal(e)
+			sb.Write(b)
+			sb.WriteByte('\n')
+		}
+		os.WriteFile(in, []byte(sb.String()), 0o644)
+		out := filepath.Join(dir, name)
+		if _, err := buildColdPacks(coldBuildOpts{Input: in, OutDir: out, Name: name, NumShards: 1, BlockSize: 32}); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	modernPack := writePack("modern", []coldEntry{
+		{Title: "wikivoyage/Amsterdam", Text: "---\nlicense: CC-BY-SA-4.0\n---\n# Amsterdam\n\nModern travel guide to Amsterdam canals and museums.\n"},
+		{Title: "d:concordance/amsterdam", Text: `{"topic":"amsterdam","canonical":"Amsterdam","mode":"composite","sources":[{"subwiki":"wikivoyage","title":"wikivoyage/Amsterdam","bare":"Amsterdam","lang":"en","license":"CC-BY-SA-4.0","bytes":1200,"salience":1.10,"date":"2026-12-01","brief":"Modern travel guide to Amsterdam canals."}]}`},
+	})
+	vintagePack := writePack("vintage", []coldEntry{
+		{Title: "eb1911/Amsterdam", Text: "---\nlicense: CC0-1.0\n---\n# Amsterdam\n\nHistorical 1911 encyclopedia entry on Amsterdam commerce.\n"},
+		{Title: "d:concordance/amsterdam", Text: `{"topic":"amsterdam","canonical":"Amsterdam","mode":"composite","sources":[{"subwiki":"eb1911","title":"eb1911/Amsterdam","bare":"Amsterdam","lang":"en","license":"CC0-1.0","bytes":1400,"salience":1.15,"date":"1911-01-01","brief":"Historical 1911 encyclopedia entry on Amsterdam."}]}`},
+	})
+
+	pool, err := openColdPool(modernPack+","+vintagePack, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, do := setup(t)
+	attachCold(s.Store, pool)
+	t.Cleanup(func() { stopCold(s.Store) })
+
+	mod := account(t, s, "steward", true)
+	for title, text := range map[string]string{
+		"wikivoyage": "---\nkind: published\ntitle: Wikivoyage\n---\nModern travel guides.\n",
+		"eb1911":     "---\nkind: published\ntitle: Britannica 1911\n---\nPublic domain 1911 edition.\n",
+		"AllPedias":  "---\nkind: view\ntitle: Modern + Vintage\ndraws: \"*\"\n---\nCombined view.\n",
+	} {
+		w, body := do("PUT", "/w/"+title, mod, text, "If-Match", `"0"`)
+		if w.StatusCode != http.StatusNoContent {
+			t.Fatalf("charter PUT %s failed: %d %s", title, w.StatusCode, body)
+		}
+	}
+
+	// 1. /Amsterdam merges BOTH modern and vintage packs AND shows "Write a page of its own".
+	w, body := do("GET", "/Amsterdam", "", "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(body, "Wikivoyage") || !strings.Contains(body, "Britannica 1911") || !strings.Contains(body, "Write a page of its own") {
+		t.Fatalf("multi-pack /Amsterdam overview missing merged sources or derive link: code=%d wv=%v eb=%v derive=%v",
+			w.StatusCode, strings.Contains(body, "Wikivoyage"), strings.Contains(body, "Britannica 1911"), strings.Contains(body, "Write a page of its own"))
+	}
+
+	// 2. /w/AllPedias/Amsterdam view renders both packs.
+	w, viewBody := do("GET", "/w/AllPedias/Amsterdam", "", "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(viewBody, "Modern travel guide") || !strings.Contains(viewBody, "Historical 1911") {
+		t.Fatalf("multi-pack view missing sources: code=%d", w.StatusCode)
+	}
+
+	// 3. Viewing /w/wikivoyage/Amsterdam surfaces eb1911/Amsterdam in Elsewhere metadata.
+	w, pageBody := do("GET", "/w/wikivoyage/Amsterdam", "", "", "Cookie", "elsewhere=1")
+	if w.StatusCode != http.StatusOK || !strings.Contains(pageBody, "Britannica 1911") {
+		t.Fatalf("cold page Elsewhere sidebar missing peer from second pack: code=%d", w.StatusCode)
+	}
+
+	// 4. Bare-topic ?edit synthesis merges transclusions from BOTH packs.
+	w, synthBody := do("GET", "/w/Amsterdam?edit", mod, "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(synthBody, "![[wikivoyage/Amsterdam]]") || !strings.Contains(synthBody, "![[eb1911/Amsterdam]]") {
+		t.Fatalf("multi-pack ?edit synthesis missing sources from both packs: code=%d", w.StatusCode)
+	}
+}
+
+func TestColdPublishedSubwikiCopyOnWrite(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "pub.jsonl")
+	b, _ := json.Marshal(coldEntry{Title: "osdev/QEMU", Text: "---\nsource_rev: r1\nlicense: CC0-1.0\n---\n# QEMU\n\nOSDev cold article.\n"})
+	os.WriteFile(in, append(b, '\n'), 0o644)
+	packDir := filepath.Join(dir, "pack")
+	if _, err := buildColdPacks(coldBuildOpts{Input: in, OutDir: packDir, Name: "pub", NumShards: 1, BlockSize: 32}); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := openColdPool(packDir, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, do := setup(t)
+	attachCold(s.Store, pool)
+	t.Cleanup(func() { stopCold(s.Store) })
+
+	mod := account(t, s, "mod", true)
+	editor := account(t, s, "alice", false)
+	w, _ := do("PUT", "/w/osdev", mod, "---\nkind: published\ntitle: OSDev Wiki\n---\nOpen OSDev archive.\n", "If-Match", `"0"`)
+	if w.StatusCode != http.StatusNoContent {
+		t.Fatalf("charter PUT failed: %d", w.StatusCode)
+	}
+
+	// Existing cold page inside kind: published subwiki MUST allow CoW edit by regular signed-in user.
+	w, body := do("PUT", "/w/osdev/QEMU", editor, "---\nderived_from: [osdev/QEMU@r1]\nlicense: CC0-1.0\n---\n# QEMU\n\nCorrected typo.\n", "If-Match", `"0"`)
+	if w.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 on CoW save of cold page in kind:published subwiki, got %d: %s", w.StatusCode, body)
+	}
+
+	// Nonexistent title inside kind: published subwiki MUST still be refused (403).
+	w, _ = do("PUT", "/w/osdev/DoesNotExist", editor, "# Brand new\n\nNot in cold pack.\n", "If-Match", `"0"`)
+	if w.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on nonexistent page in kind:published subwiki, got %d", w.StatusCode)
+	}
+}
+
+func TestColdOverviewLargeFanOutNoExtraReads(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "fanout.jsonl")
+	var srcs []concordanceSource
+	var sb strings.Builder
+	for i := 1; i <= 25; i++ {
+		sub := fmt.Sprintf("wiki%02d", i)
+		title := sub + "/Water"
+		e, _ := json.Marshal(coldEntry{Title: title, Text: fmt.Sprintf("# Water\n\nArticle %d about water.\n", i)})
+		sb.Write(e)
+		sb.WriteByte('\n')
+		srcs = append(srcs, concordanceSource{
+			Subwiki: sub, Title: title, Bare: "Water", Lang: "en",
+			License: "CC-BY-SA-4.0", Bytes: 1200 + i*10, Salience: 1.08,
+			Date: "2026-12-01", Brief: fmt.Sprintf("Brief summary %d about water.", i),
+		})
+	}
+	recJSON, _ := json.Marshal(concordanceRecord{Topic: "water", Canonical: "Water", Mode: "composite", Sources: srcs})
+	ce, _ := json.Marshal(coldEntry{Title: "d:concordance/water", Text: string(recJSON)})
+	sb.Write(ce)
+	sb.WriteByte('\n')
+	os.WriteFile(in, []byte(sb.String()), 0o644)
+
+	packDir := filepath.Join(dir, "pack")
+	if _, err := buildColdPacks(coldBuildOpts{Input: in, OutDir: packDir, Name: "fanout", NumShards: 2, BlockSize: 32}); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := openColdPool(packDir, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, do := setup(t)
+	attachCold(s.Store, pool)
+	t.Cleanup(func() { stopCold(s.Store) })
+
+	before := pool.lookups.Load()
+	w, body := do("GET", "/Water", "", "")
+	after := pool.lookups.Load()
+	if w.StatusCode != http.StatusOK || !strings.Contains(body, "25 articles have this title") || !strings.Contains(body, "Brief summary 25 about water.") {
+		t.Fatalf("large fan-out /Water overview failed: code=%d", w.StatusCode)
+	}
+	if delta := after - before; delta > 2 {
+		t.Fatalf("expected >20-source fast path to avoid per-source cold reads (<=2 lookups), got %d lookups", delta)
+	}
+}
+
+
 
