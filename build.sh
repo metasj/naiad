@@ -6,7 +6,7 @@
 set -eu
 cd "$(dirname "$0")"
 all=$(cd mods && ls -d */ 2>/dev/null | tr -d / || true)
-spring="refs images undo rename changes tables sheets video notes guard"
+spring="refs images undo rename changes tables sheets video notes guard live"
 stream="$spring history subwikis tags batch reports"
 want=
 flavor=

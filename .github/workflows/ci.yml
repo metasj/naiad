@@ -84,6 +84,12 @@ jobs:
           (cd ed && npm ci)
           sh build.sh
 
+      - name: Two editors write in one page (Spring; Chromium, Firefox, WebKit)
+        run: |
+          sh build.sh spring
+          python testdata/live_browsers.py ./naiad
+          sh build.sh
+
       - name: Run 3-engine smoke test (Chromium, Firefox, WebKit)
         run: |
           python - <<'PY'
