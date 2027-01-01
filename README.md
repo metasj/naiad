@@ -1,4 +1,6 @@
-# Naiad Light
+The Naiad v0.1 release is out!  see the [release notes](https://github.com/metasj/naiad/edit/main/RELEASE-01.md).
+
+# Naiad
 
 Naiad is a minimal editor for reading and editing Markdown pages, with one program and one SQLite file. Optimized for wikis with millions of pages (so: no client-side indexing). Search, links and tags are indexed on the server; the browser loads only the page being read or edited.
 
@@ -12,8 +14,10 @@ Naiad is a minimal editor for reading and editing Markdown pages, with one progr
 Run `./naiad` alone for all commands and settings.
 Open http://127.0.0.1:3000 in a browser to browse.
 
-
 **Features:** 
+
+_In Naiad-Light_:
+
 Reading:  
 * history
 * redlinks to missing pages
@@ -38,11 +42,12 @@ Basic moderation and admin
 * soft deletion that admins can undo, hidden revisions 
 * backups, import and export of a folder of .md files
 
-With Spring
+_With Naiad-Spring_
 * photo editing
 * annotation
-* realtime editing of a page or section together
+* realtime editing of a page or section, multi-cursor with manual saves
 * inboxes
+* A choice of 30 modules
 
 Social media
 * flair (planned)
