@@ -53,11 +53,13 @@ func init() {
 var (
 	boxTop = regexp.MustCompile(`^ {0,3}> ?\[!(?i:(infobox|navbox))\][+-]?[ \t]*`)
 	// Themes for Obsidian put headings and tables into [!infobox]. Such a box is no data, so it stays a quotation.
-	boxOther = regexp.MustCompile(`^(?: {0,3}>.*\n)*? {0,3}> ?(?:\||#{3,6} |# )`)
-	boxMark  = regexp.MustCompile(`^ {0,3}> ?`)
-	boxKind  = ast.NewNodeKind("Box")
-	rowKind  = ast.NewNodeKind("BoxRow")
-	navKind  = ast.NewNodeKind("NavBox")
+	boxOther       = regexp.MustCompile(`^(?: {0,3}>.*\n)*? {0,3}> ?(?:\||#{3,6} |# )`)
+	boxMark        = regexp.MustCompile(`^ {0,3}> ?`)
+	boxLinkedField = regexp.MustCompile(`^[ \t]*\[\[[^\[\]\r\n|]+(?:\|[^\[\]\r\n]+)?\]\][ \t]*:`)
+	boxKind        = ast.NewNodeKind("Box")
+	rowKind        = ast.NewNodeKind("BoxRow")
+	labelKind      = ast.NewNodeKind("BoxLabel")
+	navKind        = ast.NewNodeKind("NavBox")
 )
 
 type box struct {
@@ -69,17 +71,20 @@ type boxRow struct {
 	label string
 	role  string // title, image, caption, section, field, or wide: a line without a label
 }
+type boxLabel struct{ ast.BaseBlock }
 type navBox struct {
 	ast.BaseBlock
 	title string
 }
 
-func (*box) Kind() ast.NodeKind              { return boxKind }
-func (b *box) Dump(src []byte, level int)    { ast.DumpHelper(b, src, level, nil, nil) }
-func (*boxRow) Kind() ast.NodeKind           { return rowKind }
-func (b *boxRow) Dump(src []byte, level int) { ast.DumpHelper(b, src, level, nil, nil) }
-func (*navBox) Kind() ast.NodeKind           { return navKind }
-func (b *navBox) Dump(src []byte, level int) { ast.DumpHelper(b, src, level, nil, nil) }
+func (*box) Kind() ast.NodeKind                { return boxKind }
+func (b *box) Dump(src []byte, level int)      { ast.DumpHelper(b, src, level, nil, nil) }
+func (*boxRow) Kind() ast.NodeKind             { return rowKind }
+func (b *boxRow) Dump(src []byte, level int)   { ast.DumpHelper(b, src, level, nil, nil) }
+func (*boxLabel) Kind() ast.NodeKind           { return labelKind }
+func (b *boxLabel) Dump(src []byte, level int) { ast.DumpHelper(b, src, level, nil, nil) }
+func (*navBox) Kind() ast.NodeKind             { return navKind }
+func (b *navBox) Dump(src []byte, level int)   { ast.DumpHelper(b, src, level, nil, nil) }
 
 type boxParser struct{}
 
@@ -101,19 +106,28 @@ func (boxParser) Continue(n ast.Node, r text.Reader, _ parser.Context) parser.St
 		return parser.Close
 	}
 	label, role, from := rowOf(string(line[skip:]))
-	n.(*box).add(r, label, role, text.NewSegment(seg.Start+skip+from, seg.Stop))
+	row := n.(*box).add(r, label, role, text.NewSegment(seg.Start+skip+from, seg.Stop))
+	if row != nil && role == "field" && strings.HasPrefix(label, "[[") {
+		l := &boxLabel{}
+		v := text.NewSegment(seg.Start+skip, seg.Start+skip+from-1)
+		v = v.TrimLeftSpace(r.Source())
+		l.Lines().Append(v.TrimRightSpace(r.Source()))
+		row.AppendChild(row, l)
+	}
 	return parser.Continue | parser.NoChildren
 }
 
 // add puts a line below the others, unless it has no value.
-func (b *box) add(r text.Reader, label, role string, v text.Segment) {
+func (b *box) add(r text.Reader, label, role string, v text.Segment) *boxRow {
 	v = v.TrimLeftSpace(r.Source())
 	v = v.TrimRightSpace(r.Source())
-	if !v.IsEmpty() {
-		row := &boxRow{label: label, role: role}
-		row.Lines().Append(v)
-		b.AppendChild(b, row)
+	if v.IsEmpty() {
+		return nil
 	}
+	row := &boxRow{label: label, role: role}
+	row.Lines().Append(v)
+	b.AppendChild(b, row)
+	return row
 }
 func (boxParser) Close(ast.Node, text.Reader, parser.Context) {}
 func (boxParser) CanInterruptParagraph() bool                 { return true }
@@ -125,7 +139,12 @@ func rowOf(line string) (label, role string, from int) {
 		return "", "section", len(line) - len(t) + 3
 	}
 	i := strings.IndexByte(line, ':')
-	if i < 1 || strings.Contains(line[:i], "[") || i+1 < len(line) && !strings.ContainsRune(" \t\r\n", rune(line[i+1])) {
+	if end := boxLinkedField.FindStringIndex(line); end != nil {
+		i = end[1] - 1
+	} else if i < 1 || strings.Contains(line[:i], "[") {
+		return "", "wide", 0
+	}
+	if i+1 < len(line) && !strings.ContainsRune(" \t\r\n", rune(line[i+1])) {
 		return "", "wide", 0
 	}
 	label = strings.TrimSpace(line[:i])
@@ -196,6 +215,14 @@ func (b boxRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 		return ast.WalkContinue, nil
 	})
 	r.Register(rowKind, b.row)
+	r.Register(labelKind, func(w util.BufWriter, _ []byte, _ ast.Node, enter bool) (ast.WalkStatus, error) {
+		if enter {
+			w.WriteString(`<th scope="row">`)
+		} else {
+			w.WriteString(`</th><td>`)
+		}
+		return ast.WalkContinue, nil
+	})
 	r.Register(navKind, func(w util.BufWriter, _ []byte, n ast.Node, enter bool) (ast.WalkStatus, error) {
 		if enter {
 			return ast.WalkSkipChildren, b.s.navigation(w, n.(*navBox).title)
@@ -216,7 +243,11 @@ func (b boxRenderer) row(w util.BufWriter, src []byte, node ast.Node, enter bool
 	case "title", "section":
 		open, end = `<th colspan="2" class="`+n.role+`">`, "</th></tr>\n"
 	case "field":
-		open = `<th scope="row">` + string(util.EscapeHTML([]byte(n.label))) + `</th><td>`
+		if _, linked := n.FirstChild().(*boxLabel); linked {
+			open = ""
+		} else {
+			open = `<th scope="row">` + string(util.EscapeHTML([]byte(n.label))) + `</th><td>`
+		}
 	}
 	if !enter {
 		w.WriteString(end)
