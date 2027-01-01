@@ -43,6 +43,7 @@ Basic moderation and admin
 With Spring
 * photo editing
 * annotation
+* realtime editing of a page or section together
 * inboxes
 
 Social media
