@@ -133,7 +133,8 @@ hooks.start.push(ed => {
       if (!rooms.length || activeLive) return
       const cm = document.getElementById("cm")
       if (!cm) return
-      const rm = rooms[0]
+      const wanted = new URLSearchParams(location.search).get("live")
+      const rm = rooms.find(x => x.key === wanted) || rooms[0]
       const isDraft = rm.active === 0 && rm.hasChanges
       const banner = el("div", isDraft ? "live-banner live-draft" : "live-banner")
       const meta = el("div", "live-meta")
@@ -197,6 +198,8 @@ hooks.start.push(ed => {
       }
       banner.append(meta, acts)
       cm.before(banner)
+      // "Join live" on the page already said yes.
+      if (wanted && wanted === rm.key) joinBtn.click()
     })
     .catch(() => {})
 })
