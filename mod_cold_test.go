@@ -79,14 +79,22 @@ func TestColdBuildServeCopyOnWriteAndTombstone(t *testing.T) {
 		t.Fatalf("expected redlink for missing target")
 	}
 
-	// 2. ?raw returns raw markdown with ETag "0", and ?brief returns 4-line summary.
+	// 2. ?raw returns raw markdown with ETag "0" + Cache-Control, supports 304 Not Modified, and ?brief returns 4-line summary.
 	w, raw := do("GET", "/w/Work/W0000010?raw", "", "")
-	if w.StatusCode != http.StatusOK || w.Header.Get("ETag") != `"0"` || !strings.Contains(raw, "id: np0000010") {
-		t.Fatalf("cold ?raw failed: code=%d etag=%q", w.StatusCode, w.Header.Get("ETag"))
+	if w.StatusCode != http.StatusOK || w.Header.Get("ETag") != `"0"` || !strings.Contains(w.Header.Get("Cache-Control"), "public") || !strings.Contains(raw, "id: np0000010") {
+		t.Fatalf("cold ?raw failed: code=%d etag=%q cc=%q", w.StatusCode, w.Header.Get("ETag"), w.Header.Get("Cache-Control"))
+	}
+	w, body304 := do("GET", "/w/Work/W0000010?raw", "", "", "If-None-Match", `"0"`)
+	if w.StatusCode != http.StatusNotModified || body304 != "" {
+		t.Fatalf("cold ?raw If-None-Match failed: code=%d len=%d", w.StatusCode, len(body304))
 	}
 	w, briefOut := do("GET", "/w/Work/W0000010?brief", "", "")
-	if w.StatusCode != http.StatusOK || !strings.HasPrefix(briefOut, "Work/W0000010\n") {
+	if w.StatusCode != http.StatusOK || !strings.HasPrefix(briefOut, "Work/W0000010\n") || !strings.Contains(w.Header.Get("Cache-Control"), "public") {
 		t.Fatalf("cold ?brief failed: code=%d body=%q", w.StatusCode, briefOut)
+	}
+	w, lookupCold := do("GET", "/s/cold/lookup?title=Work/W0000011", "", "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(lookupCold, `"tier":"cold"`) || !strings.Contains(w.Header.Get("Cache-Control"), "public") {
+		t.Fatalf("cold /s/cold/lookup failed: code=%d cc=%q body=%s", w.StatusCode, w.Header.Get("Cache-Control"), lookupCold)
 	}
 
 	// 3. Case-insensitive title redirects cleanly to canonical cold title.
@@ -324,3 +332,57 @@ func TestColdMultiCollectionPrefixRouting(t *testing.T) {
 		t.Fatalf("unexpected hit for unmounted prefix Place/")
 	}
 }
+
+func TestColdNPK2CompressionLevelsAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "items.jsonl")
+	var sb strings.Builder
+	for i := range 800 {
+		line, _ := json.Marshal(coldEntry{
+			Title: fmt.Sprintf("Place/GN%06d", i),
+			Text:  fmt.Sprintf("---\ntags: [place, geonames]\n---\n> [!infobox] Town %d\n> Country: DE\n> Population: %d\n\nTown %d is a populated place in Germany near [[Place/GN%06d]].\n", i, 1000+i*17, i, (i+1)%800),
+		})
+		sb.Write(line)
+		sb.WriteByte('\n')
+	}
+	os.WriteFile(inPath, []byte(sb.String()), 0o644)
+
+	// BlockSize > 255 must be rejected for NPK2 (uint8 in-block index).
+	if _, err := buildColdPacks(coldBuildOpts{Input: inPath, OutDir: filepath.Join(dir, "bad"), NumShards: 2, BlockSize: 256}); err == nil {
+		t.Fatalf("expected error for BlockSize=256")
+	}
+	if _, err := buildColdPacks(coldBuildOpts{Input: inPath, OutDir: filepath.Join(dir, "badlvl"), NumShards: 2, Level: "ultra"}); err == nil {
+		t.Fatalf("expected error for unknown zstd level")
+	}
+
+	fastDir := filepath.Join(dir, "fast")
+	betterDir := filepath.Join(dir, "better")
+	mFast, err := buildColdPacks(coldBuildOpts{Input: inPath, OutDir: fastDir, Name: "fast", NumShards: 2, BlockSize: 128, DictBytes: 16384, Level: "fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mBetter, err := buildColdPacks(coldBuildOpts{Input: inPath, OutDir: betterDir, Name: "better", NumShards: 2, BlockSize: 128, DictBytes: 16384, Level: "better"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mBetter.Version != 2 || mBetter.TotalEntries != 800 {
+		t.Fatalf("expected NPK2 with 800 entries, got v=%d entries=%d", mBetter.Version, mBetter.TotalEntries)
+	}
+	if mBetter.TotalPackBytes > mFast.TotalPackBytes {
+		t.Fatalf("expected -level better (%d B) <= -level fast (%d B)", mBetter.TotalPackBytes, mFast.TotalPackBytes)
+	}
+
+	pool, err := openColdPool(betterDir, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	for _, idx := range []int{0, 127, 128, 340, 341, 799} {
+		want := fmt.Sprintf("Place/GN%06d", idx)
+		got, _, ok, err := pool.Get(want)
+		if err != nil || !ok || got.Title != want || !strings.Contains(got.Text, fmt.Sprintf("Town %d is a populated place", idx)) {
+			t.Fatalf("NPK2 lookup %s failed: ok=%v err=%v got=%q", want, ok, err, got.Title)
+		}
+	}
+}
+

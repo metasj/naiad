@@ -40,8 +40,9 @@ import (
 // Billions of entries cannot live comfortably in one writable SQLite database. Cold packs hold
 // immutable entries in N deterministic sharded files (shard-0000.npk .. shard-XXXX.npk) alongside
 // manifest.json, either on local disk or on an HTTP Range-capable object bucket (Cloudflare R2, S3,
-// Hugging Face Hub). Each shard packs 64 entries per solid zstd frame with an optional trained
-// dictionary and a 2-level sorted hash index (coarse 8-byte keys in RAM; 4 KB leaf pages on disk/HTTP).
+// Hugging Face Hub). Each shard packs up to 255 entries (default 128) per solid zstd frame with an
+// optional trained dictionary and a 2-level sorted 12-byte hash index (coarse 8-byte keys in RAM;
+// 4 KB leaf pages on disk/HTTP).
 //
 // Reading a page checks live SQLite first, then falls through to cold packs via Module.Missing.
 // Editing any cold page saves revision 1 into live SQLite (Copy-on-Write), shadowing the cold copy.
@@ -49,13 +50,15 @@ import (
 
 const (
 	npkMagic          = "NPK1"
-	npkVersion        = 1
+	npkVersion        = 2
 	npkHeaderSize     = 64
-	npkIndexRecSize   = 16 // uint64 hash + uint32 blockIdx + uint16 inBlockIdx + uint16 flags
+	npkIndexRecV1     = 16 // v1: uint64 hash + uint32 blockIdx + uint16 inBlockIdx + uint16 flags
+	npkIndexRecV2     = 12 // v2: uint64 hash + uint24 blockIdx + uint8 inBlockIdx (-25% index bytes)
 	npkBlockRecSize   = 12 // uint64 offset + uint32 compLen
-	npkDefaultBlock   = 64
-	npkDefaultCoarse  = 256 // 256 * 16 = 4096 B per index leaf page
+	npkDefaultBlock   = 128
+	npkDefaultCoarse  = 341 // 341 * 12 = 4092 B per 4 KB index leaf page
 	npkBlockPageBytes = 4096
+	coldCacheControl  = "public, max-age=300, stale-while-revalidate=3600"
 )
 
 var (
@@ -320,7 +323,7 @@ func openColdPool(root string, cacheMB int) (*coldPool, error) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, fmt.Errorf("cold manifest json: %w", err)
 	}
-	if m.Version != npkVersion || (m.NumShards <= 0 && len(m.Collections) == 0) {
+	if (m.Version != 1 && m.Version != npkVersion) || (m.NumShards <= 0 && len(m.Collections) == 0) {
 		return nil, fmt.Errorf("cold manifest: unsupported version %d or empty shards", m.Version)
 	}
 	p := &coldPool{
@@ -465,19 +468,27 @@ type indexHit struct {
 	inBlockIdx uint16
 }
 
+func (sh *coldShard) indexRecSize() int {
+	if sh.hdr.Version >= 2 {
+		return npkIndexRecV2
+	}
+	return npkIndexRecV1
+}
+
 func (sh *coldShard) readIndexLeaf(leaf int) ([]byte, error) {
 	key := fmt.Sprintf("I:%s:%d", sh.info.File, leaf)
 	if v, ok := sh.pool.cache.get(key); ok {
 		return v.([]byte), nil
 	}
+	recSz := uint64(sh.indexRecSize())
 	stride := uint64(sh.hdr.CoarseStride)
 	start := uint64(leaf) * stride
 	if start >= sh.hdr.NumEntries {
 		return nil, nil
 	}
 	count := min(stride, sh.hdr.NumEntries-start)
-	off := int64(sh.hdr.IndexOffset + start*npkIndexRecSize)
-	data, err := sh.src.ReadRange(off, int(count*npkIndexRecSize))
+	off := int64(sh.hdr.IndexOffset + start*recSz)
+	data, err := sh.src.ReadRange(off, int(count*recSz))
 	if err != nil {
 		return nil, err
 	}
@@ -489,6 +500,7 @@ func (sh *coldShard) findHash(h uint64) ([]indexHit, error) {
 	if err := sh.ensureOpen(); err != nil || sh.hdr.NumEntries == 0 {
 		return nil, err
 	}
+	recSz := sh.indexRecSize()
 	// Binary search coarse index to find the first leaf that could contain h.
 	leaf := sort.Search(len(sh.coarse), func(i int) bool { return sh.coarse[i] > h }) - 1
 	if leaf < 0 {
@@ -503,21 +515,27 @@ func (sh *coldShard) findHash(h uint64) ([]indexHit, error) {
 		if err != nil {
 			return nil, err
 		}
-		n := len(buf) / npkIndexRecSize
+		n := len(buf) / recSz
 		// Find first slot >= h inside this leaf.
 		pos := sort.Search(n, func(i int) bool {
-			return binary.LittleEndian.Uint64(buf[i*npkIndexRecSize:]) >= h
+			return binary.LittleEndian.Uint64(buf[i*recSz:]) >= h
 		})
 		for ; pos < n; pos++ {
-			off := pos * npkIndexRecSize
+			off := pos * recSz
 			kh := binary.LittleEndian.Uint64(buf[off:])
 			if kh != h {
 				return hits, nil
 			}
-			hits = append(hits, indexHit{
-				blockIdx:   binary.LittleEndian.Uint32(buf[off+8 : off+12]),
-				inBlockIdx: binary.LittleEndian.Uint16(buf[off+12 : off+14]),
-			})
+			var bIdx uint32
+			var inIdx uint16
+			if recSz == npkIndexRecV2 {
+				bIdx = uint32(buf[off+8]) | uint32(buf[off+9])<<8 | uint32(buf[off+10])<<16
+				inIdx = uint16(buf[off+11])
+			} else {
+				bIdx = binary.LittleEndian.Uint32(buf[off+8 : off+12])
+				inIdx = binary.LittleEndian.Uint16(buf[off+12 : off+14])
+			}
+			hits = append(hits, indexHit{blockIdx: bIdx, inBlockIdx: inIdx})
 		}
 		// If we matched through the end of the leaf, continue into next leaf in case of collision span.
 		if len(hits) == 0 {
@@ -744,12 +762,18 @@ func coldMissing(s *Server, w http.ResponseWriter, r *http.Request, title string
 
 	switch {
 	case q.Has("raw"):
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("ETag", `"0"`)
+		w.Header().Set("Cache-Control", coldCacheControl)
+		if r.Header.Get("If-None-Match") == `"0"` {
+			w.WriteHeader(http.StatusNotModified)
+			return true
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, p.Text)
 		return true
 	case q.Has("brief"):
 		first, source := brief(p.Text)
+		w.Header().Set("Cache-Control", coldCacheControl)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		fmt.Fprintf(w, "%s\n%s\n\n%s\n", p.Title, first, source)
 		return true
@@ -765,6 +789,9 @@ func coldMissing(s *Server, w http.ResponseWriter, r *http.Request, title string
 		s.html(w, r, "history", "History: "+p.Title, map[string]any{"P": p, "Rows": nil, "Cold": true, "ColdShard": sid})
 		return true
 	default:
+		if u == nil {
+			w.Header().Set("Cache-Control", coldCacheControl)
+		}
 		_, pageBody := split(p.Text)
 		body, err := s.on(p.Title).render(laidOut(s, p))
 		if err != nil {
@@ -859,6 +886,7 @@ func coldRoutes(s *Server, m *http.ServeMux) {
 			json.NewEncoder(w).Encode(map[string]any{"found": false})
 			return
 		}
+		w.Header().Set("Cache-Control", coldCacheControl)
 		json.NewEncoder(w).Encode(map[string]any{"found": true, "tier": "cold", "shard": sid, "title": entry.Title, "text": entry.Text})
 	})
 }
@@ -918,6 +946,22 @@ type coldBuildOpts struct {
 	BlockSize int
 	DictBytes int
 	Workers   int
+	Level     string
+}
+
+func parseZstdLevel(s string) (zstd.EncoderLevel, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "default":
+		return zstd.SpeedDefault, nil
+	case "fast":
+		return zstd.SpeedFastest, nil
+	case "better":
+		return zstd.SpeedBetterCompression, nil
+	case "best":
+		return zstd.SpeedBestCompression, nil
+	default:
+		return zstd.SpeedDefault, fmt.Errorf("unknown zstd level %q (want fast|default|better|best)", s)
+	}
 }
 
 func buildColdPacks(opts coldBuildOpts) (*coldManifest, error) {
@@ -926,6 +970,12 @@ func buildColdPacks(opts coldBuildOpts) (*coldManifest, error) {
 	}
 	if opts.BlockSize <= 0 {
 		opts.BlockSize = npkDefaultBlock
+	}
+	if opts.BlockSize > 255 {
+		return nil, fmt.Errorf("block size %d exceeds NPK2 max 255", opts.BlockSize)
+	}
+	if _, err := parseZstdLevel(opts.Level); err != nil {
+		return nil, err
 	}
 	if opts.Workers <= 0 {
 		opts.Workers = runtime.NumCPU()
@@ -1180,6 +1230,11 @@ func buildOneShard(sid int, spoolPath string, opts coldBuildOpts) (coldShardInfo
 		recs = out
 	}
 
+	encLevel, err := parseZstdLevel(opts.Level)
+	if err != nil {
+		return coldShardInfo{}, err
+	}
+
 	// Train optional zstd dictionary only when the shard is large enough that dict overhead is negligible.
 	var dictBytes []byte
 	if opts.DictBytes > 0 && len(recs) >= 512 {
@@ -1203,14 +1258,14 @@ func buildOneShard(sid int, spoolPath string, opts coldBuildOpts) (coldShardInfo
 			Contents:   contents,
 			History:    histBytes,
 			CompatV155: true,
-			Level:      zstd.SpeedDefault,
+			Level:      encLevel,
 		}); err == nil && len(d) > 0 {
 			dictBytes = d
 		}
 	}
 
 	var encOpts []zstd.EOption
-	encOpts = append(encOpts, zstd.WithEncoderLevel(zstd.SpeedDefault))
+	encOpts = append(encOpts, zstd.WithEncoderLevel(encLevel))
 	if len(dictBytes) > 0 {
 		encOpts = append(encOpts, zstd.WithEncoderDict(dictBytes))
 	}
@@ -1220,44 +1275,72 @@ func buildOneShard(sid int, spoolPath string, opts coldBuildOpts) (coldShardInfo
 	}
 	defer enc.Close()
 
-	// Pack into solid blocks of opts.BlockSize entries.
+	// Precompute fixed section offsets so compressed blocks stream straight to disk.
 	numBlocks := (len(recs) + opts.BlockSize - 1) / opts.BlockSize
-	compBlocks := make([][]byte, numBlocks)
-	indexBuf := make([]byte, len(recs)*npkIndexRecSize)
-	for bi := range numBlocks {
-		start := bi * opts.BlockSize
-		end := min(len(recs), start+opts.BlockSize)
-		blkEntries := make([]coldEntry, end-start)
-		for j := start; j < end; j++ {
-			blkEntries[j-start] = coldEntry{Title: recs[j].title, Text: recs[j].text}
-			off := j * npkIndexRecSize
-			binary.LittleEndian.PutUint64(indexBuf[off:off+8], recs[j].hash)
-			binary.LittleEndian.PutUint32(indexBuf[off+8:off+12], uint32(bi))
-			binary.LittleEndian.PutUint16(indexBuf[off+12:off+14], uint16(j-start))
-			binary.LittleEndian.PutUint16(indexBuf[off+14:off+16], 0)
-		}
-		compBlocks[bi] = enc.EncodeAll(encodeColdBlock(blkEntries), nil)
+	if numBlocks > (1 << 24) {
+		return coldShardInfo{}, fmt.Errorf("shard %d block count %d exceeds NPK2 24-bit limit", sid, numBlocks)
 	}
-
-	// Build coarse index (one 8-byte keyHash per npkDefaultCoarse entries).
 	coarseCount := (len(recs) + npkDefaultCoarse - 1) / npkDefaultCoarse
 	coarseBuf := make([]byte, coarseCount*8)
 	for ci := range coarseCount {
 		binary.LittleEndian.PutUint64(coarseBuf[ci*8:ci*8+8], recs[ci*npkDefaultCoarse].hash)
 	}
 
+	indexBuf := make([]byte, len(recs)*npkIndexRecV2)
+	btBuf := make([]byte, numBlocks*npkBlockRecSize)
+
 	dictOff := uint64(npkHeaderSize)
 	coarseOff := dictOff + uint64(len(dictBytes))
 	indexOff := coarseOff + uint64(len(coarseBuf))
 	btOff := indexOff + uint64(len(indexBuf))
-	dataOff := btOff + uint64(numBlocks*npkBlockRecSize)
+	dataOff := btOff + uint64(len(btBuf))
 
-	btBuf := make([]byte, numBlocks*npkBlockRecSize)
+	blkPath := filepath.Join(filepath.Dir(spoolPath), fmt.Sprintf("%04d.blk", sid))
+	blkF, err := os.Create(blkPath)
+	if err != nil {
+		return coldShardInfo{}, err
+	}
+	defer os.Remove(blkPath)
+	blkW := bufio.NewWriterSize(blkF, 256<<10)
+
 	curOff := dataOff
-	for bi, cb := range compBlocks {
+	var compBuf []byte
+	blkEntries := make([]coldEntry, 0, opts.BlockSize)
+	for bi := range numBlocks {
+		start := bi * opts.BlockSize
+		end := min(len(recs), start+opts.BlockSize)
+		blkEntries = blkEntries[:0]
+		for j := start; j < end; j++ {
+			blkEntries = append(blkEntries, coldEntry{Title: recs[j].title, Text: recs[j].text})
+			off := j * npkIndexRecV2
+			binary.LittleEndian.PutUint64(indexBuf[off:off+8], recs[j].hash)
+			indexBuf[off+8] = byte(bi)
+			indexBuf[off+9] = byte(bi >> 8)
+			indexBuf[off+10] = byte(bi >> 16)
+			indexBuf[off+11] = byte(j - start)
+		}
+		compBuf = enc.EncodeAll(encodeColdBlock(blkEntries), compBuf[:0])
+		if _, err := blkW.Write(compBuf); err != nil {
+			blkF.Close()
+			return coldShardInfo{}, err
+		}
 		binary.LittleEndian.PutUint64(btBuf[bi*npkBlockRecSize:bi*npkBlockRecSize+8], curOff)
-		binary.LittleEndian.PutUint32(btBuf[bi*npkBlockRecSize+8:bi*npkBlockRecSize+12], uint32(len(cb)))
-		curOff += uint64(len(cb))
+		binary.LittleEndian.PutUint32(btBuf[bi*npkBlockRecSize+8:bi*npkBlockRecSize+12], uint32(len(compBuf)))
+		curOff += uint64(len(compBuf))
+	}
+	if err := blkW.Flush(); err != nil {
+		blkF.Close()
+		return coldShardInfo{}, err
+	}
+	// Release entry strings before assembling the final shard file.
+	numEntries := uint64(len(recs))
+	recs = nil
+	blkEntries = nil
+	compBuf = nil
+
+	if _, err := blkF.Seek(0, io.SeekStart); err != nil {
+		blkF.Close()
+		return coldShardInfo{}, err
 	}
 
 	var hdr [npkHeaderSize]byte
@@ -1265,7 +1348,7 @@ func buildOneShard(sid int, spoolPath string, opts coldBuildOpts) (coldShardInfo
 	binary.LittleEndian.PutUint32(hdr[4:8], npkVersion)
 	binary.LittleEndian.PutUint32(hdr[8:12], uint32(opts.BlockSize))
 	binary.LittleEndian.PutUint32(hdr[12:16], npkDefaultCoarse)
-	binary.LittleEndian.PutUint64(hdr[16:24], uint64(len(recs)))
+	binary.LittleEndian.PutUint64(hdr[16:24], numEntries)
 	binary.LittleEndian.PutUint64(hdr[24:32], uint64(numBlocks))
 	binary.LittleEndian.PutUint64(hdr[32:40], dictOff)
 	binary.LittleEndian.PutUint32(hdr[40:44], uint32(len(dictBytes)))
@@ -1277,6 +1360,7 @@ func buildOneShard(sid int, spoolPath string, opts coldBuildOpts) (coldShardInfo
 	outPath := filepath.Join(opts.OutDir, fileName)
 	outF, err := os.Create(outPath)
 	if err != nil {
+		blkF.Close()
 		return coldShardInfo{}, err
 	}
 	hsum := sha256.New()
@@ -1285,17 +1369,18 @@ func buildOneShard(sid int, spoolPath string, opts coldBuildOpts) (coldShardInfo
 	for _, chunk := range [][]byte{hdr[:], dictBytes, coarseBuf, indexBuf, btBuf} {
 		if len(chunk) > 0 {
 			if _, err := bw.Write(chunk); err != nil {
+				blkF.Close()
 				outF.Close()
 				return coldShardInfo{}, err
 			}
 		}
 	}
-	for _, cb := range compBlocks {
-		if _, err := bw.Write(cb); err != nil {
-			outF.Close()
-			return coldShardInfo{}, err
-		}
+	if _, err := io.CopyBuffer(bw, blkF, make([]byte, 256<<10)); err != nil {
+		blkF.Close()
+		outF.Close()
+		return coldShardInfo{}, err
 	}
+	blkF.Close()
 	if err := bw.Flush(); err != nil {
 		outF.Close()
 		return coldShardInfo{}, err
@@ -1306,7 +1391,7 @@ func buildOneShard(sid int, spoolPath string, opts coldBuildOpts) (coldShardInfo
 	return coldShardInfo{
 		ID:      sid,
 		File:    fileName,
-		Entries: uint64(len(recs)),
+		Entries: numEntries,
 		Size:    curOff,
 		SHA256:  hex.EncodeToString(hsum.Sum(nil)),
 	}, nil
@@ -1326,17 +1411,18 @@ func coldCLI(_, _ string, args []string) error {
 		out := fs.String("out", "", "output directory for shard-XXXX.npk + manifest.json")
 		name := fs.String("name", "", "pack collection name")
 		shards := fs.Int("shards", 16, "number of hash shards")
-		block := fs.Int("block", npkDefaultBlock, "entries per solid zstd block")
+		block := fs.Int("block", npkDefaultBlock, "entries per solid zstd block (1..255)")
 		dictB := fs.Int("dict", 32768, "zstd dictionary history bytes per shard (0 disables)")
+		level := fs.String("level", "default", "zstd compression level (fast|default|better|best)")
 		workers := fs.Int("workers", runtime.NumCPU(), "parallel shard builder workers")
 		if err := fs.Parse(args[1:]); err != nil || *in == "" || *out == "" {
-			fmt.Fprintln(os.Stderr, "usage: naiad cold build -in PATH -out DIR [-shards N] [-block 64] [-dict 32768]")
+			fmt.Fprintln(os.Stderr, "usage: naiad cold build -in PATH -out DIR [-shards N] [-block 128] [-dict 32768] [-level default]")
 			return errUsage
 		}
 		t0 := time.Now()
 		m, err := buildColdPacks(coldBuildOpts{
 			Input: *in, OutDir: *out, Name: *name,
-			NumShards: *shards, BlockSize: *block, DictBytes: *dictB, Workers: *workers,
+			NumShards: *shards, BlockSize: *block, DictBytes: *dictB, Workers: *workers, Level: *level,
 		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
