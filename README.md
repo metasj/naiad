@@ -1,4 +1,4 @@
-The Naiad v0.1 release is out!  see the [release notes](https://github.com/metasj/naiad/edit/main/RELEASE-01.md).
+The Naiad v0.1 release is out!  see the [release notes](https://github.com/metasj/naiad/blob/main/RELEASE-01.md).
 
 # Naiad
 
