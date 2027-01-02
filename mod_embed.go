@@ -95,12 +95,20 @@ func (s *Server) toEmbed(title string) *Page {
 			title = t
 		}
 		p, err := s.find(title)
-		if err != nil || p.Deleted || fold(p.Title) == fold(s.page) {
-			return nil
-		}
-		var hidden bool
-		if p.Text, hidden, err = s.text(p.Rev); err != nil || hidden {
-			return nil
+		if err == nil {
+			if p.Deleted || fold(p.Title) == fold(s.page) {
+				return nil
+			}
+			var hidden bool
+			if p.Text, hidden, err = s.text(p.Rev); err != nil || hidden {
+				return nil
+			}
+		} else {
+			ct, cx, ok, cerr := coldGetRaw(s.Store, title)
+			if cerr != nil || !ok || fold(ct) == fold(s.page) {
+				return nil
+			}
+			p = &Page{Title: ct, Text: cx}
 		}
 		if t, _ := redirectOf(p.Text); t != "" {
 			title = t

@@ -1090,6 +1090,8 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.As(err, new(Refused)):
 		http.Error(w, err.Error(), http.StatusForbidden)
+	case errors.As(err, new(Unavailable)):
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 	case err != nil:
 		fail(w, err)
 	default:

@@ -1,0 +1,7 @@
+.cold-banner {
+  margin: 0 0 1rem;
+  padding: 0.45rem 0.75rem;
+  border-left: 3px solid #6b7280;
+  background: rgba(128, 128, 128, 0.08);
+  font-size: 0.9rem;
+}

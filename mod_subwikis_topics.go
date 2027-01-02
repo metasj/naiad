@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"math"
@@ -12,6 +14,77 @@ import (
 	"strings"
 	"sync"
 )
+
+type concordanceRecord struct {
+	Topic     string              `json:"topic"`
+	Canonical string              `json:"canonical"`
+	Mode      string              `json:"mode"`
+	Sources   []concordanceSource `json:"sources"`
+}
+
+type concordanceSource struct {
+	Subwiki  string  `json:"subwiki"`
+	Title    string  `json:"title"`
+	Bare     string  `json:"bare"`
+	Lang     string  `json:"lang"`
+	License  string  `json:"license"`
+	Bytes    int     `json:"bytes"`
+	Salience float64 `json:"salience"`
+	Date     string  `json:"date"`
+	Brief    string  `json:"brief"`
+}
+
+func coldConcordance(s *Store, topic string) (concordanceRecord, bool, error) {
+	return coldConcordanceCtx(context.Background(), s, topic, true)
+}
+
+func coldConcordanceCtx(ctx context.Context, s *Store, topic string, includeRemote bool) (concordanceRecord, bool, error) {
+	raws, err := coldGetAllRaw(ctx, s, "d:concordance/"+fold(topic), includeRemote)
+	if len(raws) == 0 {
+		return concordanceRecord{}, false, err
+	}
+	var merged concordanceRecord
+	seen := map[string]bool{}
+	for _, raw := range raws {
+		if raw == "" {
+			continue
+		}
+		var rec concordanceRecord
+		if err := json.Unmarshal([]byte(raw), &rec); err != nil || len(rec.Sources) == 0 {
+			continue
+		}
+		if merged.Topic == "" {
+			merged.Topic = rec.Topic
+		}
+		if merged.Canonical == "" {
+			merged.Canonical = rec.Canonical
+		}
+		if merged.Mode == "" {
+			merged.Mode = rec.Mode
+		}
+		for _, src := range rec.Sources {
+			k := fold(src.Title)
+			if k == "" || seen[k] {
+				continue
+			}
+			seen[k] = true
+			merged.Sources = append(merged.Sources, src)
+		}
+	}
+	if len(merged.Sources) == 0 {
+		return concordanceRecord{}, false, err
+	}
+	slices.SortStableFunc(merged.Sources, func(a, b concordanceSource) int {
+		if a.Salience > b.Salience {
+			return -1
+		}
+		if a.Salience < b.Salience {
+			return 1
+		}
+		return 0
+	})
+	return merged, true, err
+}
 
 // ---- Topic overviews
 //
@@ -62,22 +135,25 @@ type instance struct {
 	Line        string // its first sentence
 	Text        template.HTML
 	page        *Page
+	briefOnly   bool
 }
 
 // overview is what is kept of a topic until one of its pages changes.
 type overview struct {
-	key     string
-	Topic   string
-	L       []*instance // the most salient first
-	Main    *instance   // the only one, or the one that leads
-	Body    template.HTML
-	Show    string // how much of each there is: section, paragraph or sentence
-	Subwiki string // the title is also the name of a subwiki
-	Tag     bool   // and of a tag
-	Others  []otherName
-	Related []string
-	Tags    []string
-	Open    []otherName // the subwikis in which an article can be started
+	key       string
+	extraRevs map[int64]int64 // SQLite page ID -> Rev for concordance-matched hot pages
+	Topic     string
+	L         []*instance // the most salient first
+	Main      *instance   // the only one, or the one that leads
+	Body      template.HTML
+	Show      string // how much of each there is: section, paragraph or sentence
+	Subwiki   string // the title is also the name of a subwiki
+	Tag       bool   // and of a tag
+	CanDerive bool   // true when a pack-backed topic has no native top-level page yet
+	Others    []otherName
+	Related   []string
+	Tags      []string
+	Open      []otherName // the subwikis in which an article can be started
 }
 
 type otherName struct{ Place, Name, Title string }
@@ -121,6 +197,43 @@ func leadSection(body string) string {
 		}
 	}
 	return out
+}
+
+// extraRevsMatch checks whether every SQLite page pulled into a cached overview via Concordance
+// still has the same live revision (so CoW updates invalidate cached overviews immediately).
+func (s *Store) extraRevsMatch(want map[int64]int64) bool {
+	if len(want) == 0 {
+		return true
+	}
+	ids := make([]any, 0, len(want))
+	var q strings.Builder
+	q.WriteString(`select id, rev, deleted from pages where id in (`)
+	for id := range want {
+		if len(ids) > 0 {
+			q.WriteByte(',')
+		}
+		q.WriteByte('?')
+		ids = append(ids, id)
+	}
+	q.WriteByte(')')
+	rows, err := s.r.Query(q.String(), ids...)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	matched := 0
+	for rows.Next() {
+		var id, rev int64
+		var deleted bool
+		if err := rows.Scan(&id, &rev, &deleted); err != nil {
+			return false
+		}
+		if deleted || want[id] != rev {
+			return false
+		}
+		matched++
+	}
+	return rows.Err() == nil && matched == len(want)
 }
 
 // everywhere answers an address without a subwiki, such as /Crops.
@@ -186,17 +299,23 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 		fmt.Fprintf(&key, "\n%d %d", p.ID, p.Rev)
 		pages = append(pages, p)
 	}
-	o.key = key.String()
-	name := fmt.Sprintf("%p %s", s.r, fold(title))
-	if len(pages) > 0 {
-		overviewLock.Lock()
-		kept := overviews[name]
-		overviewLock.Unlock()
-		if kept != nil && kept.key == o.key {
-			return kept, "", nil
+	if len(pages) == 0 || coldMounted(s.Store) {
+		var ps string
+		if s.r.QueryRow(`select (select ifnull(max(id),0) from pages)||' '||(select count(*)||' '||total(id) from pages where deleted=1)`).Scan(&ps) == nil {
+			fmt.Fprintf(&key, "\nps %s", ps)
 		}
 	}
+	o.key = key.String()
+	name := fmt.Sprintf("%p %s", s.r, fold(title))
+	overviewLock.Lock()
+	kept := overviews[name]
+	overviewLock.Unlock()
+	if kept != nil && kept.key == o.key && s.extraRevsMatch(kept.extraRevs) {
+		return kept, "", nil
+	}
+	hotSeen := map[string]bool{}
 	for _, p := range pages {
+		hotSeen[fold(p.Title)] = true
 		if p.Text, _, err = s.text(p.Rev); err != nil {
 			return nil, "", err
 		}
@@ -220,6 +339,97 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 		}
 		o.L = append(o.L, x)
 	}
+	readFailed := false
+	hasColdSource := false
+	var extraRevs map[int64]int64
+	conc, concOK, concErr := coldConcordance(s.Store, title)
+	if concErr != nil {
+		readFailed = true
+	}
+	if concOK {
+		if conc.Canonical != "" && fold(conc.Canonical) == fold(title) {
+			o.Topic = conc.Canonical
+		}
+		// Pre-filter eligible sources: use SQLite text whenever a Concordance page has been corrected locally.
+		var coldSrcs []concordanceSource
+		for _, src := range conc.Sources {
+			if hotSeen[fold(src.Title)] || isNCLicense(src.License) {
+				continue
+			}
+			if hp, herr := s.find(src.Title); herr == nil {
+				if hp.Deleted {
+					continue
+				}
+				txt, hidden, terr := s.text(hp.Rev)
+				if terr != nil {
+					return nil, "", terr
+				}
+				if hidden {
+					continue
+				}
+				hp.Text = txt
+				x, err := s.instance(all, hp)
+				if err != nil {
+					return nil, "", err
+				}
+				if len(x.Years) == 0 && len(src.Date) >= 4 {
+					x.Years = []string{src.Date[:4]}
+				}
+				if extraRevs == nil {
+					extraRevs = map[int64]int64{}
+				}
+				extraRevs[hp.ID] = hp.Rev
+				hasColdSource = true
+				hotSeen[fold(src.Title)] = true
+				o.L = append(o.L, x)
+				continue
+			}
+			coldSrcs = append(coldSrcs, src)
+		}
+		fastSummaryOnly := len(o.L)+len(coldSrcs) > 2*fewPages
+		for _, src := range coldSrcs {
+			hasColdSource = true
+			var ct, cx string
+			var haveText bool
+			if !fastSummaryOnly {
+				var rerr error
+				ct, cx, haveText, rerr = coldGetRaw(s.Store, src.Title)
+				if rerr != nil {
+					readFailed = true
+				}
+			}
+			if !haveText {
+				ct, cx = src.Title, src.Brief
+			}
+			p := &Page{Title: ct, Text: cx}
+			x, err := s.instance(all, p)
+			if err != nil {
+				return nil, "", err
+			}
+			x.briefOnly = !haveText
+			if in, _ := within(all, ct); in == nil {
+				x.Place, x.At, x.Source = src.Subwiki, pageURL(src.Subwiki), true
+				if src.Bare != "" {
+					x.Name = src.Bare
+				}
+			}
+			if !haveText {
+				if src.Salience > 0 {
+					x.Salience = src.Salience
+				}
+				if src.Bytes > 0 && x.Words < src.Bytes/7 {
+					x.Words = max(1, src.Bytes/6)
+				}
+			}
+			if x.Line == "" && src.Brief != "" {
+				x.Line = src.Brief
+			}
+			if len(src.Date) >= 4 {
+				x.Years = []string{src.Date[:4]}
+			}
+			o.L = append(o.L, x)
+		}
+	}
 	if len(o.L) == 0 {
 		if leadsTo == "" {
 			if have, l, err := leadOn(s.on(""), []string{fold(title)}); err == nil && have[fold(title)] {
@@ -240,6 +450,14 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 		}
 		return o, "", s.relatedTo(all, o)
 	}
+	// CanDerive is true when the topic draws from cold packs and has no native top-level page yet.
+	o.CanDerive = hasColdSource
+	for _, x := range o.L {
+		if x.At == "" {
+			o.CanDerive = false
+			break
+		}
+	}
 	slices.SortStableFunc(o.L, func(a, b *instance) int {
 		if a.Salience > b.Salience {
 			return -1
@@ -250,25 +468,41 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 	})
 	if len(o.L) == 1 || o.L[0].Salience > 0 && o.L[0].Salience >= leading*o.L[1].Salience {
 		o.Main = o.L[0]
+		if o.Main.page != nil && o.Main.page.ID == 0 && o.Main.briefOnly {
+			ct, cx, ok, rerr := coldGetRaw(s.Store, o.Main.Title)
+			if rerr != nil {
+				readFailed = true
+			} else if ok {
+				o.Main.page = &Page{Title: ct, Text: cx}
+				o.Main.briefOnly = false
+			}
+		}
 		if o.Body, err = s.on(o.Main.Title).render(laidOut(s, o.Main.page)); err != nil {
 			return nil, "", err
 		}
 	} else {
-		n := 0
-		for _, x := range o.L {
-			_, body := split(x.page.Text)
-			body = withoutNotes(body)
-			switch n = len(o.L); {
-			case n < fewPages:
-				o.Show, body = "section", leadSection(body)
-			case n <= 2*fewPages:
-				o.Show, body = "paragraph", lead(body)
-			default:
-				o.Show, body = "sentence", ""
-			}
-			if body != "" {
-				if x.Text, err = s.on(x.Title).render(body); err != nil {
-					return nil, "", err
+		n := len(o.L)
+		switch {
+		case n < fewPages:
+			o.Show = "section"
+		case n <= 2*fewPages:
+			o.Show = "paragraph"
+		default:
+			o.Show = "sentence"
+		}
+		if o.Show != "sentence" {
+			for _, x := range o.L {
+				_, body := split(x.page.Text)
+				body = withoutNotes(body)
+				if o.Show == "section" {
+					body = leadSection(body)
+				} else {
+					body = lead(body)
+				}
+				if body != "" {
+					if x.Text, err = s.on(x.Title).render(body); err != nil {
+						return nil, "", err
+					}
 				}
 			}
 		}
@@ -281,11 +515,12 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 	}
 	have, err := s.exist([]string{"t:" + fold(title)})
 	o.Tag = have["t:"+fold(title)]
+	o.extraRevs = extraRevs
 	size := 1000 + len(o.Body)
 	for _, x := range o.L {
 		size += 500 + len(x.Text)
 	}
-	if size <= overviewsKept/32 {
+	if !readFailed && size <= overviewsKept/32 {
 		overviewLock.Lock()
 		if overviewSize += size; overviewSize > overviewsKept {
 			clear(overviews)
@@ -315,6 +550,9 @@ func (s *Server) instance(all []Subwiki, p *Page) (*instance, error) {
 	body = withoutNotes(body)
 	x.Words, x.Line = len(strings.Fields(plain(body))), firstSentence(lead(body))
 	x.Salience = salience(len(body))
+	if p.ID == 0 {
+		return x, nil
+	}
 	var err error
 	x.Years, err = s.years(p.ID)
 	return x, err

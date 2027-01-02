@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"compress/gzip"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,9 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 )
+
+// coldElsewhereTimeout bounds remote pack lookups for the optional "Elsewhere" bar.
+var coldElsewhereTimeout = 500 * time.Millisecond
 
 // ---- Pages under pages
 //
@@ -60,6 +64,17 @@ func init() {
 			return renamed(all, title)
 		}
 		return title
+	}
+	needColdBeforeSave = func(s *Store, title string) bool {
+		if !strings.Contains(title, "/") {
+			return false
+		}
+		all, err := s.subwikis()
+		if err != nil {
+			return false
+		}
+		w, _ := within(all, title)
+		return w != nil && w.Source
 	}
 	mayCorrect = func(s *Server, u *User, title string) error {
 		all, err := s.subwikis()
@@ -106,7 +121,10 @@ func init() {
 				return Refused(w.Shown() + " is a view of other works and has no pages of its own.")
 			}
 			if w != nil && w.Source {
-				if was == 0 && !(u.Moderator && mayAdd(p)) && !isListed(tx, p.Title) {
+				if was == 0 && !(u.Moderator && mayAdd(p)) && !isListed(tx, p.Title) && !p.FromCold {
+					if p.ColdErr != nil {
+						return Unavailable("The archive holding " + w.Name + " could not be reached. Please try again in a moment.")
+					}
 					return Refused("Pages of " + w.Name + " are only added in bulk, from a source.")
 				}
 				if err = w.refuses(u); err != nil {
@@ -171,17 +189,19 @@ func init() {
 }
 
 type Subwiki struct {
-	Name     string
-	key      [3]string // the name, and the name and the full name without accents, folded
-	Full     string    // its name in full, if the title is a shorter or plainer one: Methodique, Encyclopédie méthodique
-	Language string    // of its pages, if not English: fr
-	Source   bool
-	View     bool     // it has no pages of its own, and shows those of others
-	Curators []string // who may correct its texts; everyone signed in if empty
-	DrawsOn  []string // the subwikis that an overlay puts together
-	Before   string   // it takes from them only texts older than this, such as 1800
-	Rules    string   // the first paragraph of its charter
-	Pages    int
+	Name      string
+	key       [3]string // the name, and the name and the full name without accents, folded
+	Full      string    // its name in full, if the title is a shorter or plainer one: Methodique, Encyclopédie méthodique
+	Language  string    // of its pages, if not English: fr
+	Source    bool
+	View      bool     // it has no pages of its own, and shows those of others
+	Curators  []string // who may correct its texts; everyone signed in if empty
+	DrawsOn   []string // the subwikis that an overlay puts together (or "*" for all)
+	Before    string   // it takes from them only texts older than this, such as 1800
+	Licenses  []string // optional SPDX license allowlist for views (Tier-2 NC excluded unless opted in)
+	Languages []string // optional language allowlist for views
+	Rules     string   // the first paragraph of its charter
+	Pages     int
 }
 
 // refuses says why someone can't correct a source text.
@@ -210,7 +230,7 @@ func charterText(title, text string) bool {
 	return !strings.Contains(title, "/") && charterRe.MatchString(head)
 }
 
-var workSetting = regexp.MustCompile(`(?m)^(?:kind|title|language|curators|draws|before):.*$`)
+var workSetting = regexp.MustCompile(`(?m)^(?:kind|title|language|curators|draws|before|licenses|languages):.*$`)
 
 // workSettings are the lines at the top of a page that hold for all pages under it.
 func workSettings(text string) string {
@@ -229,6 +249,9 @@ var viewRe = regexp.MustCompile(`(?m)^kind:[ \t]*view[ \t]*$`)
 var curatorsRe = regexp.MustCompile(`(?m)^curators:[ \t]*(.+)$`)
 var drawsOnRe = regexp.MustCompile(`(?m)^draws:[ \t]*(.+)$`)
 var beforeRe = regexp.MustCompile(`(?m)^before:[ \t]*["']?(\d{4})\b`)
+var licensesRe = regexp.MustCompile(`(?m)^licenses:[ \t]*(.+)$`)
+var languagesRe = regexp.MustCompile(`(?m)^languages:[ \t]*(.+)$`)
+var licenseRe = regexp.MustCompile(`(?m)^license:[ \t]*(.+)$`)
 
 // commaList reads "ann, bob" or [ann, bob] from the line of a charter.
 func commaList(m []string) (l []string) {
@@ -329,7 +352,10 @@ func readCharter(title string, packed []byte) (w Subwiki, err error) {
 	}
 	head, body := split(text)
 	w = Subwiki{Name: title, Full: oneSetting(fullRe, head), Language: oneSetting(languageRe, head), Source: kindRe.MatchString(head), View: viewRe.MatchString(head), Rules: lead(body),
-		Curators: commaList(curatorsRe.FindStringSubmatch(head)), DrawsOn: commaList(drawsOnRe.FindStringSubmatch(head))}
+		Curators:  commaList(curatorsRe.FindStringSubmatch(head)),
+		DrawsOn:   commaList(drawsOnRe.FindStringSubmatch(head)),
+		Licenses:  commaList(licensesRe.FindStringSubmatch(head)),
+		Languages: commaList(languagesRe.FindStringSubmatch(head))}
 	if m := beforeRe.FindStringSubmatch(head); m != nil {
 		w.Before = m[1]
 	}
@@ -821,10 +847,29 @@ func showTopic(s *Server, w http.ResponseWriter, r *http.Request, title string) 
 		}
 	}
 	t, err := s.topics([]string{fold(title)})
-	if err != nil || t[fold(title)] == nil {
+	if err != nil {
 		return false
 	}
-	l := t[fold(title)].Pages
+	var l []string
+	if t[fold(title)] != nil {
+		l = t[fold(title)].Pages
+	}
+	if len(l) == 0 {
+		if conc, ok, _ := coldConcordance(s.Store, title); ok {
+			for _, src := range conc.Sources {
+				if isNCLicense(src.License) {
+					continue
+				}
+				if p, err := s.find(src.Title); err == nil && p.Deleted {
+					continue
+				}
+				l = append(l, src.Title)
+			}
+		}
+	}
+	if len(l) == 0 {
+		return false
+	}
 	if key := q.Get("rev"); keyRe.MatchString(key) {
 		http.Redirect(w, r, "/v/"+url.PathEscape(key), http.StatusFound)
 		return true
@@ -868,6 +913,54 @@ func (s *Store) sameTitle(all []Subwiki, title string) (l []string, err error) {
 // alsoCalled gives the pages in other languages on the same subjects as some names. The module languages has it.
 var alsoCalled = func(s *Store, names []string) ([]string, error) { return nil, nil }
 
+func isNCLicense(lic string) bool {
+	u := strings.ToUpper(strings.TrimSpace(lic))
+	return strings.Contains(u, "-NC") || strings.HasPrefix(u, "NC")
+}
+
+func viewDrawsSubwiki(view *Subwiki, all []Subwiki, subName string) (matched bool, explicit bool) {
+	for _, n := range view.DrawsOn {
+		if strings.TrimSpace(n) == "*" {
+			matched = true
+			continue
+		}
+		if fold(renamed(all, n)) == fold(subName) {
+			return true, true
+		}
+	}
+	return matched, false
+}
+
+func viewAllowsSource(view *Subwiki, all []Subwiki, subName, lic, lang, date string) bool {
+	matched, explicit := viewDrawsSubwiki(view, all, subName)
+	if !matched {
+		return false
+	}
+	if isNCLicense(lic) {
+		ncOptIn := explicit || slices.ContainsFunc(view.Licenses, isNCLicense)
+		if !ncOptIn {
+			return false
+		}
+	}
+	if len(view.Licenses) > 0 {
+		if lic == "" || !slices.ContainsFunc(view.Licenses, func(want string) bool { return strings.EqualFold(want, lic) }) {
+			return false
+		}
+	}
+	if len(view.Languages) > 0 {
+		if lang == "" {
+			lang = "en"
+		}
+		if !slices.ContainsFunc(view.Languages, func(want string) bool { return strings.EqualFold(want, lang) }) {
+			return false
+		}
+	}
+	if view.Before != "" && (date == "" || date >= view.Before) {
+		return false
+	}
+	return true
+}
+
 // showInView answers an address such as /w/Before_1800/Wheat: what the subwikis that the view draws on say
 // about wheat, in their newest texts from before its year.
 func showInView(s *Server, w http.ResponseWriter, r *http.Request, title string) bool {
@@ -894,16 +987,20 @@ func showInView(s *Server, w http.ResponseWriter, r *http.Request, title string)
 		return true
 	}
 	var rows []topicRow
+	seenTitles := map[string]bool{}
 	for _, t := range append(slices.Clone(titles), more...) {
 		in, name := within(all, t)
-		if in == nil || !slices.ContainsFunc(view.DrawsOn, func(n string) bool { return fold(renamed(all, n)) == fold(in.Name) }) ||
-			slices.ContainsFunc(rows, func(x topicRow) bool { return x.Title == t }) {
+		if in == nil || seenTitles[fold(t)] {
+			continue
+		}
+		matched, _ := viewDrawsSubwiki(view, all, in.Name)
+		if !matched {
 			continue
 		}
 		var b []byte
 		x := topicRow{Subwiki: *in, Title: t}
 		var year string
-		err := s.r.QueryRow(`select r.text, substr(r.asof,1,4) from pages p join revisions r on r.page=p.id where p.title=? and p.deleted=0 and r.hidden=0 and r.asof is not null and (?2='' or r.asof<?2) order by r.asof desc, r.id desc limit 1`, t, view.Before).Scan(&b, &year)
+		err := s.r.QueryRow(`select r.text, substr(r.asof,1,4) from pages p join revisions r on r.page=p.id where p.title=? and p.deleted=0 and r.hidden=0 and (?2='' or (r.asof is not null and r.asof<?2)) order by r.asof desc, r.id desc limit 1`, t, view.Before).Scan(&b, &year)
 		if err == sql.ErrNoRows {
 			continue
 		}
@@ -912,8 +1009,18 @@ func showInView(s *Server, w http.ResponseWriter, r *http.Request, title string)
 			text, err = unpack(b)
 		}
 		if err == nil {
-			_, body := split(text)
-			x.Years = []string{year}
+			head, body := split(text)
+			lic := oneSetting(licenseRe, head)
+			lang := in.Language
+			if lang == "" {
+				lang = "en"
+			}
+			if !viewAllowsSource(view, all, in.Name, lic, lang, year) {
+				continue
+			}
+			if year != "" {
+				x.Years = []string{year}
+			}
 			if n := in.plainBare(name); fold(n) != fold(bare) {
 				x.Called = n
 			}
@@ -923,7 +1030,104 @@ func showInView(s *Server, w http.ResponseWriter, r *http.Request, title string)
 			fail(w, err)
 			return true
 		}
+		seenTitles[fold(t)] = true
 		rows = append(rows, x)
+	}
+	// Fall back to cold Concordance index (d:concordance/<bare>) with zero SQLite writes.
+	if conc, ok, _ := coldConcordance(s.Store, bare); ok {
+		for _, src := range conc.Sources {
+			if seenTitles[fold(src.Title)] {
+				continue
+			}
+			if hp, herr := s.find(src.Title); herr == nil {
+				if hp.Deleted {
+					continue
+				}
+				var b []byte
+				var year string
+				qerr := s.r.QueryRow(`select r.text, ifnull(substr(r.asof,1,4),'') from revisions r where r.page=? and r.hidden=0 and (?2='' or r.asof is null or r.asof<?2) order by (r.asof is null), r.asof desc, r.id desc limit 1`, hp.ID, view.Before).Scan(&b, &year)
+				if qerr == sql.ErrNoRows {
+					continue
+				}
+				if qerr != nil {
+					fail(w, qerr)
+					return true
+				}
+				text, uerr := unpack(b)
+				if uerr != nil {
+					fail(w, uerr)
+					return true
+				}
+				head, body := split(text)
+				lic := oneSetting(licenseRe, head)
+				if lic == "" {
+					lic = src.License
+				}
+				lang := src.Lang
+				if in, _ := within(all, hp.Title); in != nil && in.Language != "" {
+					lang = in.Language
+				}
+				if lang == "" {
+					lang = "en"
+				}
+				effDate := year
+				if effDate == "" {
+					effDate = src.Date
+				}
+				if !viewAllowsSource(view, all, src.Subwiki, lic, lang, effDate) {
+					continue
+				}
+				sw := Subwiki{Name: src.Subwiki, Language: lang, Source: true}
+				if existing := named(all, src.Subwiki); existing != nil {
+					sw = *existing
+				}
+				x := topicRow{Subwiki: sw, Title: hp.Title}
+				if len(effDate) >= 4 {
+					x.Years = []string{effDate[:4]}
+				}
+				if src.Bare != "" && fold(src.Bare) != fold(bare) {
+					x.Called = src.Bare
+				}
+				if leadText := lead(withoutNotes(body)); leadText != "" {
+					if x.Lead, err = s.on(hp.Title).render(leadText); err != nil {
+						fail(w, err)
+						return true
+					}
+				}
+				seenTitles[fold(src.Title)] = true
+				rows = append(rows, x)
+				continue
+			}
+			if !viewAllowsSource(view, all, src.Subwiki, src.License, src.Lang, src.Date) {
+				continue
+			}
+			sw := Subwiki{Name: src.Subwiki, Language: src.Lang, Source: true}
+			if existing := named(all, src.Subwiki); existing != nil {
+				sw = *existing
+			}
+			x := topicRow{Subwiki: sw, Title: src.Title}
+			if len(src.Date) >= 4 {
+				x.Years = []string{src.Date[:4]}
+			}
+			if src.Bare != "" && fold(src.Bare) != fold(bare) {
+				x.Called = src.Bare
+			}
+			leadText := src.Brief
+			if leadText == "" {
+				if _, rawText, ok, rerr := coldGetRaw(s.Store, src.Title); rerr == nil && ok {
+					_, body := split(rawText)
+					leadText = lead(withoutNotes(body))
+				}
+			}
+			if leadText != "" {
+				if x.Lead, err = s.on(src.Title).render(leadText); err != nil {
+					fail(w, err)
+					return true
+				}
+			}
+			seenTitles[fold(src.Title)] = true
+			rows = append(rows, x)
+		}
 	}
 	s.html(w, r, "topic", bare+" · "+view.Shown(), map[string]any{"Topic": bare, "Rows": rows, "View": view})
 	return true
@@ -969,7 +1173,7 @@ func subwikiData(s *Server, r *http.Request, u *User, page string, d map[string]
 	}
 	if in != nil {
 		d["Subwiki"], d["Keeps"] = in, in.Source
-		d["Fixed"] = in.View || in.Source && (p.ID == 0 || u != nil && in.refuses(u) != nil)
+		d["Fixed"] = in.View || in.Source && ((p.ID == 0 && d["Cold"] != true) || u != nil && in.refuses(u) != nil)
 		d["Title"] = in.plainBare(bare) + " · " + in.Shown()
 	} else if w := named(all, p.Title); w != nil {
 		d["Charter"], d["CharterName"], d["IsView"] = p.Title, w.Shown(), w.View
@@ -989,16 +1193,20 @@ func subwikiData(s *Server, r *http.Request, u *User, page string, d map[string]
 		}
 	}
 	if page == "view" && !isContents(p.Title) && fold(p.Title) != "index" { // the front page is not about a subject
-		titles, err := s.sameTitle(all, in.plainBare(bare))
+		topic := in.plainBare(bare)
+		titles, err := s.sameTitle(all, topic)
 		if err != nil {
 			return err
 		}
 		type also struct{ Name, Title string }
 		var l []also
+		seen := map[string]bool{fold(p.Title): true}
 		for _, t := range titles {
-			if w, _ := within(all, t); t == p.Title {
+			if seen[fold(t)] {
 				continue
-			} else if w != nil {
+			}
+			seen[fold(t)] = true
+			if w, _ := within(all, t); w != nil {
 				l = append(l, also{w.Shown(), t})
 			} else if named(all, t) == nil {
 				l = append(l, also{"a page of its own", t})
@@ -1007,7 +1215,32 @@ func subwikiData(s *Server, r *http.Request, u *User, page string, d map[string]
 		if c, err := r.Cookie("elsewhere"); err == nil && c.Value == "1" {
 			d["Elsewhere"] = true
 		}
-		if d["Topic"] = in.plainBare(bare); d["Elsewhere"] == true || d["Charter"] != nil {
+		var conc concordanceRecord
+		var concOK bool
+		if d["Elsewhere"] == true {
+			ctx, cancel := context.WithTimeout(r.Context(), coldElsewhereTimeout)
+			conc, concOK, _ = coldConcordanceCtx(ctx, s.Store, topic, true)
+			cancel()
+		} else {
+			conc, concOK, _ = coldConcordanceCtx(r.Context(), s.Store, topic, false)
+		}
+		if concOK {
+			for _, src := range conc.Sources {
+				if seen[fold(src.Title)] || isNCLicense(src.License) {
+					continue
+				}
+				if hp, err := s.find(src.Title); err == nil && hp.Deleted {
+					continue
+				}
+				seen[fold(src.Title)] = true
+				place := src.Subwiki
+				if w := named(all, src.Subwiki); w != nil {
+					place = w.Shown()
+				}
+				l = append(l, also{place, src.Title})
+			}
+		}
+		if d["Topic"] = topic; d["Elsewhere"] == true || d["Charter"] != nil {
 			d["AlsoIn"] = l
 		}
 		d["SameTitle"] = len(l)

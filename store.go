@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -45,11 +46,44 @@ type Store struct {
 	r, w *sql.DB
 }
 
+// coldGetRaw resolves a page from mounted cold packs when the cold module is compiled in.
+// err distinguishes "not in pack" (ok=false, err=nil) from "could not be read" (err!=nil).
+var coldGetRaw = func(s *Store, title string) (canonical, text string, ok bool, err error) {
+	return "", "", false, nil
+}
+
+// coldGetAllRaw returns raw texts for a title across mounted cold packs (for multi-pack concordance merging).
+// When includeRemote is false, HTTP-backed packs are skipped.
+var coldGetAllRaw = func(ctx context.Context, s *Store, title string, includeRemote bool) ([]string, error) {
+	return nil, nil
+}
+
+// coldPrepareSave checks mounted cold packs before a write transaction begins so remote I/O
+// never blocks SQLite's sole writer connection. It returns the pack's canonical title and text,
+// whether the title exists in a pack, and any read error.
+var coldPrepareSave = func(s *Store, title string, needRemote bool) (canonical, text string, found bool, err error) {
+	return "", "", false, nil
+}
+
+// coldMounted reports whether any cold pack is mounted on s.
+var coldMounted = func(s *Store) bool { return false }
+
+// needColdBeforeSave reports whether saving a new page under title needs a remote cold-pack check
+// before opening the write transaction (set by mod_subwikis for kind: published subwikis).
+var needColdBeforeSave = func(s *Store, title string) bool { return false }
+
+// Unavailable is a temporary refusal (such as an unreachable remote pack); web answers 503.
+type Unavailable string
+
+func (e Unavailable) Error() string { return string(e) }
+
 type Page struct {
 	ID, Name, Rev int64
 	Title, Text   string
 	Deleted       bool
 	Form          url.Values // what came with a save, beside the text
+	FromCold      bool       // true when a new save promotes an existing cold-pack entry
+	ColdErr       error      // non-nil when checking the cold pack before save failed
 }
 
 var (
@@ -481,6 +515,22 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 	if err = tooLarge(text); err != nil {
 		return nil, false, err
 	}
+	var fromCold bool
+	var coldText string
+	var coldErr error
+	if coldMounted(s) {
+		if _, ferr := s.find(title); ferr == sql.ErrNoRows {
+			canon, packed, found, cerr := coldPrepareSave(s, title, needColdBeforeSave(s, title))
+			if cerr != nil {
+				coldErr = cerr
+			} else if found {
+				if canon != "" {
+					title = canon
+				}
+				fromCold, coldText = true, packed
+			}
+		}
+	}
 	tx, err := s.w.Begin()
 	if err != nil {
 		return nil, false, err
@@ -522,6 +572,13 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 	} else if err != sql.ErrNoRows {
 		return nil, false, err
 	}
+	// The archive's text becomes the first version, so that history, undo and a clean-up after
+	// a vandal have it to go back to.
+	if fromCold && p.ID == 0 {
+		if err = store(tx, p, title, coldText, "import", "From the archive"); err != nil {
+			return nil, false, err
+		}
+	}
 	was := p.Rev
 	if err = store(tx, p, title, text, author, comment); err != nil {
 		return nil, false, err
@@ -529,6 +586,8 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 	if len(form) > 0 {
 		p.Form = form[0]
 	}
+	p.FromCold = fromCold
+	p.ColdErr = coldErr
 	for _, m := range modules {
 		if m.Saved != nil {
 			if err = m.Saved(tx, p, was); err != nil {
