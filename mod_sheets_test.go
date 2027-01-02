@@ -337,3 +337,99 @@ func TestSheetPageColumnIndexedAsLinks(t *testing.T) {
 		t.Error("the table does not count as a link to Leith")
 	}
 }
+
+func TestSheetSparklinesAndSnapToZero(t *testing.T) {
+	s, req := setup(t)
+
+	// Level 1 inline Markdown table with row-wise sparkline, footer bar sparkline, and snap-to-zero balance.
+	md := "# Quarterly Trends\n\n" +
+		"| Item | Q1 | Q2 | Q3 | Q4 | Trend | Balance |\n" +
+		"| --- | --: | --: | --: | --: | --- | --: |\n" +
+		"| Oats | 10 | 25 | 15 | 40 | `=SPARKLINE(Q1, Q2, Q3, Q4)` | `=0.1+0.2-0.3` |\n" +
+		"| Barley | -5 | 12 | 8 | 20 | `=SPARKLINE(Q1, Q2, Q3, Q4, \"bar\")` | `=SUM(10.1, -10.1)` |\n" +
+		"| --- | --- | --- | --- | --- | --- | --- |\n" +
+		"| Summary | `=SPARKLINE(Q1, \"winloss\")` | `=SUM(Q2)` | `=SUM(Q3)` | `=SUM(Q4)` | | `=SUM(Balance)` |\n"
+	if _, _, err := s.save("Quarterly Trends", md, "ann", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	resp, html := req(http.MethodGet, "/w/Quarterly_Trends", "", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /w/Quarterly_Trends status=%d", resp.StatusCode)
+	}
+	for _, want := range []string{
+		`class="sheet-formula sheet-spark-cell"`,
+		`<svg class="sheet-spark" role="img" aria-label="Line sparkline: 4 points, min 10, max 40"`,
+		`data-val="10, 25, 15, 40"`,
+		`aria-label="Bar sparkline: 4 points, min -5, max 20"`,
+		`aria-label="Win/loss sparkline: 2 points, min -5, max 10"`,
+		`<polyline`,
+		`<rect`,
+		`data-raw="=0.1+0.2-0.3" data-val="0"`,
+		`data-raw="=SUM(10.1, -10.1)" data-val="0"`,
+		`>0<`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("rendered L1 sparkline table missing %q:\n%s", want, html)
+		}
+	}
+	if strings.Contains(html, "e-17") || strings.Contains(html, "e-16") {
+		t.Errorf("snap-to-zero failed; residual float noise leaked:\n%s", html)
+	}
+
+	// Level 2 schema table with calculated sparkline column and footer sparkline.
+	dataMD := strings.Join([]string{
+		"---",
+		"columns:",
+		"  Crop: text",
+		"  Q1: number",
+		"  Q2: number",
+		"  Q3: number",
+		"  Trend: = SPARKLINE(Q1, Q2, Q3)",
+		"totals:",
+		"  Q1: = SPARKLINE(Q1, \"bar\")",
+		"---",
+		"",
+		"| Crop | Q1 | Q2 | Q3 |",
+		"| --- | --: | --: | --: |",
+		"| Wheat | 12 | 18 | 30 |",
+		"| Rye | 8 | 4 | 15 |",
+		"",
+	}, "\n")
+	if _, _, err := s.save("d:crops", dataMD, "ann", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	dResp, dHTML := req(http.MethodGet, "/d/crops", "", "")
+	if dResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /d/crops status=%d", dResp.StatusCode)
+	}
+	for _, want := range []string{
+		`class="sheet-formula sheet-spark-cell"`,
+		`aria-label="Line sparkline: 3 points, min 12, max 30"`,
+		`data-val="12, 18, 30"`,
+		`aria-label="Bar sparkline: 2 points, min 8, max 12"`,
+	} {
+		if !strings.Contains(dHTML, want) {
+			t.Errorf("GET /d/crops missing %q:\n%s", want, dHTML)
+		}
+	}
+
+	// POST /s/sheets/eval returns svgs alongside plain-text values for live what-if editing.
+	payload := `{"footerStart":0,"rows":[["Item","Q1","Q2","Q3","Trend"],["Oats","10","25","40","=SPARKLINE(Q1, Q2, Q3)"]]}`
+	eResp, eBody := req(http.MethodPost, "/s/sheets/eval", "", payload, "Content-Type", "application/json")
+	if eResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /s/sheets/eval status=%d body=%s", eResp.StatusCode, eBody)
+	}
+	var out struct {
+		Values [][]string `json:"values"`
+		SVGs   [][]string `json:"svgs"`
+	}
+	if err := json.Unmarshal([]byte(eBody), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Values[1][4] != "10, 25, 40" {
+		t.Errorf("eval sparkline text value = %q, want %q", out.Values[1][4], "10, 25, 40")
+	}
+	if len(out.SVGs) < 2 || !strings.HasPrefix(out.SVGs[1][4], `<svg class="sheet-spark"`) {
+		t.Errorf("eval sparkline svg missing: %+v", out.SVGs)
+	}
+}

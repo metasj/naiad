@@ -221,6 +221,7 @@ func (t dataEmbedTransformer) Transform(doc *ast.Document, reader text.Reader, p
 		return
 	}
 	budget := pageBudget(pc)
+	sparkRem := pageSparkBudget(pc)
 	type cachedPage struct {
 		title   string
 		schema  *tableSchema
@@ -261,7 +262,7 @@ func (t dataEmbedTransformer) Transform(doc *ast.Document, reader text.Reader, p
 			optText = ""
 		}
 		opts := parseEmbedOpts(optText)
-		html := t.s.renderSchemaTable(cp.schema, cp.tbl, cp.bodySrc, opts, cp.title, budget)
+		html := t.s.renderSchemaTable(cp.schema, cp.tbl, cp.bodySrc, opts, cp.title, budget, sparkRem)
 		if html == "" {
 			continue
 		}
@@ -404,7 +405,7 @@ func renderCellInline(md goldmark.Markdown, raw string) string {
 	return out
 }
 
-func (s *Server) renderSchemaTable(schema *tableSchema, tbl *extast.Table, src []byte, opts embedOpts, sourceTitle string, budget *sheetcalc.Budget) string {
+func (s *Server) renderSchemaTable(schema *tableSchema, tbl *extast.Table, src []byte, opts embedOpts, sourceTitle string, budget *sheetcalc.Budget, sparkRem *int) string {
 	var header *extast.TableHeader
 	var bodyRows []*extast.TableRow
 	for row := tbl.FirstChild(); row != nil; row = row.NextSibling() {
@@ -814,11 +815,16 @@ doneRows:
 			a1 := sheetcalc.FormatA1(sheetcalc.CellRef{Col: vc, Row: rowIdx})
 
 			var cls []string
+			sparkSVG := ""
 			if isFormula {
 				if v.IsErr() {
 					cls = append(cls, "sheet-err")
 				} else {
 					cls = append(cls, "sheet-formula")
+					sparkSVG = renderSparkSVG(v, sparkRem)
+					if sparkSVG != "" {
+						cls = append(cls, "sheet-spark-cell")
+					}
 				}
 			}
 			if (isFormula && v.Kind == sheetcalc.ValNum) || cd.Type == "number" || cd.Type == "year" {
@@ -837,6 +843,8 @@ doneRows:
 			b.WriteString(`>`)
 
 			switch {
+			case sparkSVG != "":
+				b.WriteString(sparkSVG)
 			case !isFormula && cd.Type == "page":
 				tgt, lbl := parsePageCell(raw)
 				if tgt != "" {
@@ -891,11 +899,16 @@ doneRows:
 			}
 			a1 := sheetcalc.FormatA1(sheetcalc.CellRef{Col: vc, Row: footerStart})
 			var cls []string
+			sparkSVG := ""
 			if isFormula {
 				if v.IsErr() {
 					cls = append(cls, "sheet-err")
 				} else {
 					cls = append(cls, "sheet-formula")
+					sparkSVG = renderSparkSVG(v, sparkRem)
+					if sparkSVG != "" {
+						cls = append(cls, "sheet-spark-cell")
+					}
 				}
 			}
 			if v.Kind == sheetcalc.ValNum {
@@ -910,7 +923,11 @@ doneRows:
 			if isFormula {
 				fmt.Fprintf(&b, ` title="%s"`, template.HTMLEscapeString(raw))
 			}
-			fmt.Fprintf(&b, `>%s</td>`, template.HTMLEscapeString(disp))
+			if sparkSVG != "" {
+				fmt.Fprintf(&b, `>%s</td>`, sparkSVG)
+			} else {
+				fmt.Fprintf(&b, `>%s</td>`, template.HTMLEscapeString(disp))
+			}
 		}
 		b.WriteString(`</tr></tfoot>`)
 	}

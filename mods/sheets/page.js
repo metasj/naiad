@@ -10,6 +10,19 @@
     return v;
   }
 
+  function setSVG(td, svgStr) {
+    if (!svgStr) return false;
+    try {
+      const doc = new DOMParser().parseFromString(svgStr, "image/svg+xml");
+      const root = doc.documentElement;
+      if (root && root.tagName.toLowerCase() === "svg" && !doc.querySelector("parsererror")) {
+        td.replaceChildren(document.importNode(root, true));
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
   function enhanceSheet(box) {
     if (box.dataset.sheetInit) return;
     box.dataset.sheetInit = "1";
@@ -32,18 +45,22 @@
     const headers = Array.from(table.tHead.rows[0].cells).map(
       (th) => th.dataset.col || th.textContent.replace(/[↕▲▼]/g, "").trim()
     );
-    const cellMap = new Map(); // "r:c" -> { td, origRaw, origVal, origHTML, raw, val, edited }
+    const cellMap = new Map(); // "r:c" -> { td, origRaw, origVal, origHTML, origSVG, raw, val, svg, edited }
     let maxR = 0;
     for (const td of table.querySelectorAll("tbody td[data-r], tfoot td[data-r]")) {
       const r = Number(td.dataset.r), c = Number(td.dataset.c);
       if (r > maxR) maxR = r;
+      const sparkEl = td.querySelector("svg.sheet-spark");
+      const origSVG = sparkEl ? sparkEl.outerHTML : "";
       cellMap.set(`${r}:${c}`, {
         td, r, c,
         origRaw: td.dataset.raw || "",
         origVal: td.dataset.val || "",
         origHTML: td.innerHTML,
+        origSVG,
         raw: td.dataset.raw || "",
         val: td.dataset.val || "",
+        svg: origSVG,
         edited: false,
       });
     }
@@ -72,7 +89,13 @@
       for (const e of cellMap.values()) {
         if (e.td.querySelector("input.sheet-edit")) continue;
         if (e.raw.startsWith("=") || e.edited) {
-          e.td.textContent = showFx && e.raw.startsWith("=") ? e.raw : e.val;
+          if (showFx && e.raw.startsWith("=")) {
+            e.td.textContent = e.raw;
+          } else if (e.svg && setSVG(e.td, e.svg)) {
+            // Sparkline rendered inline as SVG.
+          } else {
+            e.td.textContent = e.val;
+          }
         }
       }
       if (fxBtn) fxBtn.classList.toggle("active", showFx);
@@ -98,15 +121,18 @@
       for (const e of cellMap.values()) {
         if (!e.raw.startsWith("=") && !e.edited) continue;
         const nextVal = data.values?.[e.r]?.[e.c] ?? "";
+        const nextSVG = data.svgs?.[e.r]?.[e.c] || "";
         const isErr = !!data.errors?.[e.r]?.[e.c];
         const isNum = !!data.nums?.[e.r]?.[e.c];
-        const changed = nextVal !== e.val;
+        const changed = nextVal !== e.val || nextSVG !== e.svg;
         e.val = nextVal;
+        e.svg = nextSVG;
         e.td.dataset.val = nextVal;
         e.td.dataset.raw = e.raw;
         e.td.title = e.raw.startsWith("=") ? e.raw : "";
         e.td.classList.toggle("sheet-err", isErr);
         e.td.classList.toggle("sheet-formula", !isErr && e.raw.startsWith("="));
+        e.td.classList.toggle("sheet-spark-cell", !isErr && !!nextSVG);
         e.td.classList.toggle("tbl-num", isNum);
         if (changed) {
           e.td.classList.remove("sheet-pulse");
@@ -175,12 +201,14 @@
       for (const e of cellMap.values()) {
         e.raw = e.origRaw;
         e.val = e.origVal;
+        e.svg = e.origSVG;
         e.edited = false;
         e.td.dataset.raw = e.origRaw;
         e.td.dataset.val = e.origVal;
         e.td.innerHTML = e.origHTML;
         e.td.classList.remove("sheet-err", "sheet-pulse");
         e.td.classList.toggle("sheet-formula", e.origRaw.startsWith("="));
+        e.td.classList.toggle("sheet-spark-cell", !!e.origSVG);
       }
       dirty = false;
       renderCells();
@@ -199,7 +227,7 @@
       };
       emitSection(table.tBodies[0]);
       emitSection(table.tFoot);
-      const blob = new Blob([lines.join("\n") + "\n"], { type: "text/csv;charset=utf-8" });
+      const blob = new Blob(["\ufeff" + lines.join("\r\n") + "\r\n"], { type: "text/csv;charset=utf-8" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       const name = (bar.querySelector(".sheet-title")?.textContent || document.title || "table")
@@ -207,6 +235,25 @@
       a.download = (name || "table") + ".csv";
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+
+      // Report structured export losses (formulas saved as values, sparklines as text, etc.).
+      const report = globalThis.naiadTables?.detectExportLosses?.(table, "csv");
+      let summary = report?.summary || "";
+      if (!report) {
+        let formulas = 0, sparks = 0;
+        for (const e of cellMap.values()) {
+          if (e.td.parentElement?.hidden) continue;
+          if (e.raw.startsWith("=")) formulas++;
+          if (e.svg) sparks++;
+        }
+        const parts = [];
+        if (formulas) parts.push(`${formulas} ${formulas === 1 ? "formula" : "formulas"} saved as values`);
+        if (sparks) parts.push(`${sparks} ${sparks === 1 ? "sparkline" : "sparklines"} saved as text`);
+        summary = parts.join("; ");
+      }
+      if (fxStatus && summary) {
+        fxStatus.textContent = `CSV downloaded (${summary})`;
+      }
     });
   }
 

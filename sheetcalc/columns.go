@@ -71,6 +71,8 @@ func isFooterRangeArg(fn string, argIdx int) bool {
 		return argIdx == 0 || argIdx%2 == 1
 	case "TEXTJOIN":
 		return argIdx >= 2
+	case "TRIMRANGE", "SPARKLINE":
+		return argIdx == 0
 	}
 	return false
 }

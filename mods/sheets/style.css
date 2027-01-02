@@ -96,3 +96,15 @@ table.sheet-table input.sheet-edit {
 table.sheet-table td.sheet-pulse {
   animation: sheetPulse 0.75s ease-out;
 }
+
+table.sheet-table td.sheet-spark-cell {
+  padding-top: 0.2em;
+  padding-bottom: 0.2em;
+  vertical-align: middle;
+}
+
+svg.sheet-spark {
+  display: block;
+  vertical-align: middle;
+  overflow: visible;
+}

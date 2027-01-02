@@ -69,12 +69,16 @@ func sheetWork(text string) bool {
 
 const (
 	pageSheetBudget = 200_000 // cell reads + expression steps across one whole page
+	pageSparkCap    = 64 << 10
 	evalMaxRows     = 2000
 	evalMaxCols     = 50
 	evalMaxCells    = 50_000
 )
 
-var sheetBudgetKey = parser.NewContextKey()
+var (
+	sheetBudgetKey = parser.NewContextKey()
+	sparkBudgetKey = parser.NewContextKey()
+)
 
 func pageBudget(pc parser.Context) *sheetcalc.Budget {
 	if pc != nil {
@@ -89,11 +93,45 @@ func pageBudget(pc parser.Context) *sheetcalc.Budget {
 	return b
 }
 
+func pageSparkBudget(pc parser.Context) *int {
+	if pc != nil {
+		if rem, ok := pc.Get(sparkBudgetKey).(*int); ok && rem != nil {
+			return rem
+		}
+	}
+	rem := pageSparkCap
+	if pc != nil {
+		pc.Set(sparkBudgetKey, &rem)
+	}
+	return &rem
+}
+
+func renderSparkSVG(v sheetcalc.Val, rem *int) string {
+	if v.Kind != sheetcalc.ValSpark || v.Spark == nil {
+		return ""
+	}
+	if rem != nil && *rem <= 0 {
+		return ""
+	}
+	svg := v.Spark.SVG()
+	if svg == "" {
+		return ""
+	}
+	if rem != nil {
+		if len(svg) > *rem {
+			return ""
+		}
+		*rem -= len(svg)
+	}
+	return svg
+}
+
 var (
 	sheetBoxKind       = ast.NewNodeKind("SheetBox")
 	sheetFooterKind    = ast.NewNodeKind("SheetFooter")
 	sheetFooterRowKind = ast.NewNodeKind("SheetFooterRow")
 	dataTableKind      = ast.NewNodeKind("DataTable")
+	sparklineKind      = ast.NewNodeKind("Sparkline")
 	sheetDivCellRe     = regexp.MustCompile(`^:?-+:?$`)
 )
 
@@ -125,6 +163,14 @@ type dataTableNode struct {
 func (*dataTableNode) Kind() ast.NodeKind { return dataTableKind }
 func (*dataTableNode) Dump([]byte, int)   {}
 
+type sparklineNode struct {
+	ast.BaseInline
+	svg string
+}
+
+func (*sparklineNode) Kind() ast.NodeKind { return sparklineKind }
+func (*sparklineNode) Dump([]byte, int)   {}
+
 type sheetBoxRenderer struct{}
 
 func (sheetBoxRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
@@ -132,6 +178,7 @@ func (sheetBoxRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 	r.Register(sheetFooterKind, renderSheetFooter)
 	r.Register(sheetFooterRowKind, renderSheetFooterRow)
 	r.Register(dataTableKind, renderDataTableNode)
+	r.Register(sparklineKind, renderSparklineNode)
 }
 
 func renderSheetBox(w util.BufWriter, _ []byte, node ast.Node, enter bool) (ast.WalkStatus, error) {
@@ -170,6 +217,13 @@ func renderDataTableNode(w util.BufWriter, _ []byte, node ast.Node, enter bool) 
 	return ast.WalkSkipChildren, nil
 }
 
+func renderSparklineNode(w util.BufWriter, _ []byte, node ast.Node, enter bool) (ast.WalkStatus, error) {
+	if enter {
+		_, _ = w.WriteString(node.(*sparklineNode).svg)
+	}
+	return ast.WalkSkipChildren, nil
+}
+
 type sheetTableTransformer struct{ s *Server }
 
 // Transform evaluates Level 2 typed data pages (frontmatter columns:) and Level 1
@@ -179,6 +233,7 @@ func (t sheetTableTransformer) Transform(doc *ast.Document, reader text.Reader, 
 	head, _ := pc.Get(headKey).(string)
 	schema := parseTableSchema(head)
 	budget := pageBudget(pc)
+	sparkRem := pageSparkBudget(pc)
 
 	var tables []*extast.Table
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -192,14 +247,14 @@ func (t sheetTableTransformer) Transform(doc *ast.Document, reader text.Reader, 
 	})
 	for i, tbl := range tables {
 		if i == 0 && schema != nil && schema.Kind != "sheet" {
-			if html := t.s.renderSchemaTable(schema, tbl, src, embedOpts{}, "", budget); html != "" {
+			if html := t.s.renderSchemaTable(schema, tbl, src, embedOpts{}, "", budget, sparkRem); html != "" {
 				if parent := tbl.Parent(); parent != nil {
 					parent.ReplaceChild(parent, tbl, &dataTableNode{html: html})
 				}
 				continue
 			}
 		}
-		evalMarkdownTable(tbl, src, budget)
+		evalMarkdownTable(tbl, src, budget, sparkRem)
 	}
 }
 
@@ -284,7 +339,7 @@ func sheetPlainCell(cell ast.Node, src []byte) string {
 	return strings.TrimSpace(b.String())
 }
 
-func evalMarkdownTable(tbl *extast.Table, src []byte, budget *sheetcalc.Budget) {
+func evalMarkdownTable(tbl *extast.Table, src []byte, budget *sheetcalc.Budget, sparkRem *int) {
 	var header *extast.TableHeader
 	var body []*extast.TableRow
 	for row := tbl.FirstChild(); row != nil; row = row.NextSibling() {
@@ -377,10 +432,16 @@ func evalMarkdownTable(tbl *extast.Table, src []byte, budget *sheetcalc.Budget) 
 			a1 := sheetcalc.FormatA1(sheetcalc.CellRef{Col: c, Row: rowIdx})
 
 			var disp string
+			hasSparkSVG := false
 			if isFormula {
 				disp = formatSheetVal(v)
 				cell.RemoveChildren(cell)
-				cell.AppendChild(cell, ast.NewString([]byte(disp)))
+				if svg := renderSparkSVG(v, sparkRem); svg != "" {
+					cell.AppendChild(cell, &sparklineNode{svg: svg})
+					hasSparkSVG = true
+				} else {
+					cell.AppendChild(cell, ast.NewString([]byte(disp)))
+				}
 			} else {
 				disp = sheetPlainCell(cell, src)
 			}
@@ -396,6 +457,9 @@ func evalMarkdownTable(tbl *extast.Table, src []byte, budget *sheetcalc.Budget) 
 				cls = append(cls, "sheet-err")
 			case isFormula:
 				cls = append(cls, "sheet-formula")
+			}
+			if hasSparkSVG {
+				cls = append(cls, "sheet-spark-cell")
 			}
 			if v.Kind == sheetcalc.ValNum {
 				cls = append(cls, "tbl-num")
@@ -456,6 +520,8 @@ func formatSheetVal(v sheetcalc.Val) string {
 		return "FALSE"
 	case sheetcalc.ValNum:
 		return formatNumber(v.Num)
+	case sheetcalc.ValSpark:
+		return v.String()
 	default:
 		return ""
 	}
@@ -544,10 +610,12 @@ func handleSheetEval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	budget := &sheetcalc.Budget{Limit: pageSheetBudget}
+	sparkRem := pageSparkCap
 	_, vals, cols, _ := sheetcalc.EvalTableFooterWith(req.Rows, req.FooterStart, nil, budget)
 	outVals := make([][]string, len(vals))
 	outErrs := make([][]bool, len(vals))
 	outNums := make([][]bool, len(vals))
+	var outSVGs [][]string
 	for r := range vals {
 		outVals[r] = make([]string, cols)
 		outErrs[r] = make([]bool, cols)
@@ -559,6 +627,15 @@ func handleSheetEval(w http.ResponseWriter, r *http.Request) {
 			}
 			if strings.HasPrefix(raw, "=") {
 				outVals[r][c] = formatSheetVal(vals[r][c])
+				if svg := renderSparkSVG(vals[r][c], &sparkRem); svg != "" {
+					if outSVGs == nil {
+						outSVGs = make([][]string, len(vals))
+					}
+					if outSVGs[r] == nil {
+						outSVGs[r] = make([]string, cols)
+					}
+					outSVGs[r][c] = svg
+				}
 			} else {
 				outVals[r][c] = raw
 			}
@@ -566,10 +643,14 @@ func handleSheetEval(w http.ResponseWriter, r *http.Request) {
 			outNums[r][c] = vals[r][c].Kind == sheetcalc.ValNum
 		}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	resp := map[string]any{
 		"values": outVals,
 		"errors": outErrs,
 		"nums":   outNums,
-	})
+	}
+	if outSVGs != nil {
+		resp["svgs"] = outSVGs
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
 }

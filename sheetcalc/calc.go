@@ -22,6 +22,7 @@ const (
 	ValStr
 	ValBool
 	ValErr
+	ValSpark
 )
 
 // Standard Excel-compatible error codes plus #LIMIT! for safety bounds.
@@ -32,16 +33,18 @@ const (
 	ErrName  = "#NAME?"
 	ErrNA    = "#N/A"
 	ErrNum   = "#NUM!"
+	ErrCalc  = "#CALC!"
 	ErrCycle = "#CYCLE!"
 	ErrLimit = "#LIMIT!"
 )
 
 // Val is an immutable cell value.
 type Val struct {
-	Kind ValKind
-	Num  float64
-	Str  string
-	Bool bool
+	Kind  ValKind
+	Num   float64
+	Str   string
+	Bool  bool
+	Spark *Sparkline
 }
 
 func NumVal(n float64) Val {
@@ -50,9 +53,10 @@ func NumVal(n float64) Val {
 	}
 	return Val{Kind: ValNum, Num: n}
 }
-func StrVal(s string) Val    { return Val{Kind: ValStr, Str: s} }
-func BoolVal(b bool) Val     { return Val{Kind: ValBool, Bool: b} }
-func ErrVal(code string) Val { return Val{Kind: ValErr, Str: code} }
+func StrVal(s string) Val        { return Val{Kind: ValStr, Str: s} }
+func BoolVal(b bool) Val         { return Val{Kind: ValBool, Bool: b} }
+func ErrVal(code string) Val     { return Val{Kind: ValErr, Str: code} }
+func SparkVal(sp *Sparkline) Val { return Val{Kind: ValSpark, Spark: sp} }
 
 func (v Val) IsErr() bool { return v.Kind == ValErr }
 
@@ -69,6 +73,11 @@ func (v Val) String() string {
 			return "TRUE"
 		}
 		return "FALSE"
+	case ValSpark:
+		if v.Spark == nil {
+			return ""
+		}
+		return v.Spark.Summary()
 	default:
 		return ""
 	}
@@ -214,6 +223,7 @@ const (
 
 type lookupIndexKey struct {
 	col, r1, r2 int
+	skipEmpty   bool
 }
 
 type aggCacheKey struct {
@@ -387,7 +397,7 @@ func parseRawCell(input string) parsedCell {
 	}
 	if strings.HasPrefix(t, "#") {
 		switch strings.ToUpper(t) {
-		case ErrDiv0, ErrValue, ErrRef, ErrName, ErrNA, ErrNum, ErrCycle, ErrLimit:
+		case ErrDiv0, ErrValue, ErrRef, ErrName, ErrNA, ErrNum, ErrCalc, ErrCycle, ErrLimit:
 			return parsedCell{literal: ErrVal(strings.ToUpper(t))}
 		}
 	}
@@ -465,7 +475,7 @@ func (s *Sheet) EvalFormula(formula string) Val {
 	if errCode != "" {
 		return ErrVal(errCode)
 	}
-	return s.evalExpr(expr, 0)
+	return s.evalRoot(expr, 0)
 }
 
 func (s *Sheet) evalCell(k CellKey, depth int) Val {
@@ -496,26 +506,58 @@ func (s *Sheet) evalCell(k CellKey, depth int) Val {
 		return v
 	}
 	s.state[k] = stateVisiting
-	v := s.evalExpr(pc.expr, depth+1)
+	v := s.evalRoot(pc.expr, depth+1)
 	s.state[k] = stateDone
 	s.cache[k] = v
 	return v
 }
 
-func (s *Sheet) getLookupIndex(col, r1, r2, depth int) (map[lookupNormKey]int, string) {
+// clipToUsed intersects [c1..c2] × [r1..r2] with the sheet's populated bounding
+// box [0..s.maxCol] × [0..s.maxRow]. Returns ok=false when no populated cell can fall inside.
+func (s *Sheet) clipToUsed(c1, r1, c2, r2 int) (int, int, int, int, bool) {
+	if len(s.raw) == 0 || c1 > s.maxCol || r1 > s.maxRow {
+		return 0, 0, -1, -1, false
+	}
+	if c2 > s.maxCol {
+		c2 = s.maxCol
+	}
+	if r2 > s.maxRow {
+		r2 = s.maxRow
+	}
+	if c1 > c2 || r1 > r2 {
+		return 0, 0, -1, -1, false
+	}
+	return c1, r1, c2, r2, true
+}
+
+func (s *Sheet) getLookupIndex(col, r1, r2, depth int, skipTrailingEmpty bool) (map[lookupNormKey]int, string) {
 	if r1 > r2 {
 		r1, r2 = r2, r1
 	}
 	if r2-r1+1 > s.Limits.MaxRangeCells || s.overLimit() {
 		return nil, ErrLimit
 	}
-	lk := lookupIndexKey{col: col, r1: r1, r2: r2}
+	if skipTrailingEmpty {
+		if len(s.raw) == 0 || col > s.maxCol || r1 > s.maxRow {
+			return map[lookupNormKey]int{}, ""
+		}
+		if r2 > s.maxRow {
+			r2 = s.maxRow
+		}
+	}
+	lk := lookupIndexKey{col: col, r1: r1, r2: r2, skipEmpty: skipTrailingEmpty}
 	if idx, ok := s.lookups[lk]; ok {
 		return idx, ""
 	}
 	idx := make(map[lookupNormKey]int, r2-r1+1)
 	for r := r1; r <= r2; r++ {
-		v := s.evalCell(CellKey{Col: col, Row: r}, depth+1)
+		k := CellKey{Col: col, Row: r}
+		if skipTrailingEmpty {
+			if _, ok := s.raw[k]; !ok {
+				continue
+			}
+		}
+		v := s.evalCell(k, depth+1)
 		if v.Kind == ValErr {
 			if v.Str == ErrLimit {
 				return nil, ErrLimit
@@ -545,6 +587,9 @@ const (
 	tokRParen
 	tokComma
 	tokColon
+	tokDotColon
+	tokColonDot
+	tokDotColonDot
 	tokPlus
 	tokMinus
 	tokStar
@@ -585,8 +630,13 @@ func tokenize(src string) ([]token, string) {
 			toks = append(toks, token{kind: tokComma, text: ","})
 			i++
 		case ':':
-			toks = append(toks, token{kind: tokColon, text: ":"})
-			i++
+			if i+1 < len(src) && src[i+1] == '.' {
+				toks = append(toks, token{kind: tokColonDot, text: ":."})
+				i += 2
+			} else {
+				toks = append(toks, token{kind: tokColon, text: ":"})
+				i++
+			}
 		case '+':
 			toks = append(toks, token{kind: tokPlus, text: "+"})
 			i++
@@ -664,7 +714,15 @@ func tokenize(src string) ([]token, string) {
 			}
 			toks = append(toks, token{kind: tokErr, text: strings.ToUpper(src[start:i])})
 		default:
-			if (c >= '0' && c <= '9') || (c == '.' && i+1 < len(src) && src[i+1] >= '0' && src[i+1] <= '9') {
+			if c == '.' && i+1 < len(src) && src[i+1] == ':' {
+				if i+2 < len(src) && src[i+2] == '.' {
+					toks = append(toks, token{kind: tokDotColonDot, text: ".:."})
+					i += 3
+				} else {
+					toks = append(toks, token{kind: tokDotColon, text: ".:"})
+					i += 2
+				}
+			} else if (c >= '0' && c <= '9') || (c == '.' && i+1 < len(src) && src[i+1] >= '0' && src[i+1] <= '9') {
 				start := i
 				for i < len(src) && ((src[i] >= '0' && src[i] <= '9') || src[i] == '.') {
 					i++
@@ -681,10 +739,18 @@ func tokenize(src string) ([]token, string) {
 				toks = append(toks, token{kind: tokNum, text: src[start:i]})
 			} else if c == '$' || c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
 				start := i
-				for i < len(src) && (src[i] == '$' || src[i] == '_' || src[i] == '.' ||
-					(src[i] >= 'A' && src[i] <= 'Z') || (src[i] >= 'a' && src[i] <= 'z') ||
-					(src[i] >= '0' && src[i] <= '9')) {
-					i++
+				for i < len(src) {
+					ch := src[i]
+					if ch == '.' && i+1 < len(src) && src[i+1] == ':' {
+						break
+					}
+					if ch == '$' || ch == '_' || ch == '.' ||
+						(ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+						(ch >= '0' && ch <= '9') {
+						i++
+					} else {
+						break
+					}
 				}
 				toks = append(toks, token{kind: tokIdent, text: src[start:i]})
 			} else {
@@ -885,7 +951,8 @@ func (p *parser) parsePrimary() exprNode {
 			return litExpr{val: BoolVal(false)}
 		}
 		if ref, ok := ParseA1(t.text); ok {
-			if p.peek().kind == tokColon {
+			switch k := p.peek().kind; k {
+			case tokColon, tokDotColon, tokColonDot, tokDotColonDot:
 				p.next()
 				t2 := p.next()
 				if t2.kind != tokIdent {
@@ -897,7 +964,20 @@ func (p *parser) parsePrimary() exprNode {
 					p.err = ErrRef
 					return nil
 				}
-				return rangeExpr{a: ref, b: ref2}
+				rng := rangeExpr{a: ref, b: ref2}
+				if k == tokColon {
+					return rng
+				}
+				mode := 3.0
+				if k == tokDotColon {
+					mode = 1.0
+				} else if k == tokColonDot {
+					mode = 2.0
+				}
+				return callExpr{
+					name: "TRIMRANGE",
+					args: []exprNode{rng, litExpr{val: NumVal(mode)}, litExpr{val: NumVal(mode)}},
+				}
 			}
 			return refExpr{ref: ref}
 		}
@@ -910,6 +990,16 @@ func (p *parser) parsePrimary() exprNode {
 }
 
 // ---------- Evaluator ----------
+
+func (s *Sheet) evalRoot(node exprNode, depth int) Val {
+	if b, ok := node.(binExpr); ok && (b.op == tokPlus || b.op == tokMinus) {
+		if !s.step(1) {
+			return ErrVal(ErrLimit)
+		}
+		return s.evalBin(b, depth, true)
+	}
+	return s.evalExpr(node, depth)
+}
 
 func (s *Sheet) evalExpr(node exprNode, depth int) Val {
 	if !s.step(1) {
@@ -941,7 +1031,7 @@ func (s *Sheet) evalExpr(node exprNode, depth int) Val {
 			return NumVal(f)
 		}
 	case binExpr:
-		return s.evalBin(n, depth)
+		return s.evalBin(n, depth, false)
 	case callExpr:
 		v := s.evalCall(n, depth)
 		if v.Kind == ValStr && !s.text(len(v.Str)) { // LOWER, TRIM, LEFT and others copy a text
@@ -1017,7 +1107,7 @@ func compareFloat(a, b float64) int {
 	return 0
 }
 
-func (s *Sheet) evalBin(n binExpr, depth int) Val {
+func (s *Sheet) evalBin(n binExpr, depth int, snap bool) Val {
 	lv := s.evalExpr(n.left, depth)
 	if lv.IsErr() {
 		return lv
@@ -1056,8 +1146,14 @@ func (s *Sheet) evalBin(n binExpr, depth int) Val {
 	}
 	switch n.op {
 	case tokPlus:
+		if snap {
+			return NumVal(snapAdd(lf, rf))
+		}
 		return NumVal(lf + rf)
 	case tokMinus:
+		if snap {
+			return NumVal(snapAdd(lf, -rf))
+		}
 		return NumVal(lf - rf)
 	case tokStar:
 		return NumVal(lf * rf)
