@@ -185,8 +185,14 @@ table.tbl-sortable tr.tbl-total > td {
 
 .tbl-export {
   display: inline-flex;
+  align-items: center;
   gap: 5px;
   margin-inline-start: auto;
+}
+
+.tbl-exp-note {
+  font-size: 12px;
+  margin-inline-end: 4px;
 }
 
 .tbl-exp-btn {

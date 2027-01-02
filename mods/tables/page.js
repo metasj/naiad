@@ -28,6 +28,10 @@
     if (!cell) return "";
     const override = cell.getAttribute("data-sort-value") ?? cell.getAttribute("data-sort");
     if (override != null) return override.trim();
+    if (cell.classList?.contains("sheet-spark-cell") || cell.querySelector?.("svg.sheet-spark")) {
+      const val = cell.getAttribute("data-val");
+      if (val != null) return val.trim();
+    }
     let out = "";
     const walk = (node) => {
       if (node.nodeType === 3) {
@@ -36,7 +40,7 @@
       }
       if (node.nodeType !== 1) return;
       const tag = node.tagName;
-      if (tag === "SUP" || tag === "STYLE" || tag === "SCRIPT") return;
+      if (tag === "SUP" || tag === "STYLE" || tag === "SCRIPT" || tag === "SVG") return;
       if (node.getAttribute("aria-hidden") === "true" || node.classList.contains("sr-only")) return;
       if (tag === "BR") {
         out += " ";
@@ -601,9 +605,81 @@
     return (base.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 60) || "table") + ".csv";
   }
 
+  function detectExportLosses(table, fmt = "csv") {
+    const counts = {
+      formulas: 0,
+      merged: 0,
+      sparklines: 0,
+      multiline: 0,
+      filteredOut: 0,
+      sanitized: 0,
+    };
+    const scanSection = (sec, countHidden) => {
+      if (!sec) return;
+      for (const tr of sec.rows) {
+        if (tr.hidden) {
+          if (countHidden) counts.filteredOut++;
+          continue;
+        }
+        for (const c of tr.cells) {
+          const raw = c.getAttribute("data-raw") || "";
+          if (raw.startsWith("=") || c.classList?.contains("sheet-formula")) {
+            counts.formulas++;
+          }
+          const cs = Number(c.getAttribute("colspan")) || 1;
+          const rs = Number(c.getAttribute("rowspan")) || 1;
+          if (cs > 1 || rs > 1) counts.merged++;
+          if (c.classList?.contains("sheet-spark-cell") || c.querySelector?.("svg.sheet-spark")) {
+            counts.sparklines++;
+          }
+          const hasBR = !!(c.querySelector?.("br"));
+          const text = cellText(c);
+          if (hasBR || (fmt === "tsv" && /[\r\n]/.test(text))) {
+            counts.multiline++;
+          }
+          if (fmt === "csv" && sanitizeSpreadsheetCell(text) !== text) {
+            counts.sanitized++;
+          }
+        }
+      }
+    };
+    scanSection(table.tHead, false);
+    for (const tb of table.tBodies || []) scanSection(tb, true);
+    scanSection(table.tFoot, false);
+
+    const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+    const messages = [];
+    if (counts.formulas) messages.push(`${plural(counts.formulas, "formula", "formulas")} saved as values`);
+    if (counts.sparklines) messages.push(`${plural(counts.sparklines, "sparkline", "sparklines")} saved as text`);
+    if (counts.merged) messages.push(`${plural(counts.merged, "merged cell", "merged cells")} flattened`);
+    if (counts.multiline) messages.push(`${plural(counts.multiline, "multi-line cell", "multi-line cells")} flattened`);
+    if (counts.filteredOut) messages.push(`${plural(counts.filteredOut, "filtered row", "filtered rows")} omitted`);
+    if (counts.sanitized) messages.push(`${plural(counts.sanitized, "cell", "cells")} escaped for formula safety`);
+    const total = counts.formulas + counts.sparklines + counts.merged + counts.multiline + counts.filteredOut + counts.sanitized;
+    return { total, counts, messages, summary: messages.join("; ") };
+  }
+
   function attachExportButtons(bar, table) {
     const grp = document.createElement("span");
     grp.className = "tbl-export";
+    const noteEl = document.createElement("span");
+    noteEl.className = "tbl-exp-note dim";
+    noteEl.setAttribute("aria-live", "polite");
+    noteEl.hidden = true;
+    let noteTimer = 0;
+    const showLosses = (fmt) => {
+      clearTimeout(noteTimer);
+      const losses = detectExportLosses(table, fmt);
+      if (losses.summary) {
+        noteEl.textContent = losses.summary;
+        noteEl.hidden = false;
+        noteTimer = setTimeout(() => { noteEl.hidden = true; }, 6000);
+      } else {
+        noteEl.textContent = "";
+        noteEl.hidden = true;
+      }
+    };
+
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.className = "tbl-exp-btn";
@@ -628,6 +704,7 @@
         ta.remove();
       }
       copyBtn.textContent = ok ? "Copied!" : "Copy failed";
+      if (ok) showLosses("tsv");
       setTimeout(() => { copyBtn.textContent = "Copy TSV"; }, 1400);
     });
 
@@ -647,9 +724,10 @@
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showLosses("csv");
     });
 
-    grp.append(copyBtn, csvBtn);
+    grp.append(noteEl, copyBtn, csvBtn);
     bar.append(grp);
   }
 
@@ -663,6 +741,7 @@
   globalThis.naiadTables = {
     enhance, classify, cellText, parseNumber, parseDate, detectType,
     sanitizeSpreadsheetCell, formatCSVCell, formatTSVCell, serializeTable,
+    detectExportLosses,
   };
 
   if (document.readyState === "loading") {
