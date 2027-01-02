@@ -59,7 +59,8 @@ const (
 	npkDefaultBlock   = 128
 	npkDefaultCoarse  = 341 // 341 * 12 = 4092 B per 4 KB index leaf page
 	npkBlockPageBytes = 4096
-	coldCacheControl  = "public, max-age=300, stale-while-revalidate=3600"
+	npkBlockBytes     = 1 << 20            // a block also ends at about 1 MB of text, since reading one page unpacks all of it
+	coldCacheControl  = "public, no-cache" // ask each time: the page can be edited or deleted at any moment
 )
 
 var (
@@ -70,6 +71,9 @@ var (
 	coldByDB       = map[*sql.DB]*coldPool{}
 	coldHTTP       = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second}}
 	coldShardRetry = 5 * time.Second
+	coldMountRetry = 15 * time.Second       // how often to try a remote pack that was down at the start
+	coldEditWait   = 3 * time.Second        // longest wait for a remote pack before an editor opens, or a new page is saved
+	coldUnpack     = make(chan struct{}, 2) // blocks being unpacked at once, as older packs can have very large ones
 )
 
 func init() {
@@ -109,15 +113,15 @@ func init() {
 		}
 		return pool.GetAllCtx(ctx, title, includeRemote)
 	}
-	coldPrepareSave = func(s *Store, title string, needRemote bool) (string, bool, error) {
+	coldPrepareSave = func(s *Store, title string, needRemote bool) (string, string, bool, error) {
 		if s == nil {
-			return "", false, nil
+			return "", "", false, nil
 		}
 		pool := getCold(s)
 		if pool == nil {
-			return "", false, nil
+			return "", "", false, nil
 		}
-		return pool.prepareSaveTitle(title, needRemote)
+		return pool.prepareSave(title, needRemote)
 	}
 	register(Module{
 		Name: "cold",
@@ -343,6 +347,7 @@ type coldPool struct {
 	shards   []*coldShard  // single-collection fast path
 	subs     []coldSubPool // multi-collection prefix-routed path (sorted longest prefix first)
 	mounts   []*coldPool   // comma-separated multi-pack mount path
+	down     error         // a remote pack that could not be reached at the start; every read says so
 	cache    *coldLRU
 
 	lookups   atomic.Int64
@@ -353,6 +358,24 @@ type coldPool struct {
 }
 
 func openColdPool(root string, cacheMB int) (*coldPool, error) {
+	return openColdPools(root, cacheMB, false)
+}
+
+// errColdDown marks a remote pack that may answer later, unlike a wrong address or a broken manifest.
+var errColdDown = errors.New("cold pack not reachable")
+
+// openColdPools opens the packs. With lenient, a remote pack that can't be reached now takes its
+// place all the same, and answers every read with an error until remount finds it.
+func openColdPools(root string, cacheMB int, lenient bool) (*coldPool, error) {
+	open := func(part string, cache *coldLRU) (*coldPool, error) {
+		p, err := openSingleColdPool(part, cache)
+		if lenient && errors.Is(err, errColdDown) {
+			log.Printf("%v; trying again every %s", err, coldMountRetry)
+			return &coldPool{root: strings.TrimRight(part, "/"), isHTTP: true, cache: cache, down: err,
+				manifest: coldManifest{Version: npkVersion, Name: "not reachable"}}, nil
+		}
+		return p, err
+	}
 	shared := newColdLRU(int64(max(1, cacheMB)) << 20)
 	if strings.Contains(root, ",") {
 		parts := strings.Split(root, ",")
@@ -364,29 +387,17 @@ func openColdPool(root string, cacheMB int) (*coldPool, error) {
 				Name:    "multi-mount",
 			},
 		}
-		var names []string
 		for _, rawPart := range parts {
 			part := strings.TrimSpace(rawPart)
 			if part == "" {
 				continue
 			}
-			child, err := openSingleColdPool(part, shared)
+			child, err := open(part, shared)
 			if err != nil {
 				parent.Close()
 				return nil, err
 			}
 			parent.mounts = append(parent.mounts, child)
-			if child.isHTTP {
-				parent.isHTTP = true
-			}
-			names = append(names, child.manifest.Name)
-			parent.manifest.NumShards += child.manifest.NumShards
-			parent.manifest.TotalEntries += child.manifest.TotalEntries
-			parent.manifest.TotalRawBytes += child.manifest.TotalRawBytes
-			parent.manifest.TotalPackBytes += child.manifest.TotalPackBytes
-			if parent.manifest.BlockSize == 0 {
-				parent.manifest.BlockSize = child.manifest.BlockSize
-			}
 		}
 		if len(parent.mounts) == 0 {
 			return nil, errors.New("cold manifest: empty mount list")
@@ -394,10 +405,58 @@ func openColdPool(root string, cacheMB int) (*coldPool, error) {
 		if len(parent.mounts) == 1 {
 			return parent.mounts[0], nil
 		}
-		parent.manifest.Name = strings.Join(names, "+")
+		parent.sumUp()
 		return parent, nil
 	}
-	return openSingleColdPool(strings.TrimSpace(root), shared)
+	return open(strings.TrimSpace(root), shared)
+}
+
+// sumUp fills in the manifest of several packs together.
+func (p *coldPool) sumUp() {
+	var names []string
+	p.manifest = coldManifest{Version: npkVersion}
+	for _, c := range p.mounts {
+		p.isHTTP = p.isHTTP || c.isHTTP
+		names = append(names, c.manifest.Name)
+		p.manifest.NumShards += c.manifest.NumShards
+		p.manifest.TotalEntries += c.manifest.TotalEntries
+		p.manifest.TotalRawBytes += c.manifest.TotalRawBytes
+		p.manifest.TotalPackBytes += c.manifest.TotalPackBytes
+		if p.manifest.BlockSize == 0 {
+			p.manifest.BlockSize = c.manifest.BlockSize
+		}
+	}
+	p.manifest.Name = strings.Join(names, "+")
+}
+
+// isDown says whether any pack is still missing.
+func (p *coldPool) isDown() bool {
+	return p.down != nil || slices.ContainsFunc(p.mounts, (*coldPool).isDown)
+}
+
+// remount tries the missing packs once more. It gives a new pool that shares the open packs with p,
+// since readers may be using p; nil if nothing changed.
+func (p *coldPool) remount() *coldPool {
+	if p.down != nil {
+		if c, err := openSingleColdPool(p.root, p.cache); err == nil {
+			return c
+		}
+		return nil
+	}
+	next := &coldPool{root: p.root, cache: p.cache, mounts: slices.Clone(p.mounts)}
+	changed := false
+	for i, c := range p.mounts {
+		if c.down != nil {
+			if c = c.remount(); c != nil {
+				next.mounts[i], changed = c, true
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	next.sumUp()
+	return next
 }
 
 func openSingleColdPool(root string, cache *coldLRU) (*coldPool, error) {
@@ -408,13 +467,18 @@ func openSingleColdPool(root string, cache *coldLRU) (*coldPool, error) {
 		u := strings.TrimRight(root, "/") + "/manifest.json"
 		resp, e := coldHTTP.Get(u)
 		if e != nil {
-			return nil, fmt.Errorf("cold manifest %s: %w", u, e)
+			return nil, fmt.Errorf("%w: %s: %w", errColdDown, u, e)
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+			return nil, fmt.Errorf("%w: %s: status %d", errColdDown, u, resp.StatusCode)
+		}
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("cold manifest %s: status %d", u, resp.StatusCode)
 		}
-		raw, err = io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		if raw, err = io.ReadAll(io.LimitReader(resp.Body, 64<<20)); err != nil {
+			return nil, fmt.Errorf("%w: %s: %w", errColdDown, u, err)
+		}
 	} else {
 		raw, err = os.ReadFile(filepath.Join(root, "manifest.json"))
 	}
@@ -737,6 +801,15 @@ func (sh *coldShard) readBlock(ctx context.Context, blockIdx uint32) ([]coldEntr
 	if err != nil {
 		return nil, err
 	}
+	select {
+	case coldUnpack <- struct{}{}:
+		defer func() { <-coldUnpack }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if v, ok := sh.pool.cache.get(key); ok { // another reader has just unpacked it
+		return v.([]coldEntry), nil
+	}
 	raw, err := sh.dec.DecodeAll(comp, nil)
 	if err != nil {
 		return nil, fmt.Errorf("shard %d block %d zstd: %w", sh.info.ID, blockIdx, err)
@@ -766,31 +839,22 @@ func (p *coldPool) shardFor(folded string, h uint64) (*coldShard, int) {
 	return p.shards[sid], sid
 }
 
-func (p *coldPool) hasExplicitPrefixMatch(folded string) bool {
-	for _, sub := range p.subs {
-		if sub.prefix != "" && strings.HasPrefix(folded, sub.prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-// getCachedTitle resolves title strictly from already-open shards and in-memory LRU cache (zero network I/O).
-func (p *coldPool) getCachedTitle(title string) (string, bool) {
+// getCached resolves title strictly from already-open shards and in-memory LRU cache (zero network I/O).
+func (p *coldPool) getCached(title string) (coldEntry, bool) {
 	f := fold(title)
 	if f == "" {
-		return "", false
+		return coldEntry{}, false
 	}
 	h := coldHash(f)
 	sh, _ := p.shardFor(f, h)
 	if sh == nil {
-		return "", false
+		return coldEntry{}, false
 	}
 	sh.mu.Lock()
 	opened := sh.opened
 	sh.mu.Unlock()
 	if !opened || sh.hdr.NumEntries == 0 {
-		return "", false
+		return coldEntry{}, false
 	}
 	recSz := sh.indexRecSize()
 	leaf := sort.Search(len(sh.coarse), func(i int) bool { return sh.coarse[i] > h }) - 1
@@ -804,7 +868,7 @@ func (p *coldPool) getCachedTitle(title string) (string, bool) {
 		key := fmt.Sprintf("I:%s/%s:%d", sh.pool.root, sh.info.File, leaf)
 		v, ok := sh.pool.cache.get(key)
 		if !ok {
-			return "", false
+			return coldEntry{}, false
 		}
 		buf := v.([]byte)
 		n := len(buf) / recSz
@@ -814,7 +878,7 @@ func (p *coldPool) getCachedTitle(title string) (string, bool) {
 		for ; pos < n; pos++ {
 			off := pos * recSz
 			if binary.LittleEndian.Uint64(buf[off:]) != h {
-				return "", false
+				return coldEntry{}, false
 			}
 			var bIdx uint32
 			var inIdx uint16
@@ -829,56 +893,54 @@ func (p *coldPool) getCachedTitle(title string) (string, bool) {
 			if bv, bok := sh.pool.cache.get(bKey); bok {
 				entries := bv.([]coldEntry)
 				if int(inIdx) < len(entries) && fold(entries[inIdx].Title) == f {
-					return entries[inIdx].Title, true
+					return entries[inIdx], true
 				}
 			}
 		}
 	}
-	return "", false
+	return coldEntry{}, false
 }
 
-// prepareSaveTitle checks whether title exists in any mounted pack and returns its canonical title.
-// Local packs are always checked; remote HTTP packs are checked when needRemote is true (published
-// subwikis) or an explicit collection prefix matches, otherwise only from cache so unrelated saves
-// never stall on slow remote I/O.
-func (p *coldPool) prepareSaveTitle(title string, needRemote bool) (string, bool, error) {
+// prepareSave checks whether title exists in any mounted pack and returns its canonical title and text.
+// With needRemote (published subwikis) an unreachable remote pack is an error to report. For other
+// pages a remote pack that is not in the cache gets only coldEditWait.
+func (p *coldPool) prepareSave(title string, needRemote bool) (canonical, text string, found bool, err error) {
+	ctx := context.Background()
+	if !needRemote {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, coldEditWait)
+		defer cancel()
+	}
+	return p.prepareSaveCtx(ctx, title)
+}
+
+func (p *coldPool) prepareSaveCtx(ctx context.Context, title string) (string, string, bool, error) {
 	if len(p.mounts) > 0 {
 		var firstErr error
-		// Check local mounts before remote ones.
-		for _, m := range p.mounts {
-			if m.isHTTP {
-				continue
-			}
-			if canon, ok, err := m.prepareSaveTitle(title, needRemote); ok {
-				return canon, true, nil
-			} else if err != nil && firstErr == nil {
-				firstErr = err
-			}
-		}
-		for _, m := range p.mounts {
-			if !m.isHTTP {
-				continue
-			}
-			if canon, ok, err := m.prepareSaveTitle(title, needRemote); ok {
-				return canon, true, nil
-			} else if err != nil && firstErr == nil {
-				firstErr = err
+		for _, remote := range []bool{false, true} { // local packs first
+			for _, m := range p.mounts {
+				if m.isHTTP != remote {
+					continue
+				}
+				canon, text, ok, err := m.prepareSaveCtx(ctx, title)
+				if ok {
+					return canon, text, true, nil
+				}
+				if err != nil && firstErr == nil {
+					firstErr = err
+				}
 			}
 		}
-		return "", false, firstErr
+		return "", "", false, firstErr
 	}
-	if p.isHTTP && !needRemote && !p.hasExplicitPrefixMatch(fold(title)) {
-		canon, ok := p.getCachedTitle(title)
-		return canon, ok, nil
+	if e, ok := p.getCached(title); ok {
+		return e.Title, e.Text, true, nil
 	}
-	e, _, ok, err := p.Get(title)
-	if err != nil {
-		return "", false, err
+	e, _, ok, err := p.GetCtx(ctx, title)
+	if err != nil || !ok {
+		return "", "", false, err
 	}
-	if !ok {
-		return "", false, nil
-	}
-	return e.Title, true, nil
+	return e.Title, e.Text, true, nil
 }
 
 func (p *coldPool) Get(title string) (coldEntry, int, bool, error) {
@@ -904,6 +966,9 @@ func (p *coldPool) GetCtx(ctx context.Context, title string) (coldEntry, int, bo
 		}
 		p.misses.Add(1)
 		return coldEntry{}, -1, false, firstErr
+	}
+	if p.down != nil {
+		return coldEntry{}, -1, false, p.down
 	}
 	f := fold(title)
 	if f == "" {
@@ -988,6 +1053,9 @@ func (p *coldPool) HasCtx(ctx context.Context, folded string) (bool, error) {
 		}
 		return false, nil
 	}
+	if p.down != nil {
+		return false, p.down
+	}
 	h := coldHash(folded)
 	sh, _ := p.shardFor(folded, h)
 	if sh == nil {
@@ -1032,13 +1100,40 @@ func startCold(s *Store) error {
 	if coldPathFlag == "" {
 		return nil
 	}
-	p, err := openColdPool(coldPathFlag, coldCacheFlag)
+	p, err := openColdPools(coldPathFlag, coldCacheFlag, true)
 	if err != nil {
 		return fmt.Errorf("cold packs (%s): %w", coldPathFlag, err)
 	}
 	attachCold(s, p)
+	if p.isDown() {
+		go remountCold(s, p)
+	}
 	log.Printf("cold packs: mounted %q (%d shards, %d entries, %s)", p.manifest.Name, p.manifest.NumShards, p.manifest.TotalEntries, coldPathFlag)
 	return nil
+}
+
+// remountCold tries until every pack is there, or the wiki stops.
+func remountCold(s *Store, p *coldPool) {
+	for p.isDown() {
+		time.Sleep(coldMountRetry)
+		if getCold(s) != p {
+			return
+		}
+		next := p.remount()
+		if next == nil {
+			continue
+		}
+		coldMu.Lock()
+		if coldByDB[s.w] != p { // stopped meanwhile
+			coldMu.Unlock()
+			next.Close()
+			return
+		}
+		coldByDB[s.w] = next
+		coldMu.Unlock()
+		p = next
+		log.Printf("cold packs: now mounted %q (%d entries)", p.manifest.Name, p.manifest.TotalEntries)
+	}
 }
 
 func stopCold(s *Store) {
@@ -1230,7 +1325,25 @@ func coldMissing(s *Server, w http.ResponseWriter, r *http.Request, title string
 		return false
 	}
 	q := r.URL.Query()
-	entry, sid, ok, err := pool.GetCtx(r.Context(), title)
+	ctx := r.Context()
+	if q.Has("edit") {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, coldEditWait)
+		defer cancel()
+	}
+	entry, sid, ok, err := pool.GetCtx(ctx, title)
+	// A pack that is down keeps nobody from writing a new page. In a published subwiki the pack has to say
+	// whether there is such a page, so nothing can be saved there without it.
+	if err != nil && q.Has("edit") && s.user(r) == nil {
+		http.Redirect(w, r, "/s/login?next="+url.QueryEscape(r.URL.EscapedPath()+"?edit"), http.StatusSeeOther)
+		return true
+	}
+	if err != nil && q.Has("edit") && !needColdBeforeSave(s.Store, title) {
+		log.Printf("cold lookup %q: %v", title, err)
+		p := &Page{Title: title, Text: startText(s.Store, title)}
+		s.html(w, r, "edit", title, map[string]any{"P": p, "Base": int64(0), "ColdDown": true})
+		return true
+	}
 	if err != nil {
 		log.Printf("cold lookup %q: %v", title, err)
 		http.Error(w, "The archive holding this page is temporarily unavailable. Please try again in a moment.", http.StatusServiceUnavailable)
@@ -1239,11 +1352,10 @@ func coldMissing(s *Server, w http.ResponseWriter, r *http.Request, title string
 	if !ok {
 		// On explicit ?edit of a bare topic, pre-populate a Copy-on-Write synthesis draft merged across all mounted packs.
 		if q.Has("edit") && !strings.Contains(title, "/") {
-			raws, gerr := pool.GetAllCtx(r.Context(), "d:concordance/"+fold(title), true)
+			raws, gerr := pool.GetAllCtx(ctx, "d:concordance/"+fold(title), true)
 			if gerr != nil && len(raws) == 0 {
 				log.Printf("cold concordance %q: %v", title, gerr)
-				http.Error(w, "The archive holding this topic is temporarily unavailable. Please try again in a moment.", http.StatusServiceUnavailable)
-				return true
+				return false // a new page, without a draft from the archive
 			}
 			if len(raws) > 0 {
 				var merged coldConcEntry
@@ -1367,7 +1479,9 @@ func coldRoutes(s *Server, m *http.ServeMux) {
 				ratio = float64(p.manifest.TotalPackBytes) / float64(p.manifest.TotalRawBytes)
 			}
 			data["Manifest"] = p.manifest
-			data["Root"] = p.root
+			if u := s.user(r); u != nil && u.Moderator { // an address can hold a key
+				data["Root"] = p.root
+			}
 			data["IsHTTP"] = p.isHTTP
 			data["Ratio"] = fmt.Sprintf("%.2f%%", ratio*100)
 			data["Lookups"] = p.lookups.Load()
@@ -1387,7 +1501,6 @@ func coldRoutes(s *Server, m *http.ServeMux) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{
 			"mounted":    true,
-			"root":       p.root,
 			"is_http":    p.isHTTP,
 			"manifest":   p.manifest,
 			"lookups":    p.lookups.Load(),
@@ -1813,7 +1926,16 @@ func buildOneShard(sid int, spoolPath string, opts coldBuildOpts) (coldShardInfo
 	defer enc.Close()
 
 	// Precompute fixed section offsets so compressed blocks stream straight to disk.
-	numBlocks := (len(recs) + opts.BlockSize - 1) / opts.BlockSize
+	var starts []int // the first entry of each block
+	size := 0
+	for j, r := range recs {
+		n := len(r.title) + len(r.text)
+		if len(starts) == 0 || j-starts[len(starts)-1] == opts.BlockSize || size+n > npkBlockBytes {
+			starts, size = append(starts, j), 0
+		}
+		size += n
+	}
+	numBlocks := len(starts)
 	if numBlocks > (1 << 24) {
 		return coldShardInfo{}, fmt.Errorf("shard %d block count %d exceeds NPK2 24-bit limit", sid, numBlocks)
 	}
@@ -1844,8 +1966,10 @@ func buildOneShard(sid int, spoolPath string, opts coldBuildOpts) (coldShardInfo
 	var compBuf []byte
 	blkEntries := make([]coldEntry, 0, opts.BlockSize)
 	for bi := range numBlocks {
-		start := bi * opts.BlockSize
-		end := min(len(recs), start+opts.BlockSize)
+		start, end := starts[bi], len(recs)
+		if bi+1 < numBlocks {
+			end = starts[bi+1]
+		}
 		blkEntries = blkEntries[:0]
 		for j := start; j < end; j++ {
 			blkEntries = append(blkEntries, coldEntry{Title: recs[j].title, Text: recs[j].text})

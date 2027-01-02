@@ -1,10 +1,12 @@
 {{define "cold/top"}}{{if .Cold}}<p class="cold-banner">Cold-tier entry (shard #{{.ColdShard}}, <code>{{.ColdPack}}</code>). <a href="{{url .P.Title}}?edit">Edit</a> to save a live copy into the wiki.</p>{{end}}{{end}}
 
+{{define "cold/edit"}}{{if .ColdDown}}<p class="cold-banner">The archive can’t be reached just now, so it is not known whether it has a page with this name. You can write this page all the same.</p>{{end}}{{end}}
+
 {{define "cold.html"}}{{template "head" .}}
 <article>
 <h1>Cold packs</h1>
 {{if .Mounted}}
-<p>Mounted collection <strong>{{.Manifest.Name}}</strong> from <code>{{.Root}}</code> ({{if .IsHTTP}}HTTP Range streamable bucket{{else}}local pack directory{{end}}).</p>
+<p>Mounted collection <strong>{{.Manifest.Name}}</strong> {{with .Root}}from <code>{{.}}</code> {{end}}({{if .IsHTTP}}HTTP Range streamable bucket{{else}}local pack directory{{end}}).</p>
 <table>
   <tr><th>Shards</th><td>{{.Manifest.NumShards}}</td></tr>
   <tr><th>Total cold entries</th><td>{{.Manifest.TotalEntries}}</td></tr>

@@ -59,10 +59,10 @@ var coldGetAllRaw = func(ctx context.Context, s *Store, title string, includeRem
 }
 
 // coldPrepareSave checks mounted cold packs before a write transaction begins so remote I/O
-// never blocks SQLite's sole writer connection. It returns the pack's canonical title, whether
-// the title exists in a pack, and any read error.
-var coldPrepareSave = func(s *Store, title string, needRemote bool) (canonical string, found bool, err error) {
-	return "", false, nil
+// never blocks SQLite's sole writer connection. It returns the pack's canonical title and text,
+// whether the title exists in a pack, and any read error.
+var coldPrepareSave = func(s *Store, title string, needRemote bool) (canonical, text string, found bool, err error) {
+	return "", "", false, nil
 }
 
 // coldMounted reports whether any cold pack is mounted on s.
@@ -516,17 +516,18 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 		return nil, false, err
 	}
 	var fromCold bool
+	var coldText string
 	var coldErr error
 	if coldMounted(s) {
 		if _, ferr := s.find(title); ferr == sql.ErrNoRows {
-			canon, found, cerr := coldPrepareSave(s, title, needColdBeforeSave(s, title))
+			canon, packed, found, cerr := coldPrepareSave(s, title, needColdBeforeSave(s, title))
 			if cerr != nil {
 				coldErr = cerr
 			} else if found {
 				if canon != "" {
 					title = canon
 				}
-				fromCold = true
+				fromCold, coldText = true, packed
 			}
 		}
 	}
@@ -570,6 +571,13 @@ func (s *Store) save(title, text, author, comment string, base int64, form ...ur
 		}
 	} else if err != sql.ErrNoRows {
 		return nil, false, err
+	}
+	// The archive's text becomes the first version, so that history, undo and a clean-up after
+	// a vandal have it to go back to.
+	if fromCold && p.ID == 0 {
+		if err = store(tx, p, title, coldText, "import", "From the archive"); err != nil {
+			return nil, false, err
+		}
 	}
 	was := p.Rev
 	if err = store(tx, p, title, text, author, comment); err != nil {

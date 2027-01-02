@@ -977,3 +977,194 @@ func TestCold58_4ShardRetry503ButtonAndCanonicalTitle(t *testing.T) {
 		t.Fatalf("PUT /w/aa/apple stored title %q, want canonical pack title %q", p.Title, "aa/Apple")
 	}
 }
+
+// coldRemote serves a pack folder; with its status set it answers that, as a remote that is down.
+func coldRemote(t *testing.T, dir string) (url string, status *atomic.Int64) {
+	status = &atomic.Int64{}
+	files := http.FileServer(http.Dir(dir))
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if c := int(status.Load()); c != 0 {
+			http.Error(w, "down", c)
+			return
+		}
+		files.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+	return ts.URL, status
+}
+
+// The first edit of a cold page keeps the archive's text as the version before it, for undo and for
+// a clean-up after a vandal, who would otherwise count as the one who made the page.
+func TestCold62_1ArchiveTextStaysInHistory(t *testing.T) {
+	pool, err := openColdPool(buildCustomColdPack(t, "a", 1, []coldEntry{{Title: "Apple", Text: "# Apple\n\nGood text, see https://a.example https://b.example https://c.example https://d.example.\n"}}), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, do := setup(t)
+	attachCold(s.Store, pool)
+	t.Cleanup(func() { stopCold(s.Store) })
+	mod, bad := account(t, s, "mod", true), account(t, s, "bad", false)
+	if w, b := do("PUT", "/w/apple", bad, "Nonsense.\n", "If-Match", `"0"`); w.StatusCode != http.StatusNoContent {
+		t.Fatal(w.StatusCode, b)
+	}
+	p, err := s.find("Apple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.r.Query(`select id, author from revisions where page=? order by id`, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	var by []string
+	for rows.Next() {
+		var id int64
+		var a string
+		rows.Scan(&id, &a)
+		ids, by = append(ids, id), append(by, a)
+	}
+	rows.Close()
+	if strings.Join(by, " ") != "import bad" {
+		t.Fatalf("versions by %q, want the archive's and the edit", by)
+	}
+	if text, _, _ := s.text(ids[0]); !strings.Contains(text, "Good text") {
+		t.Errorf("the first version is %q", text)
+	}
+	if _, raw := do("GET", "/w/Apple?raw", "", ""); raw != "Nonsense.\n" {
+		t.Errorf("current text %q", raw)
+	}
+	w, b := do("POST", "/s/patrol", mod, "do=clean&name=bad", "Content-Type", "application/x-www-form-urlencoded")
+	if w.StatusCode == http.StatusNotFound {
+		t.Skip("without the module patrol")
+	}
+	if _, raw := do("GET", "/w/Apple?raw", "", ""); w.StatusCode != http.StatusOK || !strings.Contains(raw, "Good text") {
+		t.Errorf("after the clean-up (%d %s) the page is %q", w.StatusCode, b, raw)
+	}
+}
+
+// A browser or cache must ask again each time, or the editor sees the archive's text after saving.
+func TestCold62_2ColdAnswersAreNotReused(t *testing.T) {
+	pool, err := openColdPool(buildCustomColdPack(t, "a", 1, []coldEntry{{Title: "Apple", Text: "# Apple\n\nOld.\n"}}), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, do := setup(t)
+	attachCold(s.Store, pool)
+	t.Cleanup(func() { stopCold(s.Store) })
+	for _, u := range []string{"/w/Apple", "/w/Apple?raw", "/w/Apple?brief", "/s/cold/lookup?title=Apple"} {
+		if w, _ := do("GET", u, "", ""); w.StatusCode != http.StatusOK || !strings.Contains(w.Header.Get("Cache-Control"), "no-cache") {
+			t.Errorf("%s: %d, Cache-Control %q", u, w.StatusCode, w.Header.Get("Cache-Control"))
+		}
+	}
+	do("PUT", "/w/Apple", account(t, s, "ann", false), "# Apple\n\nNew.\n", "If-Match", `"0"`)
+	if w, raw := do("GET", "/w/Apple?raw", "", "", "If-None-Match", `"0"`); w.StatusCode != http.StatusOK || !strings.Contains(raw, "New.") {
+		t.Errorf("after the edit: %d %q", w.StatusCode, raw)
+	}
+}
+
+// A remote pack that is down keeps nobody from writing new pages, and the wiki starts without it.
+func TestCold62_3RemoteDown(t *testing.T) {
+	defer func(d time.Duration) { coldMountRetry = d }(coldMountRetry)
+	coldMountRetry = 20 * time.Millisecond
+	local := buildCustomColdPack(t, "near", 1, []coldEntry{{Title: "Near", Text: "# Near\n\nLocal text.\n"}})
+	far := buildCustomColdPack(t, "far", 1, []coldEntry{{Title: "Far", Text: "# Far\n\nRemote text.\n"}})
+	for _, both := range []bool{false, true} {
+		url, status := coldRemote(t, far)
+		status.Store(http.StatusServiceUnavailable)
+		spec := url
+		if both {
+			spec = local + "," + url
+		}
+		s, do := setup(t)
+		mod := account(t, s, "mod", true)
+		if w, b := do("PUT", "/w/aa", mod, "---\nkind: published\ntitle: A\n---\nc\n", "If-Match", `"0"`); w.StatusCode != http.StatusNoContent {
+			t.Fatal(w.StatusCode, b)
+		}
+		defer func(p string) { coldPathFlag = p }(coldPathFlag)
+		coldPathFlag = spec
+		if _, err := openColdPool(spec, 1); err == nil {
+			t.Error("the commands should say that the pack is not there")
+		}
+		if err := startCold(s.Store); err != nil {
+			t.Fatalf("the wiki doesn't start: %v", err)
+		}
+		t.Cleanup(func() { stopCold(s.Store) })
+		if w, b := do("GET", "/w/New_page?edit", mod, ""); w.StatusCode != http.StatusOK || !strings.Contains(b, "cold-banner") || !strings.Contains(b, "<textarea") {
+			t.Errorf("editor of a new page: %d", w.StatusCode)
+		}
+		if w, _ := do("GET", "/w/New_page?edit", "", ""); w.StatusCode != http.StatusSeeOther {
+			t.Errorf("editor without an account: %d", w.StatusCode)
+		}
+		if w, b := do("PUT", "/w/New_page", mod, "# New\n\nx\n", "If-Match", `"0"`); w.StatusCode != http.StatusNoContent {
+			t.Errorf("save of a new page: %d %s", w.StatusCode, b)
+		}
+		for _, u := range []string{"/w/Far", "/w/aa/Pear?edit"} {
+			if w, _ := do("GET", u, mod, ""); w.StatusCode != http.StatusServiceUnavailable {
+				t.Errorf("%s: %d, want 503", u, w.StatusCode)
+			}
+		}
+		if w, _ := do("GET", "/w/Near?raw", "", ""); both && w.StatusCode != http.StatusOK {
+			t.Errorf("the local pack beside it: %d", w.StatusCode)
+		}
+		status.Store(0)
+		for end := time.Now().Add(5 * time.Second); getCold(s.Store).isDown() && time.Now().Before(end); {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if w, raw := do("GET", "/w/Far?raw", "", ""); w.StatusCode != http.StatusOK || !strings.Contains(raw, "Remote text") {
+			t.Errorf("after the remote is back: %d %q", w.StatusCode, raw)
+		}
+		if w, _ := do("GET", "/w/Near?raw", "", ""); both && w.StatusCode != http.StatusOK {
+			t.Errorf("the local pack after that: %d", w.StatusCode)
+		}
+	}
+	url, status := coldRemote(t, far)
+	status.Store(http.StatusNotFound)
+	if _, err := openColdPools(url, 1, true); err == nil {
+		t.Error("a wrong address should stop the start")
+	}
+}
+
+// Blocks end at about 1 MB of text, since one page can only be read by unpacking its whole block.
+func TestCold62_4LargePagesGetSmallBlocks(t *testing.T) {
+	var l []coldEntry
+	for i := range 40 {
+		l = append(l, coldEntry{Title: fmt.Sprintf("Big %d", i), Text: fmt.Sprintf("# %d\n\n", i) + strings.Repeat("Some words of text. ", 1000*(1+i%3*20)) + "\n"})
+	}
+	for i := range 300 {
+		l = append(l, coldEntry{Title: fmt.Sprintf("Small %d", i), Text: fmt.Sprintf("# Small %d\n", i)})
+	}
+	in := filepath.Join(t.TempDir(), "in.jsonl")
+	f, err := os.Create(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range l {
+		json.NewEncoder(f).Encode(e)
+	}
+	f.Close()
+	dir := t.TempDir()
+	if _, err := buildColdPacks(coldBuildOpts{Input: in, OutDir: dir, NumShards: 1}); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := openColdPool(dir, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	for _, e := range l {
+		got, _, ok, err := pool.Get(e.Title)
+		if err != nil || !ok || got.Text != tidy(e.Text) {
+			t.Fatalf("%s: found %v, %v, %d bytes of %d", e.Title, ok, err, len(got.Text), len(e.Text))
+		}
+	}
+	for b := range pool.shards[0].hdr.NumBlocks {
+		block, err := pool.shards[0].readBlock(t.Context(), uint32(b))
+		size := 0
+		for _, e := range block {
+			size += len(e.Title) + len(e.Text)
+		}
+		if err != nil || len(block) == 0 || len(block) > npkDefaultBlock || len(block) > 1 && size > npkBlockBytes {
+			t.Errorf("block %d: %v, %d pages, %d bytes", b, err, len(block), size)
+		}
+	}
+}
