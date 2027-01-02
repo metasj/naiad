@@ -2,6 +2,7 @@ package sheetcalc
 
 import (
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,23 +28,23 @@ func TestSparklineTypesGapsAndDownsampling(t *testing.T) {
 		t.Errorf("summary = %q, want %q", got, "10, 25, 15, 40")
 	}
 	svg := v.Spark.SVG()
-	for _, want := range []string{`<svg class="sheet-spark"`, `role="img"`, `aria-label="Line sparkline: 4 points, min 10, max 40"`, `<polyline`, `</svg>`} {
+	for _, want := range []string{`<svg class="sheet-spark"`, `role="img"`, `aria-label="Line sparkline: 4 points, min 10, max 40"`, ` d="M2,`, `xmlns="http://www.w3.org/2000/svg"`, `</svg>`} {
 		if !strings.Contains(svg, want) {
 			t.Errorf("line SVG missing %q:\n%s", want, svg)
 		}
 	}
 
-	// Gap breaks line into single-point circle + 2-point polyline
+	// Gap breaks line into a lone point + a 2-point line
 	vGap := s.EvalFormula("=SPARKLINE(A2:D2)")
 	svgGap := vGap.Spark.SVG()
-	if !strings.Contains(svgGap, `<circle`) || !strings.Contains(svgGap, `<polyline`) {
-		t.Errorf("gap line SVG should contain circle + polyline:\n%s", svgGap)
+	if strings.Count(svgGap, `<path`) != 2 || !strings.Contains(svgGap, `h0"`) {
+		t.Errorf("gap line SVG should hold one path for lines and one for lone points:\n%s", svgGap)
 	}
 
 	// Bar/column sparkline with negative value gets zero baseline + red bar
 	vBar := s.EvalFormula(`=SPARKLINE(A2:D2,"bar")`)
 	svgBar := vBar.Spark.SVG()
-	for _, want := range []string{`<line`, `<rect`, `var(--link,#0969da)`, `var(--red,#c01c28)`} {
+	for _, want := range []string{`<line`, `<path`, `var(--link,#0969da)`, `var(--red,#c01c28)`} {
 		if !strings.Contains(svgBar, want) {
 			t.Errorf("bar SVG missing %q:\n%s", want, svgBar)
 		}
@@ -52,8 +53,8 @@ func TestSparklineTypesGapsAndDownsampling(t *testing.T) {
 	// Win/loss sparkline skips 0 and draws positive/negative equal-height bars
 	vWL := s.EvalFormula(`=SPARKLINE(10, 0, -5, 3, "winloss")`)
 	svgWL := vWL.Spark.SVG()
-	if strings.Count(svgWL, `<rect`) != 3 {
-		t.Errorf("winloss SVG expected 3 rects (0 skipped), got:\n%s", svgWL)
+	if len(barX(svgWL)) != 3 {
+		t.Errorf("winloss SVG expected 3 bars (0 skipped), got:\n%s", svgWL)
 	}
 	if !strings.Contains(svgWL, `var(--red,#c01c28)`) {
 		t.Errorf("winloss SVG missing negative bar color:\n%s", svgWL)
@@ -68,7 +69,7 @@ func TestSparklineTypesGapsAndDownsampling(t *testing.T) {
 	// Flat constant series renders cleanly without NaN coordinates
 	vFlat := s.EvalFormula(`=SPARKLINE(7, 7, 7)`)
 	svgFlat := vFlat.Spark.SVG()
-	if !strings.Contains(svgFlat, `<polyline`) || strings.Contains(svgFlat, "NaN") {
+	if !strings.Contains(svgFlat, `<path`) || strings.Contains(svgFlat, "NaN") {
 		t.Errorf("flat line SVG invalid:\n%s", svgFlat)
 	}
 
@@ -94,7 +95,7 @@ func TestSparklineDownsamplingAndByteBudget(t *testing.T) {
 	if !strings.HasSuffix(svg, `</svg>`) {
 		t.Fatalf("SVG not properly closed: %s", svg)
 	}
-	// Top of inner box is y0 = 2.0; spike (1000 == hi) MUST reach y="2" in the polyline!
+	// Top of inner box is y0 = 2.0; spike (1000 == hi) MUST reach y=2 in the line!
 	if !strings.Contains(svg, ",2 ") && !strings.Contains(svg, `,2"`) {
 		t.Errorf("downsampling dropped the peak spike at y=2:\n%s", svg)
 	}
@@ -141,5 +142,84 @@ func TestSparklineDownsamplingAndByteBudget(t *testing.T) {
 	v := s.EvalFormula("=SPARKLINE(A1:A50000)")
 	if v.Kind != ValSpark || len(v.Spark.Values) != 12 {
 		t.Fatalf("sparse SPARKLINE got %+v (len=%d)", v, len(v.Spark.Values))
+	}
+}
+
+// barX gives the places of the bars in a bar or win/loss sparkline, from left to right by path.
+func barX(svg string) []float64 {
+	var xs []float64
+	for _, m := range regexp.MustCompile(`M([0-9.]+),[0-9.]+V`).FindAllStringSubmatch(svg, -1) {
+		x, _ := strconv.ParseFloat(m[1], 64)
+		xs = append(xs, x)
+	}
+	return xs
+}
+
+// A sparkline shows every value it was given: the last one stands at the right edge,
+// and the highest and lowest reach the top and the bottom, however long the series is.
+func TestSparklineShowsTheWholeSeries(t *testing.T) {
+	for _, n := range []int{1, 2, 40, 52, 73, 74, 75, 100, 145, 147, 200, 365, 2000, maxSparkPoints} {
+		rising, turns := make([]float64, n), make([]float64, n)
+		for i := range n {
+			rising[i] = float64(i + 1)
+			turns[i] = float64(1 - i%2*2)
+		}
+		for _, kind := range []SparkKind{SparkColumn, SparkWinLoss} {
+			for name, vals := range map[string][]float64{"rising": rising, "turns": turns} {
+				svg := (&Sparkline{Kind: kind, Values: vals}).SVG()
+				xs := barX(svg)
+				if len(xs) == 0 || len(svg) > maxSparkSVGBytes {
+					t.Errorf("%s %s of %d: %d bars in %d bytes", kind.label(), name, n, len(xs), len(svg))
+					continue
+				}
+				slot := 92 / float64(min(n, 73))
+				lo, hi := xs[0], xs[0]
+				for _, x := range xs {
+					lo, hi = min(lo, x), max(hi, x)
+				}
+				if lo > 2+slot || hi < 94-slot {
+					t.Errorf("%s %s of %d: bars stand from %g to %g, want the whole width 2 to 94", kind.label(), name, n, lo, hi)
+				}
+				if n <= 73 && len(xs) != n {
+					t.Errorf("%s %s of %d: %d bars", kind.label(), name, n, len(xs))
+				}
+				if !strings.Contains(svg, "V2M") && !strings.Contains(svg, `V2"`) {
+					t.Errorf("%s %s of %d: the highest value doesn't reach the top", kind.label(), name, n)
+				}
+			}
+		}
+		// Lines with gaps: none, every seventh and sixth day, and every second value.
+		for name, gap := range map[string]func(int) bool{
+			"no gaps":  func(int) bool { return false },
+			"weekends": func(i int) bool { return i%7 > 4 },
+			"every 2":  func(i int) bool { return i%2 == 1 },
+		} {
+			vals := append([]float64(nil), rising...)
+			last := 0
+			for i := range vals {
+				if gap(i) {
+					vals[i] = math.NaN()
+				} else {
+					last = i
+				}
+			}
+			svg := (&Sparkline{Values: vals}).SVG()
+			x := 48.0
+			if n > 1 {
+				x = 2 + float64(last)/float64(n-1)*92
+			}
+			y := "2"
+			if last == 0 { // a single value stands halfway up
+				y = "11"
+			}
+			at := "[M ]" + regexp.QuoteMeta(fmtSVGCoord(x)) + "," + y + "[^0-9.]"
+			if len(svg) > maxSparkSVGBytes || !regexp.MustCompile(at).MatchString(svg) {
+				t.Errorf("line of %d, %s: last value not at the right edge (%d bytes):\n%.300s", n, name, len(svg), svg)
+			}
+		}
+	}
+	// A picture that doesn't fit is left out; the cell then shows the summary in words.
+	if svg := (&Sparkline{Values: []float64{1, 2, 3}}).SVGWithSize(96, 22, 250); svg != "" {
+		t.Errorf("cut picture: %s", svg)
 	}
 }

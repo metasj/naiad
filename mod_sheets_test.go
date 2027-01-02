@@ -362,8 +362,9 @@ func TestSheetSparklinesAndSnapToZero(t *testing.T) {
 		`data-val="10, 25, 15, 40"`,
 		`aria-label="Bar sparkline: 4 points, min -5, max 20"`,
 		`aria-label="Win/loss sparkline: 2 points, min -5, max 10"`,
-		`<polyline`,
-		`<rect`,
+		`<path fill="none" stroke="var(--link,#0969da)"`,
+		`<path stroke="var(--red,#c01c28)"`,
+		`xmlns="http://www.w3.org/2000/svg"`, // without it page.js can't show the picture again after an edit
 		`data-raw="=0.1+0.2-0.3" data-val="0"`,
 		`data-raw="=SUM(10.1, -10.1)" data-val="0"`,
 		`>0<`,

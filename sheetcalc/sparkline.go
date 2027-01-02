@@ -14,7 +14,7 @@ const (
 	defaultSparkW    = 96.0
 	defaultSparkH    = 22.0
 	minSparkBarPx    = 1.25
-	maxUnsampledRun  = 200
+	maxUnsampled     = 200
 )
 
 // SparkKind selects how a Sparkline renders.
@@ -133,7 +133,7 @@ func fmtSVGCoord(v float64) string {
 }
 
 // SVG renders a self-contained, CSP-safe inline <svg> strictly bounded by maxSparkSVGBytes.
-// Returns "" when there are no finite values.
+// Returns "" when there are no finite values, or when the picture would be larger than that.
 func (sp *Sparkline) SVG() string {
 	return sp.SVGWithSize(defaultSparkW, defaultSparkH, maxSparkSVGBytes)
 }
@@ -167,18 +167,19 @@ func (sp *Sparkline) SVGWithSize(w, h float64, maxBytes int) string {
 	const closing = `</svg>`
 	var b strings.Builder
 	b.Grow(512)
-	fmt.Fprintf(&b, `<svg class="sheet-spark" role="img" aria-label="%s" width="%s" height="%s" viewBox="0 0 %s %s">`,
+	fmt.Fprintf(&b, `<svg class="sheet-spark" role="img" aria-label="%s" width="%s" height="%s" viewBox="0 0 %s %s" xmlns="http://www.w3.org/2000/svg">`,
 		html.EscapeString(sp.AriaLabel()), fmtSVGCoord(w), fmtSVGCoord(h), fmtSVGCoord(w), fmtSVGCoord(h))
 	if b.Len()+len(closing) > maxBytes {
 		return ""
 	}
 
-	writePrim := func(frag string) bool {
+	fits := true
+	writePrim := func(frag string) {
 		if b.Len()+len(frag)+len(closing) > maxBytes {
-			return false
+			fits = false
+			return
 		}
 		b.WriteString(frag)
-		return true
 	}
 
 	switch sp.Kind {
@@ -199,7 +200,14 @@ func (sp *Sparkline) SVGWithSize(w, h float64, maxBytes int) string {
 			return x0 + iw/2
 		}
 
-		// Split on NaN/Inf gaps into contiguous runs.
+		// A gap narrower than a pixel can't be seen, so the line runs on over it.
+		// That keeps long series with many gaps small enough to draw in full.
+		if n > 1 && iw/float64(n-1) < 1 {
+			vals = bridgeThinGaps(vals, int(float64(n-1)/iw))
+		}
+
+		// Split on NaN/Inf gaps into contiguous runs: one path for all lines, one for lone points.
+		var lines, dots strings.Builder
 		i := 0
 		for i < n {
 			for i < n && !isFiniteSpark(vals[i]) {
@@ -214,48 +222,29 @@ func (sp *Sparkline) SVGWithSize(w, h float64, maxBytes int) string {
 				continue
 			}
 			if len(run) == 1 {
-				frag := fmt.Sprintf(`<circle cx="%s" cy="%s" r="1.75" fill="var(--link,#0969da)"/>`,
-					fmtSVGCoord(fx(start)), fmtSVGCoord(fy(run[0])))
-				if !writePrim(frag) {
-					break
-				}
+				fmt.Fprintf(&dots, "M%s,%sh0", fmtSVGCoord(fx(start)), fmtSVGCoord(fy(run[0])))
 				continue
 			}
-			pts := sampleLineRun(run, start, fx, fy)
-			if len(pts) < 2 {
-				continue
+			for k, pt := range sampleLineRun(run, start, n, fx, fy) {
+				sep := " "
+				if k == 0 {
+					sep = "M"
+				}
+				lines.WriteString(sep + fmtSVGCoord(pt[0]) + "," + fmtSVGCoord(pt[1]))
 			}
-			var pb strings.Builder
-			pb.WriteString(`<polyline fill="none" stroke="var(--link,#0969da)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" points="`)
-			const suffix = `"/>`
-			rem := maxBytes - b.Len() - len(closing) - len(suffix)
-			written := 0
-			for _, pt := range pts {
-				tok := fmtSVGCoord(pt[0]) + "," + fmtSVGCoord(pt[1])
-				sep := 0
-				if written > 0 {
-					sep = 1
-				}
-				if pb.Len()+sep+len(tok) > rem {
-					break
-				}
-				if written > 0 {
-					pb.WriteByte(' ')
-				}
-				pb.WriteString(tok)
-				written++
-			}
-			if written >= 2 {
-				pb.WriteString(suffix)
-				if !writePrim(pb.String()) {
-					break
-				}
-			}
+		}
+		if lines.Len() > 0 {
+			writePrim(`<path fill="none" stroke="var(--link,#0969da)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="` + lines.String() + `"/>`)
+		}
+		if dots.Len() > 0 {
+			writePrim(`<path fill="none" stroke="var(--link,#0969da)" stroke-width="3.5" stroke-linecap="round" d="` + dots.String() + `"/>`)
 		}
 
 	case SparkColumn, SparkWinLoss:
 		win := sp.Kind == SparkWinLoss
-		slot := iw / float64(n)
+		// Bars thinner than minSparkBarPx share a slot, which shows its highest and lowest value.
+		bars := min(n, max(1, int(iw/minSparkBarPx)))
+		slot := iw / float64(bars)
 		bw := math.Max(slot*0.78, minSparkBarPx)
 		lo0, hi0 := math.Min(lo, 0), math.Max(hi, 0)
 		if win {
@@ -270,98 +259,81 @@ func (sp *Sparkline) SVGWithSize(w, h float64, maxBytes int) string {
 		}
 		base := fy(0)
 		if lo0 < 0 && hi0 > 0 {
-			axis := fmt.Sprintf(`<line x1="%s" y1="%s" x2="%s" y2="%s" stroke="var(--line,#ccc)" stroke-width="0.75"/>`,
-				fmtSVGCoord(x0), fmtSVGCoord(base), fmtSVGCoord(x0+iw), fmtSVGCoord(base))
-			_ = writePrim(axis)
+			writePrim(fmt.Sprintf(`<line x1="%s" y1="%s" x2="%s" y2="%s" stroke="var(--line,#ccc)" stroke-width="0.75"/>`,
+				fmtSVGCoord(x0), fmtSVGCoord(base), fmtSVGCoord(x0+iw), fmtSVGCoord(base)))
 		}
 
-		type barRect struct {
-			neg        bool
-			x, y, w, h float64
+		// One path for each colour, one vertical stroke for each bar.
+		var up, down strings.Builder
+		bar := func(b *strings.Builder, slotIdx int, v float64) {
+			top := fy(v)
+			y := math.Min(top, base)
+			fmt.Fprintf(b, "M%s,%sV%s", fmtSVGCoord(x0+(float64(slotIdx)+0.5)*slot),
+				fmtSVGCoord(y+math.Max(math.Abs(top-base), 0.75)), fmtSVGCoord(y))
 		}
-		emitRect := func(r barRect) bool {
-			fill := `var(--link,#0969da)`
-			if r.neg {
-				fill = `var(--red,#c01c28)`
-			}
-			frag := fmt.Sprintf(`<rect x="%s" y="%s" width="%s" height="%s" fill="%s"/>`,
-				fmtSVGCoord(r.x), fmtSVGCoord(r.y), fmtSVGCoord(r.w), fmtSVGCoord(r.h), fill)
-			return writePrim(frag)
-		}
-
-		mergeDense := slot <= minSparkBarPx
-		var open [2]*barRect
-		for j, raw := range vals {
-			if !isFiniteSpark(raw) {
-				continue
-			}
-			v := clampSpark(raw)
-			if win {
-				if v > 0 {
-					v = 1
-				} else if v < 0 {
-					v = -1
-				} else {
+		for k := range bars {
+			hasUp, hasDown := false, false
+			var most, least float64
+			for _, raw := range vals[k*n/bars : (k+1)*n/bars] {
+				if !isFiniteSpark(raw) || (win && raw == 0) {
 					continue
 				}
-			}
-			top := fy(v)
-			ry := math.Min(top, base)
-			rh := math.Max(math.Abs(top-base), 0.75)
-			rx := x0 + float64(j)*slot + (slot-bw)/2
-			if rx < x0 {
-				rx = x0
-			}
-			if rx+bw > x0+iw {
-				rx = math.Max(x0, x0+iw-bw)
-			}
-			cur := barRect{neg: v < 0, x: rx, y: ry, w: bw, h: rh}
-			if !mergeDense {
-				if !emitRect(cur) {
-					break
+				v := clampSpark(raw)
+				if win {
+					v = math.Copysign(1, v)
 				}
-				continue
-			}
-			side := 0
-			if cur.neg {
-				side = 1
-			}
-			prev := open[side]
-			if prev != nil && math.Floor(prev.x) == math.Floor(cur.x) && cur.x <= prev.x+prev.w+1e-3 {
-				topY := math.Min(prev.y, cur.y)
-				botY := math.Max(prev.y+prev.h, cur.y+cur.h)
-				prev.y = topY
-				prev.w = math.Max(prev.w, cur.x+cur.w-prev.x)
-				prev.h = botY - topY
-			} else {
-				if prev != nil && !emitRect(*prev) {
-					open[side] = nil
-					break
+				if v < 0 {
+					hasDown, least = true, math.Min(least, v)
+				} else {
+					hasUp, most = true, math.Max(most, v)
 				}
-				cp := cur
-				open[side] = &cp
+			}
+			if hasUp {
+				bar(&up, k, most)
+			}
+			if hasDown {
+				bar(&down, k, least)
 			}
 		}
-		if mergeDense {
-			for _, r := range open {
-				if r != nil {
-					if !emitRect(*r) {
-						break
-					}
-				}
-			}
+		if up.Len() > 0 {
+			writePrim(fmt.Sprintf(`<path stroke="var(--link,#0969da)" stroke-width="%s" d="%s"/>`, fmtSVGCoord(bw), up.String()))
 		}
+		if down.Len() > 0 {
+			writePrim(fmt.Sprintf(`<path stroke="var(--red,#c01c28)" stroke-width="%s" d="%s"/>`, fmtSVGCoord(bw), down.String()))
+		}
+	}
+	if !fits {
+		return "" // the caller shows the summary in words: never a picture that leaves values out
 	}
 
 	b.WriteString(closing)
 	return b.String()
 }
 
+// bridgeThinGaps returns a copy of vals in which gaps of at most width values, with a
+// value on both sides, repeat the value before them.
+func bridgeThinGaps(vals []float64, width int) []float64 {
+	out := append([]float64(nil), vals...)
+	last := -1
+	for i, v := range out {
+		if !isFiniteSpark(v) {
+			continue
+		}
+		if last >= 0 && i-last-1 <= width {
+			for k := last + 1; k < i; k++ {
+				out[k] = out[last]
+			}
+		}
+		last = i
+	}
+	return out
+}
+
 // sampleLineRun converts a contiguous run of finite values to SVG points.
-// Long runs (> maxUnsampledRun) keep [first, min, max, last] per pixel column
+// Runs of a long series (n > maxUnsampled) keep [first, min, max, last] per pixel column
 // so single spikes never vanish while SVG output remains bounded.
-func sampleLineRun(run []float64, start int, fx func(int) float64, fy func(float64) float64) [][2]float64 {
-	if len(run) <= maxUnsampledRun {
+func sampleLineRun(run []float64, start, n int, fx func(int) float64, fy func(float64) float64) [][2]float64 {
+	if n <= maxUnsampled {
 		pts := make([][2]float64, len(run))
 		for k, v := range run {
 			pts[k] = [2]float64{fx(start + k), fy(v)}
