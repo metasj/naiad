@@ -505,7 +505,6 @@
       });
     });
 
-    // Whisper-quiet filter bar on long tables (>= 20 data rows), plus Copy TSV / CSV export on all data tables.
     const bar = document.createElement("div");
     bar.className = origOrder.length >= 20 ? "tbl-bar" : "tbl-bar tbl-bar-slim";
     if (origOrder.length >= 20) {
@@ -543,8 +542,8 @@
         else applyFilter();
       });
     }
-    attachExportButtons(bar, table);
-    wrap.parentNode.insertBefore(bar, wrap);
+    if (!table.classList.contains("sheet-table")) attachExportButtons(bar, table);
+    if (bar.childElementCount) wrap.parentNode.insertBefore(bar, wrap);
   }
 
   const SAFE_SIGNED_NUM = /^[+-]\s*(?:[$£€¥₹]\s*)?\d[\d,]*(?:\.\d+)?%?$/;
