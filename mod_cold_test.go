@@ -12,7 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func buildTestColdPacks(t *testing.T, n int, shards int) (string, *coldManifest) {
@@ -661,5 +663,317 @@ func TestColdOverviewLargeFanOutNoExtraReads(t *testing.T) {
 	}
 }
 
+func buildCustomColdPack(t *testing.T, name string, shards int, entries []coldEntry) string {
+	t.Helper()
+	dir := t.TempDir()
+	in := filepath.Join(dir, name+".jsonl")
+	var sb strings.Builder
+	for _, e := range entries {
+		b, _ := json.Marshal(e)
+		sb.Write(b)
+		sb.WriteByte('\n')
+	}
+	if err := os.WriteFile(in, []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, name)
+	if _, err := buildColdPacks(coldBuildOpts{Input: in, OutDir: out, Name: name, NumShards: shards, BlockSize: 32}); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
 
+func TestCold58_1SlowRemoteDoesNotBlockSavesOrOrdinaryPages(t *testing.T) {
+	packDir := buildCustomColdPack(t, "slow", 1, []coldEntry{
+		{Title: "aa/Apple", Text: "# Apple\n\nPacked apple article.\n"},
+		{Title: "d:concordance/home", Text: `{"topic":"home","canonical":"Home","mode":"composite","sources":[{"subwiki":"aa","title":"aa/Home","bare":"Home","lang":"en","license":"CC0-1.0","bytes":800,"salience":0.9,"date":"1911-01-01","brief":"Packed home entry."}]}`},
+	})
 
+	var shardDelay atomic.Int64
+	var shardHits atomic.Int64
+	fs := http.FileServer(http.Dir(packDir))
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".npk") {
+			shardHits.Add(1)
+			if d := time.Duration(shardDelay.Load()); d > 0 {
+				select {
+				case <-time.After(d):
+				case <-r.Context().Done():
+					return
+				}
+			}
+		}
+		fs.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+
+	pool, err := openColdPool(ts.URL, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, do := setup(t)
+	attachCold(s.Store, pool)
+	t.Cleanup(func() { stopCold(s.Store) })
+
+	mod := account(t, s, "mod", true)
+	ed := account(t, s, "alice", false)
+	if w, _ := do("PUT", "/w/aa", mod, "---\nkind: published\ntitle: Archive A\n---\nPublished archive.\n", "If-Match", `"0"`); w.StatusCode != http.StatusNoContent {
+		t.Fatalf("charter PUT failed: %d", w.StatusCode)
+	}
+	if w, _ := do("PUT", "/w/Home", ed, "# Home\n\nOrdinary wiki page.\n", "If-Match", `"0"`); w.StatusCode != http.StatusNoContent {
+		t.Fatalf("Home PUT failed: %d", w.StatusCode)
+	}
+
+	// Enable 350ms latency per remote shard read (3 reads = >1s if uncached).
+	shardDelay.Store(int64(350 * time.Millisecond))
+	shardHits.Store(0)
+
+	// 1. Ordinary page view with Elsewhere closed must make ZERO remote reads and finish quickly.
+	t0 := time.Now()
+	w, _ := do("GET", "/w/Home", "", "")
+	viewDur := time.Since(t0)
+	if w.StatusCode != http.StatusOK {
+		t.Fatalf("GET /w/Home failed: %d", w.StatusCode)
+	}
+	if got := shardHits.Load(); got != 0 {
+		t.Fatalf("ordinary page view with Elsewhere closed made %d remote shard reads, want 0", got)
+	}
+	if viewDur > 200*time.Millisecond {
+		t.Fatalf("ordinary page view took %v, expected <200ms", viewDur)
+	}
+
+	// 2. Ordinary page view with Elsewhere OPEN must respect short timeout and still render cleanly.
+	oldTimeout := coldElsewhereTimeout
+	coldElsewhereTimeout = 120 * time.Millisecond
+	t.Cleanup(func() { coldElsewhereTimeout = oldTimeout })
+	t1 := time.Now()
+	w, body := do("GET", "/w/Home", "", "", "Cookie", "elsewhere=1")
+	openDur := time.Since(t1)
+	if w.StatusCode != http.StatusOK || !strings.Contains(body, "Ordinary wiki page") {
+		t.Fatalf("GET /w/Home with Elsewhere open failed: code=%d", w.StatusCode)
+	}
+	if openDur > 500*time.Millisecond {
+		t.Fatalf("GET /w/Home with Elsewhere open blocked for %v, expected short timeout", openDur)
+	}
+
+	// 3. Slow save in published subwiki aa must NOT hold SQLite's write lock during remote I/O.
+	done := make(chan int, 1)
+	go func() {
+		resp, _ := do("PUT", "/w/aa/NotInPack", ed, "# New\n\nAttempt.\n", "If-Match", `"0"`)
+		done <- resp.StatusCode
+	}()
+	time.Sleep(40 * time.Millisecond)
+
+	t2 := time.Now()
+	w2, _ := do("PUT", "/w/OtherPage", ed, "# Other\n\nSaved concurrently.\n", "If-Match", `"0"`)
+	otherDur := time.Since(t2)
+	if w2.StatusCode != http.StatusNoContent {
+		t.Fatalf("concurrent save of OtherPage failed: %d", w2.StatusCode)
+	}
+	if otherDur > 250*time.Millisecond {
+		t.Fatalf("concurrent save waited %v for slow published-subwiki remote lookup (write lock held!)", otherDur)
+	}
+	if code := <-done; code != http.StatusForbidden {
+		t.Fatalf("expected 403 for nonexistent page in published subwiki, got %d", code)
+	}
+}
+
+func TestCold58_2FailedRemoteReadNotCachedAsOverview(t *testing.T) {
+	// Use 2 shards so d:concordance/apple and aa/Apple can fail independently, or fail on block read after concordance.
+	// Build two separate packs: one holds concordance (always healthy), one holds the article (toggled).
+	concDir := buildCustomColdPack(t, "conc", 1, []coldEntry{
+		{Title: "d:concordance/apple", Text: `{"topic":"apple","canonical":"Apple","mode":"composite","sources":[{"subwiki":"aa","title":"aa/Apple","bare":"Apple","lang":"en","license":"CC0-1.0","bytes":1200,"salience":1.1,"date":"1911-01-01","brief":"Short apple summary."}]}`},
+	})
+	artDir := buildCustomColdPack(t, "art", 1, []coldEntry{
+		{Title: "aa/Apple", Text: "# Apple\n\nFull encyclopedic article about apples in East Lothian.\n"},
+	})
+
+	var failArticle atomic.Bool
+	artFS := http.FileServer(http.Dir(artDir))
+	artTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failArticle.Load() && strings.HasSuffix(r.URL.Path, ".npk") {
+			http.Error(w, "temporary outage", http.StatusServiceUnavailable)
+			return
+		}
+		artFS.ServeHTTP(w, r)
+	}))
+	defer artTS.Close()
+
+	oldRetry := coldShardRetry
+	coldShardRetry = 20 * time.Millisecond
+	t.Cleanup(func() { coldShardRetry = oldRetry })
+
+	pool, err := openColdPool(concDir+","+artTS.URL, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, do := setup(t)
+	attachCold(s.Store, pool)
+	t.Cleanup(func() { stopCold(s.Store) })
+
+	// First GET /Apple while article pack is down -> shows short description, must NOT cache.
+	failArticle.Store(true)
+	w, body1 := do("GET", "/Apple", "", "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(body1, "Short apple summary.") {
+		t.Fatalf("degraded /Apple failed: code=%d body=%s", w.StatusCode, body1)
+	}
+	if strings.Contains(body1, "Full encyclopedic article") {
+		t.Fatalf("unexpected full text while article pack was down")
+	}
+
+	// Bring article pack back WITHOUT editing any SQLite page; next GET /Apple must show full text.
+	failArticle.Store(false)
+	time.Sleep(35 * time.Millisecond)
+	w, body2 := do("GET", "/Apple", "", "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(body2, "Full encyclopedic article about apples in East Lothian.") {
+		t.Fatalf("recovered /Apple still served stale cached brief:\n%s", body2)
+	}
+}
+
+func TestCold58_3CorrectedDifferentTitleUpdatesOverviewAndView(t *testing.T) {
+	packDir := buildCustomColdPack(t, "diff", 1, []coldEntry{
+		{Title: "aa/Apple (fruit)", Text: "---\nlicense: CC0-1.0\n---\n# Apple (fruit)\n\nOld cold apple text from pack.\n"},
+		{Title: "d:concordance/apple", Text: `{"topic":"apple","canonical":"Apple","mode":"composite","sources":[{"subwiki":"aa","title":"aa/Apple (fruit)","bare":"Apple (fruit)","lang":"en","license":"CC0-1.0","bytes":1200,"salience":1.1,"date":"1911-01-01","brief":"Old cold brief description."}]}`},
+	})
+	pool, err := openColdPool(packDir, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, do := setup(t)
+	attachCold(s.Store, pool)
+	t.Cleanup(func() { stopCold(s.Store) })
+
+	mod := account(t, s, "mod", true)
+	ed := account(t, s, "alice", false)
+	for title, text := range map[string]string{
+		"aa": "---\nkind: published\ntitle: Archive A\n---\nArchive.\n",
+		"V":  "---\nkind: view\ntitle: My View\ndraws: aa\n---\nView of aa.\n",
+	} {
+		if w, b := do("PUT", "/w/"+title, mod, text, "If-Match", `"0"`); w.StatusCode != http.StatusNoContent {
+			t.Fatalf("charter %s failed: %d %s", title, w.StatusCode, b)
+		}
+	}
+
+	// Prime cache with cold overview and view.
+	w, ov0 := do("GET", "/Apple", "", "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(ov0, "Old cold apple text") {
+		t.Fatalf("initial /Apple failed: code=%d", w.StatusCode)
+	}
+	w, vw0 := do("GET", "/w/V/Apple", "", "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(vw0, "Old cold brief description.") {
+		t.Fatalf("initial /w/V/Apple failed: code=%d", w.StatusCode)
+	}
+
+	// Rev 1 CoW correction of aa/Apple (fruit).
+	w, b := do("PUT", "/w/aa/Apple_(fruit)", ed, "---\nlicense: CC0-1.0\n---\n# Apple (fruit)\n\nCorrected rev 1 apple text.\n", "If-Match", `"0"`)
+	if w.StatusCode != http.StatusNoContent {
+		t.Fatalf("rev 1 PUT failed: %d %s", w.StatusCode, b)
+	}
+	w, ov1 := do("GET", "/Apple", "", "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(ov1, "Corrected rev 1 apple text.") || strings.Contains(ov1, "Old cold apple text") {
+		t.Fatalf("/Apple after rev 1 correction still showed old text:\n%s", ov1)
+	}
+	w, vw1 := do("GET", "/w/V/Apple", "", "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(vw1, "Corrected rev 1 apple text.") || strings.Contains(vw1, "Old cold brief description.") {
+		t.Fatalf("/w/V/Apple after rev 1 correction still showed old description:\n%s", vw1)
+	}
+
+	// Rev 2 update (pages.id unchanged!) must ALSO invalidate overview cache and update view.
+	p, err := s.find("aa/Apple (fruit)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, b = do("PUT", "/w/aa/Apple_(fruit)", ed, "---\nlicense: CC0-1.0\n---\n# Apple (fruit)\n\nCorrected rev 2 apple text.\n", "If-Match", fmt.Sprintf(`"%d"`, p.Rev))
+	if w.StatusCode != http.StatusNoContent {
+		t.Fatalf("rev 2 PUT failed: %d %s", w.StatusCode, b)
+	}
+	w, ov2 := do("GET", "/Apple", "", "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(ov2, "Corrected rev 2 apple text.") {
+		t.Fatalf("/Apple after rev 2 update still showed rev 1:\n%s", ov2)
+	}
+	w, vw2 := do("GET", "/w/V/Apple", "", "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(vw2, "Corrected rev 2 apple text.") {
+		t.Fatalf("/w/V/Apple after rev 2 update still showed rev 1:\n%s", vw2)
+	}
+}
+
+func TestCold58_4ShardRetry503ButtonAndCanonicalTitle(t *testing.T) {
+	// 58.4(b): "Write a page of its own" must NOT appear on a wiki without any mounted cold pack.
+	{
+		sNoPack, doNoPack := setup(t)
+		ed := account(t, sNoPack, "alice", false)
+		doNoPack("PUT", "/w/Notes", ed, "# Notes\n\nSubwiki.\n", "If-Match", `"0"`)
+		doNoPack("PUT", "/w/Notes/Plough", ed, "# Plough\n\nA plough in Notes.\n", "If-Match", `"0"`)
+		w, body := doNoPack("GET", "/Plough", "", "")
+		if w.StatusCode != http.StatusOK {
+			t.Fatalf("no-pack /Plough failed: %d", w.StatusCode)
+		}
+		if strings.Contains(body, "Write a page of its own") {
+			t.Fatalf("no-pack overview should not show 'Write a page of its own':\n%s", body)
+		}
+	}
+
+	// 58.4(a) & 58.4(c): Shard failure retries after cooldown, answers 503 (not 404 or 403),
+	// and PUT /w/aa/apple stores under canonical pack title "aa/Apple".
+	packDir := buildCustomColdPack(t, "retry", 1, []coldEntry{
+		{Title: "aa/Apple", Text: "# Apple\n\nPacked apple text.\n"},
+	})
+	var failShard atomic.Bool
+	fs := http.FileServer(http.Dir(packDir))
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failShard.Load() && strings.HasSuffix(r.URL.Path, ".npk") {
+			http.Error(w, "shard down", http.StatusInternalServerError)
+			return
+		}
+		fs.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+
+	oldRetry := coldShardRetry
+	coldShardRetry = 30 * time.Millisecond
+	t.Cleanup(func() { coldShardRetry = oldRetry })
+
+	pool, err := openColdPool(ts.URL, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, do := setup(t)
+	attachCold(s.Store, pool)
+	t.Cleanup(func() { stopCold(s.Store) })
+
+	mod := account(t, s, "mod", true)
+	ed := account(t, s, "alice", false)
+	if w, _ := do("PUT", "/w/aa", mod, "---\nkind: published\ntitle: Archive A\n---\nArchive.\n", "If-Match", `"0"`); w.StatusCode != http.StatusNoContent {
+		t.Fatalf("charter PUT failed: %d", w.StatusCode)
+	}
+
+	// While shard fails: GET returns 503 (not 404) and PUT returns 503 (not 403 "only added in bulk").
+	failShard.Store(true)
+	w, _ := do("GET", "/w/aa/Apple", "", "")
+	if w.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("GET on failed shard: got %d, want 503", w.StatusCode)
+	}
+	w, putBody := do("PUT", "/w/aa/Apple", ed, "# Apple\n\nFix.\n", "If-Match", `"0"`)
+	if w.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("PUT on failed shard: got %d (%s), want 503", w.StatusCode, putBody)
+	}
+
+	// Shard recovers after cooldown -> GET returns 200 and PUT /w/aa/apple saves as "aa/Apple".
+	failShard.Store(false)
+	time.Sleep(50 * time.Millisecond)
+	w, body := do("GET", "/w/aa/Apple", "", "")
+	if w.StatusCode != http.StatusOK || !strings.Contains(body, "Packed apple text.") {
+		t.Fatalf("GET after shard recovery failed: code=%d", w.StatusCode)
+	}
+	w, putBody = do("PUT", "/w/aa/apple", ed, "# Apple\n\nCorrected with lowercase URL.\n", "If-Match", `"0"`)
+	if w.StatusCode != http.StatusNoContent {
+		t.Fatalf("PUT /w/aa/apple failed: %d %s", w.StatusCode, putBody)
+	}
+	p, err := s.find("aa/apple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Title != "aa/Apple" {
+		t.Fatalf("PUT /w/aa/apple stored title %q, want canonical pack title %q", p.Title, "aa/Apple")
+	}
+}

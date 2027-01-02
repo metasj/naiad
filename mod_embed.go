@@ -104,8 +104,8 @@ func (s *Server) toEmbed(title string) *Page {
 				return nil
 			}
 		} else {
-			ct, cx, ok := coldGetRaw(s.Store, title)
-			if !ok || fold(ct) == fold(s.page) {
+			ct, cx, ok, cerr := coldGetRaw(s.Store, title)
+			if cerr != nil || !ok || fold(ct) == fold(s.page) {
 				return nil
 			}
 			p = &Page{Title: ct, Text: cx}

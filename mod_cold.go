@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"container/list"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
@@ -65,56 +66,58 @@ var (
 	coldPathFlag  string
 	coldCacheFlag int
 
-	coldMu     sync.RWMutex
-	coldByDB   = map[*sql.DB]*coldPool{}
-	coldHTTP   = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second}}
+	coldMu         sync.RWMutex
+	coldByDB       = map[*sql.DB]*coldPool{}
+	coldHTTP       = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second}}
+	coldShardRetry = 5 * time.Second
 )
 
 func init() {
-	coldGetRaw = func(s *Store, title string) (string, string, bool) {
+	coldMounted = func(s *Store) bool {
+		return s != nil && getCold(s) != nil
+	}
+	coldGetRaw = func(s *Store, title string) (string, string, bool, error) {
 		if s == nil {
-			return "", "", false
+			return "", "", false, nil
 		}
 		if p, err := s.find(title); err == nil && p.Deleted {
-			return "", "", false
+			return "", "", false, nil
 		}
 		pool := getCold(s)
 		if pool == nil {
-			return "", "", false
+			return "", "", false, nil
 		}
 		e, _, ok, err := pool.Get(title)
-		if err != nil || !ok {
-			return "", "", false
+		if err != nil {
+			return "", "", false, err
 		}
-		return e.Title, e.Text, true
+		if !ok {
+			return "", "", false, nil
+		}
+		return e.Title, e.Text, true, nil
 	}
-	coldGetAllRaw = func(s *Store, title string) []string {
+	coldGetAllRaw = func(ctx context.Context, s *Store, title string, includeRemote bool) ([]string, error) {
 		if s == nil {
-			return nil
+			return nil, nil
 		}
 		pool := getCold(s)
 		if pool == nil {
-			return nil
+			return nil, nil
 		}
-		return pool.GetAll(title)
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return pool.GetAllCtx(ctx, title, includeRemote)
 	}
-	coldHasTitle = func(title string) bool {
-		f := fold(title)
-		if f == "" {
-			return false
+	coldPrepareSave = func(s *Store, title string, needRemote bool) (string, bool, error) {
+		if s == nil {
+			return "", false, nil
 		}
-		coldMu.RLock()
-		pools := make([]*coldPool, 0, len(coldByDB))
-		for _, p := range coldByDB {
-			pools = append(pools, p)
+		pool := getCold(s)
+		if pool == nil {
+			return "", false, nil
 		}
-		coldMu.RUnlock()
-		for _, p := range pools {
-			if ok, err := p.Has(f); err == nil && ok {
-				return true
-			}
-		}
-		return false
+		return pool.prepareSaveTitle(title, needRemote)
 	}
 	register(Module{
 		Name: "cold",
@@ -122,8 +125,8 @@ func init() {
 			f.StringVar(&coldPathFlag, "cold", "", "cold pack directory or HTTP Range URL (comma-separated for multiple packs)")
 			f.IntVar(&coldCacheFlag, "cold-cache", 32, "cold pack LRU cache size in MB")
 		},
-		Start: startCold,
-		Stop:  stopCold,
+		Start:   startCold,
+		Stop:    stopCold,
 		Missing: coldMissing,
 		Exist:   coldExist,
 		Routes:  coldRoutes,
@@ -197,13 +200,13 @@ type coldEntry struct {
 // ---- Range source abstraction (local file or HTTP Range-request bucket)
 
 type rangeSource interface {
-	ReadRange(off int64, n int) ([]byte, error)
+	ReadRange(ctx context.Context, off int64, n int) ([]byte, error)
 	Close() error
 }
 
 type fileRangeSource struct{ f *os.File }
 
-func (r *fileRangeSource) ReadRange(off int64, n int) ([]byte, error) {
+func (r *fileRangeSource) ReadRange(_ context.Context, off int64, n int) ([]byte, error) {
 	buf := make([]byte, n)
 	got, err := r.f.ReadAt(buf, off)
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -219,11 +222,14 @@ type httpRangeSource struct {
 	bytes *atomic.Int64
 }
 
-func (r *httpRangeSource) ReadRange(off int64, n int) ([]byte, error) {
+func (r *httpRangeSource) ReadRange(ctx context.Context, off int64, n int) ([]byte, error) {
 	if n <= 0 {
 		return nil, nil
 	}
-	req, err := http.NewRequest("GET", r.url, nil)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", r.url, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -312,14 +318,16 @@ func (c *coldLRU) put(k string, v any, size int64) {
 // ---- Shard reader & Pool
 
 type coldShard struct {
-	info   coldShardInfo
-	pool   *coldPool
-	once   sync.Once
-	err    error
-	src    rangeSource
-	hdr    npkHeader
-	coarse []uint64
-	dec    *zstd.Decoder
+	info    coldShardInfo
+	pool    *coldPool
+	mu      sync.Mutex
+	opened  bool
+	err     error
+	retryAt time.Time
+	src     rangeSource
+	hdr     npkHeader
+	coarse  []uint64
+	dec     *zstd.Decoder
 }
 
 type coldSubPool struct {
@@ -466,92 +474,146 @@ func openSingleColdPool(root string, cache *coldLRU) (*coldPool, error) {
 	return p, nil
 }
 
+func (sh *coldShard) close() {
+	if sh == nil {
+		return
+	}
+	sh.mu.Lock()
+	src, dec := sh.src, sh.dec
+	sh.src, sh.dec, sh.opened = nil, nil, false
+	sh.mu.Unlock()
+	if src != nil {
+		src.Close()
+	}
+	if dec != nil {
+		dec.Close()
+	}
+}
+
 func (p *coldPool) Close() {
 	for _, m := range p.mounts {
 		m.Close()
 	}
 	for _, sh := range p.shards {
-		if sh != nil && sh.src != nil {
-			sh.src.Close()
-		}
-		if sh != nil && sh.dec != nil {
-			sh.dec.Close()
-		}
+		sh.close()
 	}
 	for _, sub := range p.subs {
 		for _, sh := range sub.shards {
-			if sh != nil && sh.src != nil {
-				sh.src.Close()
-			}
-			if sh != nil && sh.dec != nil {
-				sh.dec.Close()
-			}
+			sh.close()
 		}
 	}
 }
 
-func (sh *coldShard) ensureOpen() error {
-	sh.once.Do(func() {
-		if sh.pool.isHTTP {
-			sh.src = &httpRangeSource{
-				url:   sh.pool.root + "/" + sh.info.File,
-				reqs:  &sh.pool.httpReqs,
-				bytes: &sh.pool.httpBytes,
+func (sh *coldShard) openOnce(ctx context.Context) (rangeSource, npkHeader, []uint64, *zstd.Decoder, error) {
+	var src rangeSource
+	if sh.pool.isHTTP {
+		src = &httpRangeSource{
+			url:   sh.pool.root + "/" + sh.info.File,
+			reqs:  &sh.pool.httpReqs,
+			bytes: &sh.pool.httpBytes,
+		}
+	} else {
+		f, err := os.Open(filepath.Join(sh.pool.root, sh.info.File))
+		if err != nil {
+			return nil, npkHeader{}, nil, nil, err
+		}
+		src = &fileRangeSource{f: f}
+	}
+	hbuf, err := src.ReadRange(ctx, 0, npkHeaderSize)
+	if err != nil || len(hbuf) < npkHeaderSize {
+		src.Close()
+		if err == nil {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, npkHeader{}, nil, nil, fmt.Errorf("shard %d header read: %w", sh.info.ID, err)
+	}
+	if string(hbuf[0:4]) != npkMagic {
+		src.Close()
+		return nil, npkHeader{}, nil, nil, fmt.Errorf("shard %d: bad magic %q", sh.info.ID, string(hbuf[0:4]))
+	}
+	hdr := npkHeader{
+		Version:           binary.LittleEndian.Uint32(hbuf[4:8]),
+		BlockSize:         binary.LittleEndian.Uint32(hbuf[8:12]),
+		CoarseStride:      binary.LittleEndian.Uint32(hbuf[12:16]),
+		NumEntries:        binary.LittleEndian.Uint64(hbuf[16:24]),
+		NumBlocks:         binary.LittleEndian.Uint64(hbuf[24:32]),
+		DictOffset:        binary.LittleEndian.Uint64(hbuf[32:40]),
+		DictLen:           binary.LittleEndian.Uint32(hbuf[40:44]),
+		CoarseCount:       binary.LittleEndian.Uint32(hbuf[44:48]),
+		IndexOffset:       binary.LittleEndian.Uint64(hbuf[48:56]),
+		BlocksTableOffset: binary.LittleEndian.Uint64(hbuf[56:64]),
+	}
+	// Read dict + coarse index together in one single range read.
+	metaLen := int(hdr.DictLen) + int(hdr.CoarseCount)*8
+	var dictBytes []byte
+	var coarse []uint64
+	if metaLen > 0 {
+		mbuf, err := src.ReadRange(ctx, int64(hdr.DictOffset), metaLen)
+		if err != nil || len(mbuf) < metaLen {
+			src.Close()
+			if err == nil {
+				err = io.ErrUnexpectedEOF
 			}
-		} else {
-			f, err := os.Open(filepath.Join(sh.pool.root, sh.info.File))
-			if err != nil {
-				sh.err = err
-				return
-			}
-			sh.src = &fileRangeSource{f: f}
+			return nil, npkHeader{}, nil, nil, fmt.Errorf("shard %d meta read: %w", sh.info.ID, err)
 		}
-		hbuf, err := sh.src.ReadRange(0, npkHeaderSize)
-		if err != nil || len(hbuf) < npkHeaderSize {
-			sh.err = fmt.Errorf("shard %d header read: %w", sh.info.ID, err)
-			return
+		if hdr.DictLen > 0 {
+			dictBytes = mbuf[:hdr.DictLen]
 		}
-		if string(hbuf[0:4]) != npkMagic {
-			sh.err = fmt.Errorf("shard %d: bad magic %q", sh.info.ID, string(hbuf[0:4]))
-			return
+		cbuf := mbuf[hdr.DictLen:]
+		coarse = make([]uint64, hdr.CoarseCount)
+		for i := range coarse {
+			coarse[i] = binary.LittleEndian.Uint64(cbuf[i*8 : i*8+8])
 		}
-		sh.hdr = npkHeader{
-			Version:           binary.LittleEndian.Uint32(hbuf[4:8]),
-			BlockSize:         binary.LittleEndian.Uint32(hbuf[8:12]),
-			CoarseStride:      binary.LittleEndian.Uint32(hbuf[12:16]),
-			NumEntries:        binary.LittleEndian.Uint64(hbuf[16:24]),
-			NumBlocks:         binary.LittleEndian.Uint64(hbuf[24:32]),
-			DictOffset:        binary.LittleEndian.Uint64(hbuf[32:40]),
-			DictLen:           binary.LittleEndian.Uint32(hbuf[40:44]),
-			CoarseCount:       binary.LittleEndian.Uint32(hbuf[44:48]),
-			IndexOffset:       binary.LittleEndian.Uint64(hbuf[48:56]),
-			BlocksTableOffset: binary.LittleEndian.Uint64(hbuf[56:64]),
+	}
+	var opts []zstd.DOption
+	if len(dictBytes) > 0 {
+		opts = append(opts, zstd.WithDecoderDicts(dictBytes))
+	}
+	dec, err := zstd.NewReader(nil, opts...)
+	if err != nil {
+		src.Close()
+		return nil, npkHeader{}, nil, nil, err
+	}
+	return src, hdr, coarse, dec, nil
+}
+
+func (sh *coldShard) ensureOpen(ctx context.Context) error {
+	sh.mu.Lock()
+	if sh.opened {
+		sh.mu.Unlock()
+		return nil
+	}
+	if sh.err != nil && time.Now().Before(sh.retryAt) {
+		err := sh.err
+		sh.mu.Unlock()
+		return err
+	}
+	sh.mu.Unlock()
+
+	src, hdr, coarse, dec, err := sh.openOnce(ctx)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh.opened {
+		if src != nil {
+			src.Close()
 		}
-		// Read dict + coarse index together in one single range read.
-		metaLen := int(sh.hdr.DictLen) + int(sh.hdr.CoarseCount)*8
-		var dictBytes []byte
-		if metaLen > 0 {
-			mbuf, err := sh.src.ReadRange(int64(sh.hdr.DictOffset), metaLen)
-			if err != nil || len(mbuf) < metaLen {
-				sh.err = fmt.Errorf("shard %d meta read: %w", sh.info.ID, err)
-				return
-			}
-			if sh.hdr.DictLen > 0 {
-				dictBytes = mbuf[:sh.hdr.DictLen]
-			}
-			cbuf := mbuf[sh.hdr.DictLen:]
-			sh.coarse = make([]uint64, sh.hdr.CoarseCount)
-			for i := range sh.coarse {
-				sh.coarse[i] = binary.LittleEndian.Uint64(cbuf[i*8 : i*8+8])
-			}
+		if dec != nil {
+			dec.Close()
 		}
-		var opts []zstd.DOption
-		if len(dictBytes) > 0 {
-			opts = append(opts, zstd.WithDecoderDicts(dictBytes))
+		return nil
+	}
+	if err != nil {
+		// Do not poison retryAt when a short caller deadline (e.g. Elsewhere) canceled a slow read.
+		if ctx == nil || ctx.Err() == nil {
+			sh.err = err
+			sh.retryAt = time.Now().Add(coldShardRetry)
 		}
-		sh.dec, sh.err = zstd.NewReader(nil, opts...)
-	})
-	return sh.err
+		return err
+	}
+	sh.src, sh.hdr, sh.coarse, sh.dec = src, hdr, coarse, dec
+	sh.opened = true
+	sh.err = nil
+	return nil
 }
 
 func coldHash(folded string) uint64 {
@@ -572,7 +634,7 @@ func (sh *coldShard) indexRecSize() int {
 	return npkIndexRecV1
 }
 
-func (sh *coldShard) readIndexLeaf(leaf int) ([]byte, error) {
+func (sh *coldShard) readIndexLeaf(ctx context.Context, leaf int) ([]byte, error) {
 	key := fmt.Sprintf("I:%s/%s:%d", sh.pool.root, sh.info.File, leaf)
 	if v, ok := sh.pool.cache.get(key); ok {
 		return v.([]byte), nil
@@ -585,7 +647,7 @@ func (sh *coldShard) readIndexLeaf(leaf int) ([]byte, error) {
 	}
 	count := min(stride, sh.hdr.NumEntries-start)
 	off := int64(sh.hdr.IndexOffset + start*recSz)
-	data, err := sh.src.ReadRange(off, int(count*recSz))
+	data, err := sh.src.ReadRange(ctx, off, int(count*recSz))
 	if err != nil {
 		return nil, err
 	}
@@ -593,8 +655,8 @@ func (sh *coldShard) readIndexLeaf(leaf int) ([]byte, error) {
 	return data, nil
 }
 
-func (sh *coldShard) findHash(h uint64) ([]indexHit, error) {
-	if err := sh.ensureOpen(); err != nil || sh.hdr.NumEntries == 0 {
+func (sh *coldShard) findHash(ctx context.Context, h uint64) ([]indexHit, error) {
+	if err := sh.ensureOpen(ctx); err != nil || sh.hdr.NumEntries == 0 {
 		return nil, err
 	}
 	recSz := sh.indexRecSize()
@@ -608,7 +670,7 @@ func (sh *coldShard) findHash(h uint64) ([]indexHit, error) {
 		if leaf > 0 && sh.coarse[leaf] > h {
 			break
 		}
-		buf, err := sh.readIndexLeaf(leaf)
+		buf, err := sh.readIndexLeaf(ctx, leaf)
 		if err != nil {
 			return nil, err
 		}
@@ -642,7 +704,7 @@ func (sh *coldShard) findHash(h uint64) ([]indexHit, error) {
 	return hits, nil
 }
 
-func (sh *coldShard) readBlock(blockIdx uint32) ([]coldEntry, error) {
+func (sh *coldShard) readBlock(ctx context.Context, blockIdx uint32) ([]coldEntry, error) {
 	key := fmt.Sprintf("B:%s/%s:%d", sh.pool.root, sh.info.File, blockIdx)
 	if v, ok := sh.pool.cache.get(key); ok {
 		return v.([]coldEntry), nil
@@ -658,7 +720,7 @@ func (sh *coldShard) readBlock(blockIdx uint32) ([]coldEntry, error) {
 		startRec := uint64(btPage * recsPerPage)
 		cnt := min(uint64(recsPerPage), sh.hdr.NumBlocks-startRec)
 		var err error
-		btBuf, err = sh.src.ReadRange(int64(sh.hdr.BlocksTableOffset+startRec*npkBlockRecSize), int(cnt*npkBlockRecSize))
+		btBuf, err = sh.src.ReadRange(ctx, int64(sh.hdr.BlocksTableOffset+startRec*npkBlockRecSize), int(cnt*npkBlockRecSize))
 		if err != nil {
 			return nil, err
 		}
@@ -671,7 +733,7 @@ func (sh *coldShard) readBlock(blockIdx uint32) ([]coldEntry, error) {
 	bOff := binary.LittleEndian.Uint64(btBuf[inPage : inPage+8])
 	bLen := binary.LittleEndian.Uint32(btBuf[inPage+8 : inPage+12])
 
-	comp, err := sh.src.ReadRange(int64(bOff), int(bLen))
+	comp, err := sh.src.ReadRange(ctx, int64(bOff), int(bLen))
 	if err != nil {
 		return nil, err
 	}
@@ -704,13 +766,136 @@ func (p *coldPool) shardFor(folded string, h uint64) (*coldShard, int) {
 	return p.shards[sid], sid
 }
 
+func (p *coldPool) hasExplicitPrefixMatch(folded string) bool {
+	for _, sub := range p.subs {
+		if sub.prefix != "" && strings.HasPrefix(folded, sub.prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// getCachedTitle resolves title strictly from already-open shards and in-memory LRU cache (zero network I/O).
+func (p *coldPool) getCachedTitle(title string) (string, bool) {
+	f := fold(title)
+	if f == "" {
+		return "", false
+	}
+	h := coldHash(f)
+	sh, _ := p.shardFor(f, h)
+	if sh == nil {
+		return "", false
+	}
+	sh.mu.Lock()
+	opened := sh.opened
+	sh.mu.Unlock()
+	if !opened || sh.hdr.NumEntries == 0 {
+		return "", false
+	}
+	recSz := sh.indexRecSize()
+	leaf := sort.Search(len(sh.coarse), func(i int) bool { return sh.coarse[i] > h }) - 1
+	if leaf < 0 {
+		leaf = 0
+	}
+	for ; leaf < len(sh.coarse); leaf++ {
+		if leaf > 0 && sh.coarse[leaf] > h {
+			break
+		}
+		key := fmt.Sprintf("I:%s/%s:%d", sh.pool.root, sh.info.File, leaf)
+		v, ok := sh.pool.cache.get(key)
+		if !ok {
+			return "", false
+		}
+		buf := v.([]byte)
+		n := len(buf) / recSz
+		pos := sort.Search(n, func(i int) bool {
+			return binary.LittleEndian.Uint64(buf[i*recSz:]) >= h
+		})
+		for ; pos < n; pos++ {
+			off := pos * recSz
+			if binary.LittleEndian.Uint64(buf[off:]) != h {
+				return "", false
+			}
+			var bIdx uint32
+			var inIdx uint16
+			if recSz == npkIndexRecV2 {
+				bIdx = uint32(buf[off+8]) | uint32(buf[off+9])<<8 | uint32(buf[off+10])<<16
+				inIdx = uint16(buf[off+11])
+			} else {
+				bIdx = binary.LittleEndian.Uint32(buf[off+8 : off+12])
+				inIdx = binary.LittleEndian.Uint16(buf[off+12 : off+14])
+			}
+			bKey := fmt.Sprintf("B:%s/%s:%d", sh.pool.root, sh.info.File, bIdx)
+			if bv, bok := sh.pool.cache.get(bKey); bok {
+				entries := bv.([]coldEntry)
+				if int(inIdx) < len(entries) && fold(entries[inIdx].Title) == f {
+					return entries[inIdx].Title, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// prepareSaveTitle checks whether title exists in any mounted pack and returns its canonical title.
+// Local packs are always checked; remote HTTP packs are checked when needRemote is true (published
+// subwikis) or an explicit collection prefix matches, otherwise only from cache so unrelated saves
+// never stall on slow remote I/O.
+func (p *coldPool) prepareSaveTitle(title string, needRemote bool) (string, bool, error) {
+	if len(p.mounts) > 0 {
+		var firstErr error
+		// Check local mounts before remote ones.
+		for _, m := range p.mounts {
+			if m.isHTTP {
+				continue
+			}
+			if canon, ok, err := m.prepareSaveTitle(title, needRemote); ok {
+				return canon, true, nil
+			} else if err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		for _, m := range p.mounts {
+			if !m.isHTTP {
+				continue
+			}
+			if canon, ok, err := m.prepareSaveTitle(title, needRemote); ok {
+				return canon, true, nil
+			} else if err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		return "", false, firstErr
+	}
+	if p.isHTTP && !needRemote && !p.hasExplicitPrefixMatch(fold(title)) {
+		canon, ok := p.getCachedTitle(title)
+		return canon, ok, nil
+	}
+	e, _, ok, err := p.Get(title)
+	if err != nil {
+		return "", false, err
+	}
+	if !ok {
+		return "", false, nil
+	}
+	return e.Title, true, nil
+}
+
 func (p *coldPool) Get(title string) (coldEntry, int, bool, error) {
+	return p.GetCtx(context.Background(), title)
+}
+
+func (p *coldPool) GetCtx(ctx context.Context, title string) (coldEntry, int, bool, error) {
 	p.lookups.Add(1)
 	if len(p.mounts) > 0 {
+		var firstErr error
 		for _, m := range p.mounts {
-			e, sid, ok, err := m.Get(title)
+			e, sid, ok, err := m.GetCtx(ctx, title)
 			if err != nil {
-				return coldEntry{}, sid, false, err
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
 			}
 			if ok {
 				p.hits.Add(1)
@@ -718,7 +903,7 @@ func (p *coldPool) Get(title string) (coldEntry, int, bool, error) {
 			}
 		}
 		p.misses.Add(1)
-		return coldEntry{}, -1, false, nil
+		return coldEntry{}, -1, false, firstErr
 	}
 	f := fold(title)
 	if f == "" {
@@ -731,13 +916,13 @@ func (p *coldPool) Get(title string) (coldEntry, int, bool, error) {
 		p.misses.Add(1)
 		return coldEntry{}, -1, false, nil
 	}
-	hits, err := sh.findHash(h)
+	hits, err := sh.findHash(ctx, h)
 	if err != nil || len(hits) == 0 {
 		p.misses.Add(1)
 		return coldEntry{}, sid, false, err
 	}
 	for _, hit := range hits {
-		entries, err := sh.readBlock(hit.blockIdx)
+		entries, err := sh.readBlock(ctx, hit.blockIdx)
 		if err != nil {
 			return coldEntry{}, sid, false, err
 		}
@@ -752,27 +937,51 @@ func (p *coldPool) Get(title string) (coldEntry, int, bool, error) {
 
 // GetAll returns matching raw texts from every mounted pack (for merging d:concordance/<topic> across packs).
 func (p *coldPool) GetAll(title string) []string {
+	raws, _ := p.GetAllCtx(context.Background(), title, true)
+	return raws
+}
+
+// GetAllCtx returns matching raw texts from mounted packs, skipping remote HTTP packs when includeRemote is false.
+func (p *coldPool) GetAllCtx(ctx context.Context, title string, includeRemote bool) ([]string, error) {
 	if len(p.mounts) > 0 {
 		var out []string
+		var firstErr error
 		for _, m := range p.mounts {
-			out = append(out, m.GetAll(title)...)
+			if m.isHTTP && !includeRemote {
+				continue
+			}
+			got, err := m.GetAllCtx(ctx, title, includeRemote)
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+			out = append(out, got...)
 		}
-		return out
+		return out, firstErr
 	}
-	e, _, ok, err := p.Get(title)
-	if err != nil || !ok {
-		return nil
+	if p.isHTTP && !includeRemote {
+		return nil, nil
 	}
-	return []string{e.Text}
+	e, _, ok, err := p.GetCtx(ctx, title)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, nil
+	}
+	return []string{e.Text}, nil
 }
 
 func (p *coldPool) Has(folded string) (bool, error) {
+	return p.HasCtx(context.Background(), folded)
+}
+
+func (p *coldPool) HasCtx(ctx context.Context, folded string) (bool, error) {
 	if folded == "" {
 		return false, nil
 	}
 	if len(p.mounts) > 0 {
 		for _, m := range p.mounts {
-			ok, err := m.Has(folded)
+			ok, err := m.HasCtx(ctx, folded)
 			if err != nil || ok {
 				return ok, err
 			}
@@ -784,7 +993,7 @@ func (p *coldPool) Has(folded string) (bool, error) {
 	if sh == nil {
 		return false, nil
 	}
-	hits, err := sh.findHash(h)
+	hits, err := sh.findHash(ctx, h)
 	return len(hits) > 0, err
 }
 
@@ -1021,15 +1230,22 @@ func coldMissing(s *Server, w http.ResponseWriter, r *http.Request, title string
 		return false
 	}
 	q := r.URL.Query()
-	entry, sid, ok, err := pool.Get(title)
+	entry, sid, ok, err := pool.GetCtx(r.Context(), title)
 	if err != nil {
 		log.Printf("cold lookup %q: %v", title, err)
-		return false
+		http.Error(w, "The archive holding this page is temporarily unavailable. Please try again in a moment.", http.StatusServiceUnavailable)
+		return true
 	}
 	if !ok {
 		// On explicit ?edit of a bare topic, pre-populate a Copy-on-Write synthesis draft merged across all mounted packs.
 		if q.Has("edit") && !strings.Contains(title, "/") {
-			if raws := pool.GetAll("d:concordance/" + fold(title)); len(raws) > 0 {
+			raws, gerr := pool.GetAllCtx(r.Context(), "d:concordance/"+fold(title), true)
+			if gerr != nil && len(raws) == 0 {
+				log.Printf("cold concordance %q: %v", title, gerr)
+				http.Error(w, "The archive holding this topic is temporarily unavailable. Please try again in a moment.", http.StatusServiceUnavailable)
+				return true
+			}
+			if len(raws) > 0 {
 				var merged coldConcEntry
 				seen := map[string]bool{}
 				for _, raw := range raws {
@@ -1198,9 +1414,9 @@ func coldRoutes(s *Server, m *http.ServeMux) {
 			json.NewEncoder(w).Encode(map[string]any{"found": false})
 			return
 		}
-		entry, sid, ok, err := pool.Get(title)
+		entry, sid, ok, err := pool.GetCtx(r.Context(), title)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
 		if !ok {

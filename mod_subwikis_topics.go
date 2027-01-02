@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -33,10 +34,14 @@ type concordanceSource struct {
 	Brief    string  `json:"brief"`
 }
 
-func coldConcordance(s *Store, topic string) (concordanceRecord, bool) {
-	raws := coldGetAllRaw(s, "d:concordance/"+fold(topic))
+func coldConcordance(s *Store, topic string) (concordanceRecord, bool, error) {
+	return coldConcordanceCtx(context.Background(), s, topic, true)
+}
+
+func coldConcordanceCtx(ctx context.Context, s *Store, topic string, includeRemote bool) (concordanceRecord, bool, error) {
+	raws, err := coldGetAllRaw(ctx, s, "d:concordance/"+fold(topic), includeRemote)
 	if len(raws) == 0 {
-		return concordanceRecord{}, false
+		return concordanceRecord{}, false, err
 	}
 	var merged concordanceRecord
 	seen := map[string]bool{}
@@ -67,7 +72,7 @@ func coldConcordance(s *Store, topic string) (concordanceRecord, bool) {
 		}
 	}
 	if len(merged.Sources) == 0 {
-		return concordanceRecord{}, false
+		return concordanceRecord{}, false, err
 	}
 	slices.SortStableFunc(merged.Sources, func(a, b concordanceSource) int {
 		if a.Salience > b.Salience {
@@ -78,7 +83,7 @@ func coldConcordance(s *Store, topic string) (concordanceRecord, bool) {
 		}
 		return 0
 	})
-	return merged, true
+	return merged, true, err
 }
 
 // ---- Topic overviews
@@ -130,11 +135,13 @@ type instance struct {
 	Line        string // its first sentence
 	Text        template.HTML
 	page        *Page
+	briefOnly   bool
 }
 
 // overview is what is kept of a topic until one of its pages changes.
 type overview struct {
 	key       string
+	extraRevs map[int64]int64 // SQLite page ID -> Rev for concordance-matched hot pages
 	Topic     string
 	L         []*instance // the most salient first
 	Main      *instance   // the only one, or the one that leads
@@ -142,7 +149,7 @@ type overview struct {
 	Show      string // how much of each there is: section, paragraph or sentence
 	Subwiki   string // the title is also the name of a subwiki
 	Tag       bool   // and of a tag
-	CanDerive bool   // true when no native top-level page exists yet (enables ?edit synthesis link)
+	CanDerive bool   // true when a pack-backed topic has no native top-level page yet
 	Others    []otherName
 	Related   []string
 	Tags      []string
@@ -190,6 +197,43 @@ func leadSection(body string) string {
 		}
 	}
 	return out
+}
+
+// extraRevsMatch checks whether every SQLite page pulled into a cached overview via Concordance
+// still has the same live revision (so CoW updates invalidate cached overviews immediately).
+func (s *Store) extraRevsMatch(want map[int64]int64) bool {
+	if len(want) == 0 {
+		return true
+	}
+	ids := make([]any, 0, len(want))
+	var q strings.Builder
+	q.WriteString(`select id, rev, deleted from pages where id in (`)
+	for id := range want {
+		if len(ids) > 0 {
+			q.WriteByte(',')
+		}
+		q.WriteByte('?')
+		ids = append(ids, id)
+	}
+	q.WriteByte(')')
+	rows, err := s.r.Query(q.String(), ids...)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	matched := 0
+	for rows.Next() {
+		var id, rev int64
+		var deleted bool
+		if err := rows.Scan(&id, &rev, &deleted); err != nil {
+			return false
+		}
+		if deleted || want[id] != rev {
+			return false
+		}
+		matched++
+	}
+	return rows.Err() == nil && matched == len(want)
 }
 
 // everywhere answers an address without a subwiki, such as /Crops.
@@ -255,7 +299,7 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 		fmt.Fprintf(&key, "\n%d %d", p.ID, p.Rev)
 		pages = append(pages, p)
 	}
-	if len(pages) == 0 {
+	if len(pages) == 0 || coldMounted(s.Store) {
 		var ps string
 		if s.r.QueryRow(`select (select ifnull(max(id),0) from pages)||' '||(select count(*)||' '||total(id) from pages where deleted=1)`).Scan(&ps) == nil {
 			fmt.Fprintf(&key, "\nps %s", ps)
@@ -266,7 +310,7 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 	overviewLock.Lock()
 	kept := overviews[name]
 	overviewLock.Unlock()
-	if kept != nil && kept.key == o.key {
+	if kept != nil && kept.key == o.key && s.extraRevsMatch(kept.extraRevs) {
 		return kept, "", nil
 	}
 	hotSeen := map[string]bool{}
@@ -295,27 +339,64 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 		}
 		o.L = append(o.L, x)
 	}
-	if conc, ok := coldConcordance(s.Store, title); ok {
+	readFailed := false
+	hasColdSource := false
+	var extraRevs map[int64]int64
+	conc, concOK, concErr := coldConcordance(s.Store, title)
+	if concErr != nil {
+		readFailed = true
+	}
+	if concOK {
 		if conc.Canonical != "" && fold(conc.Canonical) == fold(title) {
 			o.Topic = conc.Canonical
 		}
-		// Pre-filter eligible cold sources so >2*fewPages fast path avoids N extra HTTP Range reads.
+		// Pre-filter eligible sources: use SQLite text whenever a Concordance page has been corrected locally.
 		var coldSrcs []concordanceSource
 		for _, src := range conc.Sources {
 			if hotSeen[fold(src.Title)] || isNCLicense(src.License) {
 				continue
 			}
-			if p, err := s.find(src.Title); err == nil && p.Deleted {
+			if hp, herr := s.find(src.Title); herr == nil {
+				if hp.Deleted {
+					continue
+				}
+				txt, hidden, terr := s.text(hp.Rev)
+				if terr != nil {
+					return nil, "", terr
+				}
+				if hidden {
+					continue
+				}
+				hp.Text = txt
+				x, err := s.instance(all, hp)
+				if err != nil {
+					return nil, "", err
+				}
+				if len(x.Years) == 0 && len(src.Date) >= 4 {
+					x.Years = []string{src.Date[:4]}
+				}
+				if extraRevs == nil {
+					extraRevs = map[int64]int64{}
+				}
+				extraRevs[hp.ID] = hp.Rev
+				hasColdSource = true
+				hotSeen[fold(src.Title)] = true
+				o.L = append(o.L, x)
 				continue
 			}
 			coldSrcs = append(coldSrcs, src)
 		}
 		fastSummaryOnly := len(o.L)+len(coldSrcs) > 2*fewPages
 		for _, src := range coldSrcs {
+			hasColdSource = true
 			var ct, cx string
 			var haveText bool
 			if !fastSummaryOnly {
-				ct, cx, haveText = coldGetRaw(s.Store, src.Title)
+				var rerr error
+				ct, cx, haveText, rerr = coldGetRaw(s.Store, src.Title)
+				if rerr != nil {
+					readFailed = true
+				}
 			}
 			if !haveText {
 				ct, cx = src.Title, src.Brief
@@ -325,6 +406,7 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 			if err != nil {
 				return nil, "", err
 			}
+			x.briefOnly = !haveText
 			if in, _ := within(all, ct); in == nil {
 				x.Place, x.At, x.Source = src.Subwiki, pageURL(src.Subwiki), true
 				if src.Bare != "" {
@@ -368,8 +450,8 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 		}
 		return o, "", s.relatedTo(all, o)
 	}
-	// CanDerive is true when every source lives inside a subwiki (no native top-level page yet).
-	o.CanDerive = true
+	// CanDerive is true when the topic draws from cold packs and has no native top-level page yet.
+	o.CanDerive = hasColdSource
 	for _, x := range o.L {
 		if x.At == "" {
 			o.CanDerive = false
@@ -386,9 +468,13 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 	})
 	if len(o.L) == 1 || o.L[0].Salience > 0 && o.L[0].Salience >= leading*o.L[1].Salience {
 		o.Main = o.L[0]
-		if o.Main.page != nil && o.Main.page.ID == 0 {
-			if ct, cx, ok := coldGetRaw(s.Store, o.Main.Title); ok {
+		if o.Main.page != nil && o.Main.page.ID == 0 && o.Main.briefOnly {
+			ct, cx, ok, rerr := coldGetRaw(s.Store, o.Main.Title)
+			if rerr != nil {
+				readFailed = true
+			} else if ok {
 				o.Main.page = &Page{Title: ct, Text: cx}
+				o.Main.briefOnly = false
 			}
 		}
 		if o.Body, err = s.on(o.Main.Title).render(laidOut(s, o.Main.page)); err != nil {
@@ -429,11 +515,12 @@ func (s *Server) overview(all []Subwiki, title string) (o *overview, to string, 
 	}
 	have, err := s.exist([]string{"t:" + fold(title)})
 	o.Tag = have["t:"+fold(title)]
+	o.extraRevs = extraRevs
 	size := 1000 + len(o.Body)
 	for _, x := range o.L {
 		size += 500 + len(x.Text)
 	}
-	if size <= overviewsKept/32 {
+	if !readFailed && size <= overviewsKept/32 {
 		overviewLock.Lock()
 		if overviewSize += size; overviewSize > overviewsKept {
 			clear(overviews)

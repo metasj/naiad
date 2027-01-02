@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"compress/gzip"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,9 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 )
+
+// coldElsewhereTimeout bounds remote pack lookups for the optional "Elsewhere" bar.
+var coldElsewhereTimeout = 500 * time.Millisecond
 
 // ---- Pages under pages
 //
@@ -60,6 +64,17 @@ func init() {
 			return renamed(all, title)
 		}
 		return title
+	}
+	needColdBeforeSave = func(s *Store, title string) bool {
+		if !strings.Contains(title, "/") {
+			return false
+		}
+		all, err := s.subwikis()
+		if err != nil {
+			return false
+		}
+		w, _ := within(all, title)
+		return w != nil && w.Source
 	}
 	mayCorrect = func(s *Server, u *User, title string) error {
 		all, err := s.subwikis()
@@ -106,7 +121,10 @@ func init() {
 				return Refused(w.Shown() + " is a view of other works and has no pages of its own.")
 			}
 			if w != nil && w.Source {
-				if was == 0 && !(u.Moderator && mayAdd(p)) && !isListed(tx, p.Title) && !coldHasTitle(p.Title) {
+				if was == 0 && !(u.Moderator && mayAdd(p)) && !isListed(tx, p.Title) && !p.FromCold {
+					if p.ColdErr != nil {
+						return Unavailable("The archive holding " + w.Name + " could not be reached. Please try again in a moment.")
+					}
 					return Refused("Pages of " + w.Name + " are only added in bulk, from a source.")
 				}
 				if err = w.refuses(u); err != nil {
@@ -837,7 +855,7 @@ func showTopic(s *Server, w http.ResponseWriter, r *http.Request, title string) 
 		l = t[fold(title)].Pages
 	}
 	if len(l) == 0 {
-		if conc, ok := coldConcordance(s.Store, title); ok {
+		if conc, ok, _ := coldConcordance(s.Store, title); ok {
 			for _, src := range conc.Sources {
 				if isNCLicense(src.License) {
 					continue
@@ -1016,12 +1034,68 @@ func showInView(s *Server, w http.ResponseWriter, r *http.Request, title string)
 		rows = append(rows, x)
 	}
 	// Fall back to cold Concordance index (d:concordance/<bare>) with zero SQLite writes.
-	if conc, ok := coldConcordance(s.Store, bare); ok {
+	if conc, ok, _ := coldConcordance(s.Store, bare); ok {
 		for _, src := range conc.Sources {
 			if seenTitles[fold(src.Title)] {
 				continue
 			}
-			if p, err := s.find(src.Title); err == nil && p.Deleted {
+			if hp, herr := s.find(src.Title); herr == nil {
+				if hp.Deleted {
+					continue
+				}
+				var b []byte
+				var year string
+				qerr := s.r.QueryRow(`select r.text, ifnull(substr(r.asof,1,4),'') from revisions r where r.page=? and r.hidden=0 and (?2='' or r.asof is null or r.asof<?2) order by (r.asof is null), r.asof desc, r.id desc limit 1`, hp.ID, view.Before).Scan(&b, &year)
+				if qerr == sql.ErrNoRows {
+					continue
+				}
+				if qerr != nil {
+					fail(w, qerr)
+					return true
+				}
+				text, uerr := unpack(b)
+				if uerr != nil {
+					fail(w, uerr)
+					return true
+				}
+				head, body := split(text)
+				lic := oneSetting(licenseRe, head)
+				if lic == "" {
+					lic = src.License
+				}
+				lang := src.Lang
+				if in, _ := within(all, hp.Title); in != nil && in.Language != "" {
+					lang = in.Language
+				}
+				if lang == "" {
+					lang = "en"
+				}
+				effDate := year
+				if effDate == "" {
+					effDate = src.Date
+				}
+				if !viewAllowsSource(view, all, src.Subwiki, lic, lang, effDate) {
+					continue
+				}
+				sw := Subwiki{Name: src.Subwiki, Language: lang, Source: true}
+				if existing := named(all, src.Subwiki); existing != nil {
+					sw = *existing
+				}
+				x := topicRow{Subwiki: sw, Title: hp.Title}
+				if len(effDate) >= 4 {
+					x.Years = []string{effDate[:4]}
+				}
+				if src.Bare != "" && fold(src.Bare) != fold(bare) {
+					x.Called = src.Bare
+				}
+				if leadText := lead(withoutNotes(body)); leadText != "" {
+					if x.Lead, err = s.on(hp.Title).render(leadText); err != nil {
+						fail(w, err)
+						return true
+					}
+				}
+				seenTitles[fold(src.Title)] = true
+				rows = append(rows, x)
 				continue
 			}
 			if !viewAllowsSource(view, all, src.Subwiki, src.License, src.Lang, src.Date) {
@@ -1040,7 +1114,7 @@ func showInView(s *Server, w http.ResponseWriter, r *http.Request, title string)
 			}
 			leadText := src.Brief
 			if leadText == "" {
-				if _, rawText, ok := coldGetRaw(s.Store, src.Title); ok {
+				if _, rawText, ok, rerr := coldGetRaw(s.Store, src.Title); rerr == nil && ok {
 					_, body := split(rawText)
 					leadText = lead(withoutNotes(body))
 				}
@@ -1138,7 +1212,19 @@ func subwikiData(s *Server, r *http.Request, u *User, page string, d map[string]
 				l = append(l, also{"a page of its own", t})
 			}
 		}
-		if conc, ok := coldConcordance(s.Store, topic); ok {
+		if c, err := r.Cookie("elsewhere"); err == nil && c.Value == "1" {
+			d["Elsewhere"] = true
+		}
+		var conc concordanceRecord
+		var concOK bool
+		if d["Elsewhere"] == true {
+			ctx, cancel := context.WithTimeout(r.Context(), coldElsewhereTimeout)
+			conc, concOK, _ = coldConcordanceCtx(ctx, s.Store, topic, true)
+			cancel()
+		} else {
+			conc, concOK, _ = coldConcordanceCtx(r.Context(), s.Store, topic, false)
+		}
+		if concOK {
 			for _, src := range conc.Sources {
 				if seen[fold(src.Title)] || isNCLicense(src.License) {
 					continue
@@ -1153,9 +1239,6 @@ func subwikiData(s *Server, r *http.Request, u *User, page string, d map[string]
 				}
 				l = append(l, also{place, src.Title})
 			}
-		}
-		if c, err := r.Cookie("elsewhere"); err == nil && c.Value == "1" {
-			d["Elsewhere"] = true
 		}
 		if d["Topic"] = topic; d["Elsewhere"] == true || d["Charter"] != nil {
 			d["AlsoIn"] = l
